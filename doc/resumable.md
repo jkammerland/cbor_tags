@@ -147,11 +147,14 @@ int main() {
 }
 ```
 
-Only `committed_bytes()` may be published; capacity and tentative writes are not
-encoded length. If no more room will come, cancel the operation. These default
-chunks stay append-only even after publication; the
-[ring example](../examples/46_resumable_ring.cpp) shows explicit publication and
-reclamation ownership.
+Publish only the increase in `committed_bytes()` since the last publication.
+The count starts at zero for each operation, even when the buffer already
+contains a prefix. If successive counts are 2 and 5, publish two bytes and
+then three more. Tentative writes stay private.
+
+If no more room will come, cancel the operation. The default chunks stay
+append-only after publication. The [ring example](../examples/46_resumable_ring.cpp)
+shows how to publish and reclaim storage.
 
 See the [bounded encoding example](../examples/41_resumable_encoding.cpp) for
 a complete program that exposes writable chunks in two steps.
@@ -317,9 +320,10 @@ int main() {
 ```
 
 The callback returns `void` or `status_code`. Any status other than
-`status_code::success` stops the decode with that status, and an exception
-stops it with `status_code::error`. Sinks take no `as_bounded_size` limits;
-check sizes in the callback as above.
+`status_code::success` stops the decode with that status. Both decoders map
+`std::bad_alloc` and `std::length_error` to `status_code::out_of_memory` and
+other exceptions to `status_code::error`. Sinks take no `as_bounded_size`
+limits, so check sizes in the callback as above.
 
 A piece is only valid during the call. Where pieces split depends on the
 input's storage, so they needn't match the chunks of an indefinite-length
@@ -388,7 +392,10 @@ int main() {
 ```
 
 `co_await operation` observes completion while a producer supplies storage and
-calls `resume()`. Completion resumes the waiter inline; see the
+calls `resume()`. Only one waiter can be pending per operation. Registering a
+second throws `std::logic_error`. Completion and cancellation resume the waiter
+inline on the thread driving the operation. Serialize access to the operation
+and its storage, including waiter registration and destruction. See the
 [coroutine example](../examples/43_resumable_coroutine.cpp) and its
 [example-only owner](../examples/resumable_consumer.h).
 
@@ -400,11 +407,15 @@ The source or output buffer stays acquired until operation destruction, and
 repeated `cancel()` or `resume()` calls stay terminal. Discard the input or
 output afterwards, as after a failure (see [keep owners alive](#keep-owners-alive)).
 
-Declare the waiter last: destroying it detaches its continuation. Destroying a
-pending operation cancels it, so a waiter that outlives it wakes with
-`status_code::cancelled`. Moving an operation preserves its waiter; a resumed
-waiter may destroy the completed operation, but destructive reentrancy from a
-running codec is unsupported.
+Declare the waiter last so that destroying it detaches its continuation.
+Destroying a pending operation cancels it, so a waiter that outlives it wakes
+with `status_code::cancelled`. Moving an operation preserves its waiter.
+
+When `current = std::move(next)` replaces a pending operation, its waiter
+receives `status_code::cancelled` from `co_await`. By then `current` owns the
+replacement. The waiter may move or destroy it inline. Do not access
+`current` afterwards unless its lifetime is assured. Destructive reentrancy
+from a running codec is unsupported.
 
 ## Read a sequence or validate input
 
@@ -581,6 +592,9 @@ Install mixins with `make_resumable_encoder<Codec...>` or
 `make_resumable_decoder<Codec...>`, and select options with
 `make_resumable_*_with_options<Options, Codec...>`. Member/ADL hooks follow the
 automatic metadata-tag convention; mixin hooks own their complete wire shape.
+Define a free hook for the value it processes or a base class it can bind to
+directly. A converting overload can be bypassed in favor of structural encoding.
+
 A resumable mixin hook runs for the type it names.
 A mixin's hook for a type goes before that type's own member or ADL hook, the
 same order that `make_encoder` and `make_decoder` use for installed codecs. A
@@ -592,7 +606,10 @@ Overloads from all installed mixins participate in normal C++ overload
 resolution, independently of installation order. A matching `resumable_encode`
 or `resumable_decode` takes precedence over `resumable_transcode`. Keep the
 overload signatures and constraints consistent with the ordinary codecs so
-both modes select the same behavior.
+both modes select the same behavior. For example, an ordinary `encode(point&)`
+can handle a mutable top-level point. To handle points inside records and
+ordinary containers as well, provide `encode(const point&)`. Explicit range
+adapters preserve the references supplied by their range.
 
 Derive a mixin that defines `encode` or `decode` from
 `codec::encoder_base<Self>`, `codec::decoder_base<Self>`, or
