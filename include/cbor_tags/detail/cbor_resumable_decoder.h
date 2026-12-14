@@ -1047,9 +1047,15 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         as_tag_any                 tag{};
         std::optional<std::size_t> tag_end;
         if (major == major_type::Tag) {
-            status = co_await peek(tag, tag_end);
-            if (status != status_code::success)
-                co_return status;
+            // Like ordinary dispatch, reject an impossible major before
+            // waiting for its argument or notifying tag observers.
+            if constexpr (!matches_major_dispatch<T>(major_type::Tag)) {
+                co_return status_code::no_match_in_variant_on_buffer;
+            } else {
+                status = co_await peek(tag, tag_end);
+                if (status != status_code::success)
+                    co_return status;
+            }
         }
 
         // The peek told the tag observers. The alternative reads the tag once

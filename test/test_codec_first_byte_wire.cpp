@@ -101,6 +101,11 @@ template <typename Self> struct markers : codec::decoder_base<Self> {
     }
 };
 
+template <typename Self> struct reject_tags : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+    status_code observe_decoded_cbor_tag(std::uint64_t) { return status_code::unsupported_operation; }
+};
+
 // The codecs down to marked_numbers only have decode(T &), the form for a
 // decoder that stands on the first byte of the value
 
@@ -263,6 +268,10 @@ template <typename Self> struct each_others : codec::decoder_base<Self> {
 // All of them only write the value once they have it, so the resumable
 // decoder may run them again from the start
 namespace cbor::tags {
+
+template <typename T, typename Self> struct resumable_retry_traits<T, reject_tags<Self>> {
+    static constexpr bool decode = true;
+};
 
 template <typename Self> struct resumable_retry_traits<marker, markers<Self>> {
     static constexpr bool decode = true;
@@ -560,6 +569,26 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
 
     TEST_CASE("a decode(T &) codec reads the only field of a struct whose header is read") {
         check_reads<std::optional<holder>, y_first>("820703", holder{position{3, 7}});
+    }
+
+    TEST_CASE("a variant with no tagged alternatives rejects the first byte without observing a tag") {
+        const auto bytes = to_bytes("d86401");
+        for (std::size_t count = 1; count <= bytes.size(); ++count) {
+            CAPTURE(count);
+            auto                    input = std::span{bytes}.first(count);
+            std::variant<int, bool> value{42};
+
+            const auto result = make_decoder<reject_tags>(input)(value);
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == status_code::no_match_in_variant_on_buffer);
+
+            auto decoder   = make_resumable_decoder<reject_tags>(input);
+            auto operation = decoder(value);
+            REQUIRE(operation.done());
+            REQUIRE_FALSE(operation.result());
+            CHECK(operation.result().error() == status_code::no_match_in_variant_on_buffer);
+            CHECK(std::get<int>(value) == 42);
+        }
     }
 
     TEST_CASE("a decode(T &) codec reads a tagged alternative, with the tag in the first byte") {
