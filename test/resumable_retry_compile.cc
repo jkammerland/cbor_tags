@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -42,6 +43,73 @@ enum class retry_level : std::uint32_t { low = 7 };
 template <typename Self> struct undeclared_encoder : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
     void encode(std::uint32_t value) { static_cast<Self &>(*this).encode(std::uint64_t{value}); }
+};
+
+template <typename Self> struct implicit_header_encoder : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+    void encode(as_array &&header) { static_cast<Self &>(*this).encode(std::as_const(header)); }
+};
+
+struct group_record {
+    int x;
+    int y;
+};
+
+struct convertible_group {
+    int x;
+    int y;
+        operator group_record() const { return {x, y}; }
+};
+
+struct metadata_record {
+    static_tag<123> cbor_tag;
+    int             value;
+};
+
+// These overloads are inactive for bounded vectors and aggregate tag metadata.
+template <typename Self> struct inactive_encoder : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+    void encode(std::string &) { static_cast<Self &>(*this).encode(42); }
+    void encode(std::vector<std::uint32_t> &) { static_cast<Self &>(*this).encode(42); }
+    void encode(const static_tag<123> &) { static_cast<Self &>(*this).encode(42); }
+};
+
+struct tagged_group_record {
+    static constexpr std::uint64_t cbor_tag = 123;
+    int                            x;
+    int                            y;
+};
+
+// A declaration for a temporary must not hide an ordinary lvalue call's children.
+template <typename Self> struct temporary_group_encoder : implicit_header_encoder<Self> {
+    using implicit_header_encoder<Self>::encode;
+    void encode(const group_record &&) { static_cast<Self &>(*this).encode(42); }
+};
+
+// The exact aggregate overload wins against this conversion in a plain mixin.
+template <typename Self> struct converting_group_encoder {
+    void encode(const group_record &) { static_cast<Self &>(*this).encode(42); }
+    void encode(as_array &&header) { static_cast<Self &>(*this).encode(std::as_const(header)); }
+};
+
+namespace cbor::tags {
+#if defined(CBOR_RETRY_BOUNDED_ENCODE)
+template <typename Self> struct resumable_retry_traits<std::vector<std::uint32_t>, inactive_encoder<Self>> {
+    static constexpr bool encode = true;
+};
+#endif
+
+template <typename Self> struct resumable_retry_traits<convertible_group, converting_group_encoder<Self>> {
+    static constexpr bool encode = true;
+};
+
+template <typename Self> struct resumable_retry_traits<group_record, temporary_group_encoder<Self>> {
+    static constexpr bool encode = true;
+};
+} // namespace cbor::tags
+
+template <typename Self> struct underlying_encoder {
+    void encode(std::uint32_t &&value) { static_cast<Self &>(*this).encode(std::uint64_t{value}); }
 };
 
 template <typename T> struct replay {
@@ -337,6 +405,15 @@ int main() {
     retry_level value{};
     auto        factory   = make_resumable_decoder<hidden_enum_codec, unsafe_integer_codec>(bytes);
     auto        operation = factory(value);
+#elif defined(CBOR_RETRY_BOUNDED_ENCODE)
+    std::vector<std::uint32_t> items{1, 2};
+    auto                       factory = make_resumable_encoder<inactive_encoder, undeclared_encoder>(bytes);
+    const replay               value{as_bounded_size<1, 4>(items)};
+    auto                       operation = factory(value);
+#elif defined(CBOR_RETRY_TAGGED_TUPLE_ENCODE)
+    auto                                     factory = make_resumable_encoder<inactive_encoder>(bytes);
+    replay<std::tuple<static_tag<123>, int>> value{};
+    auto                                     operation = factory(value);
 #elif defined(CBOR_RETRY_MUTABLE_ENCODE)
     std::uint32_t value{42};
     auto          factory   = make_resumable_encoder<mutable_encoder>(bytes);
@@ -347,6 +424,30 @@ int main() {
 #elif defined(CBOR_RETRY_ENUM_HIDDEN_ENCODE)
     auto factory   = make_resumable_encoder<hidden_enum_codec, undeclared_encoder>(bytes);
     auto operation = factory(retry_level::low);
+#elif defined(CBOR_RETRY_GROUP_CONVERTING)
+    auto                      factory = make_resumable_encoder<converting_group_encoder>(bytes);
+    replay<convertible_group> value{};
+    auto                      operation = factory(value);
+#elif defined(CBOR_RETRY_GROUP_INACTIVE)
+    auto                 factory = make_resumable_encoder<temporary_group_encoder>(bytes);
+    replay<group_record> value{};
+    auto                 operation = factory(value);
+#elif defined(CBOR_RETRY_ENUM_TEMPORARY_ENCODE)
+    auto factory   = make_resumable_encoder<underlying_encoder>(bytes);
+    auto operation = factory(retry_level::low);
+#elif defined(CBOR_RETRY_GROUP_RECORD) || defined(CBOR_RETRY_GROUP_TUPLE) || defined(CBOR_RETRY_GROUP_TAGGED_TUPLE) ||                     \
+    defined(CBOR_RETRY_GROUP_TAGGED_RECORD)
+    auto factory = make_resumable_encoder<implicit_header_encoder>(bytes);
+#if defined(CBOR_RETRY_GROUP_RECORD)
+    replay<group_record> value{};
+#elif defined(CBOR_RETRY_GROUP_TUPLE)
+    replay<std::tuple<int, int>> value{};
+#elif defined(CBOR_RETRY_GROUP_TAGGED_TUPLE)
+    replay<std::tuple<static_tag<123>, int, int>> value{};
+#else
+    replay<tagged_group_record> value{};
+#endif
+    auto operation = factory(value);
 #elif defined(CBOR_RETRY_NESTED_ENCODE)
     auto factory = make_resumable_encoder<undeclared_encoder>(bytes);
 #if CBOR_RETRY_NESTED_ENCODE == 1
@@ -382,6 +483,56 @@ int main() {
     auto factory = make_resumable_decoder(bytes);
     factory(value);
 #else
+    // These routes do not generate an as_array argument, so they need no opt-in.
+    {
+        std::vector<std::byte> output;
+        auto                   buffer    = make_output_buffer(output);
+        auto                   wrapped   = make_resumable_encoder<implicit_header_encoder>(buffer);
+        auto                   unwrapped = make_resumable_encoder_with_options<Options<default_expected>, implicit_header_encoder>(buffer);
+        const replay<tagged_record> single{{5}};
+        const replay<group_record>  pair{{7, 9}};
+        // Release each operation before acquiring the shared buffer again.
+        if (!wrapped(single).result())
+            return 10;
+        if (!unwrapped(pair).result())
+            return 12;
+
+        tagged_record first{};
+        group_record  second{};
+        auto          decoder = make_decoder_with_options<Options<default_expected>>(output);
+        if (!decoder(first, second) || first.value != 5 || second.x != 7 || second.y != 9)
+            return 11;
+    }
+
+    // Aggregate metadata and bounded containers bypass the inactive overloads.
+    {
+        std::vector<std::uint32_t> items{1, 2};
+        std::vector<std::byte>     output;
+        auto                       encoder = make_resumable_encoder<inactive_encoder>(output);
+        const replay               metadata{metadata_record{{}, 9}};
+        const replay               bounded{as_bounded_size<1, 4>(items)};
+        if (!encoder(metadata, bounded).result())
+            return 13;
+
+        metadata_record            decoded{};
+        std::vector<std::uint32_t> values;
+        if (!make_decoder(output)(decoded, values) || decoded.value != 9 || values != items)
+            return 14;
+    }
+
+    // A borrowed const string keeps its qualification inside an indefinite item.
+    {
+        const std::string      text = "sample";
+        const replay           value{as_indefinite{text}};
+        std::vector<std::byte> output;
+        auto                   encoder = make_resumable_encoder<inactive_encoder>(output);
+        if (!encoder(value).result())
+            return 15;
+        std::string decoded;
+        if (!make_decoder(output)(as_indefinite{decoded}) || decoded != text)
+            return 16;
+    }
+
     // Positive control: opted-in encoding and explicit discarding compile.
     auto factory = make_resumable_encoder<unsafe_codec>(bytes);
     {

@@ -158,12 +158,19 @@ template <typename Transcoder, typename T, typename... Codecs> consteval bool re
     return ((!resumable_codec_encodes_rvalue<Transcoder, T, Codecs>() || resumable_retry_declared<T, Codecs, true>()) && ...);
 }
 
+// retry(value) passes an lvalue. Only built-in calls that generate or forward
+// temporaries use T&&. A viable but unselected overload cannot own the call.
+template <typename Codec, typename T>
+concept RetryEncodeArgument = (std::is_rvalue_reference_v<T> && RetryEncodeRvalue<Codec, std::remove_reference_t<T>>) ||
+                              (!std::is_rvalue_reference_v<T> && RetryEncodeDirect<Codec, T>);
+
 template <typename Transcoder, typename T, typename Codec> consteval bool resumable_codec_encode_customized() {
-    if constexpr (std::is_base_of_v<codec::encoder_base<Transcoder>, Codec>)
-        return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T &, Codec>() ||
-               resumable_codec_encodes_rvalue<Transcoder, T, Codec>();
+    if constexpr (std::is_rvalue_reference_v<T>)
+        return resumable_codec_encodes_rvalue<Transcoder, std::remove_reference_t<T>, Codec>();
+    else if constexpr (std::is_base_of_v<codec::encoder_base<Transcoder>, Codec> || RetryEncodeDirect<Codec, T>)
+        return codec_payload_mixin_customization<Transcoder>::template codec_overload_selected<T &, Codec>();
     else
-        return RetryEncodeDirect<Codec, T>;
+        return false;
 }
 
 template <typename Transcoder, typename T, typename Codec> consteval bool resumable_codec_encode_retry_allowed() {
@@ -206,15 +213,25 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
         else if constexpr (IsNamedExtensionWrapper<Field>)
             return elements<const named_extension_value_t<Field>, true, Parents...>();
         else if constexpr (IsOptional<Field>)
-            return allowed<std::string_view, false, Parents...>() && allowed<const typename Field::value_type, false, Parents...>();
+            return allowed<std::string_view &&, false, Parents...>() && allowed<const typename Field::value_type, false, Parents...>();
         else
-            return allowed<std::string_view, false, Parents...>() && allowed<const Field, false, Parents...>();
+            return allowed<std::string_view &&, false, Parents...>() && allowed<const Field, false, Parents...>();
     }
 
     template <typename Tuple, typename... Parents> static consteval bool fields() {
         return []<std::size_t... I>(std::index_sequence<I...>) {
             return (allowed<const std::remove_reference_t<std::tuple_element_t<I, Tuple>>, false, Parents...>() && ...);
         }(std::make_index_sequence<std::tuple_size_v<Tuple>>{});
+    }
+
+    // A wrapped multi-field group delegates its header to encode(as_array{...}).
+    // Only the payload fields count towards that header.
+    template <typename Tuple, typename... Parents> static consteval bool group() {
+        if constexpr (Transcoder::options::wrap_groups && std::tuple_size_v<Tuple> > 1) {
+            if constexpr (!resumable_rvalue_encode_retry_allowed<Transcoder, as_array, Codecs...>())
+                return false;
+        }
+        return fields<Tuple, Parents...>();
     }
 
     template <typename Range, bool Map, typename... Parents> static consteval bool elements() {
@@ -228,29 +245,33 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
     }
 
     template <typename T, bool CoreOnly = false, typename... Parents> static consteval bool allowed() {
-        using U               = std::remove_cvref_t<T>;
-        using visit           = std::pair<T, std::bool_constant<CoreOnly>>;
-        constexpr bool custom = !CoreOnly && (IsClassWithEncodingOverload<Transcoder, T> ||
-                                              (resumable_codec_encode_customized<Transcoder, T, Codecs>() || ...));
+        using U                      = std::remove_cvref_t<T>;
+        using visit                  = std::pair<T, std::bool_constant<CoreOnly>>;
+        constexpr bool member_or_adl = IsClassWithEncodingOverload<Transcoder, std::remove_reference_t<T>>;
+        constexpr bool custom        = !CoreOnly && (member_or_adl || (resumable_codec_encode_customized<Transcoder, T, Codecs>() || ...));
         // Distinct dispatch boundaries intentionally share the same retry verdict.
         // NOLINTNEXTLINE(bugprone-branch-clone)
         if constexpr ((std::same_as<visit, Parents> || ...)) {
             return true;
         } else if constexpr (!CoreOnly && ((!resumable_codec_encode_retry_allowed<Transcoder, T, Codecs>() || ...) ||
-                                           (IsClassWithEncodingOverload<Transcoder, T> && !resumable_retry_declared<T, void, true>()))) {
+                                           (member_or_adl && !resumable_retry_declared<T, void, true>()))) {
             return false;
         } else if constexpr (custom) {
             // Its declaration includes every call made by the customization.
             return true;
         } else if constexpr (IsEnum<U>) {
-            return allowed<std::underlying_type_t<U>, false, Parents..., visit>();
+            return allowed<std::underlying_type_t<U> &&, false, Parents..., visit>();
         } else if constexpr (std::same_as<U, integer>) {
-            return allowed<positive, false, Parents..., visit>() && allowed<negative, false, Parents..., visit>();
+            return allowed<positive, false, Parents..., visit>() && allowed<negative &&, false, Parents..., visit>();
         } else if constexpr (IsAnyBoundedSizeWrapper<U>) {
-            return allowed<std::remove_reference_t<decltype(std::declval<const U &>().value())>, false, Parents..., visit>();
+            // encode_bounded_size binds a const reference even for borrowed storage.
+            // Only explicit range adapters forward the wrapped lvalue directly.
+            using wrapped  = std::remove_reference_t<decltype(std::declval<T &>().value())>;
+            using argument = std::conditional_t<ExplicitRangeWrapperReference<wrapped>, wrapped, const wrapped>;
+            return allowed<argument, false, Parents..., visit>();
         } else if constexpr (IsIndefiniteWrapper<U>) {
             // Indefinite containers iterate directly; strings dispatch the wrapped value.
-            using wrapped = indefinite_value_t<U>;
+            using wrapped = std::remove_reference_t<decltype(std::declval<U &>().value_)>;
             return allowed<wrapped, !IsString<wrapped>, Parents..., visit>();
         } else if constexpr (resumable_retry_wrap_array<U>) {
             return fields<std::remove_cvref_t<decltype(std::declval<U>().values_)>, Parents..., visit>();
@@ -263,9 +284,9 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
                 return allowed<std::remove_reference_t<decltype(pair_first(std::declval<element &>()))>, false, Parents..., visit>() &&
                        allowed<std::remove_reference_t<decltype(pair_second(std::declval<element &>()))>, false, Parents..., visit>();
             } else if constexpr (CborRangeComponent<element>) {
-                return allowed<std::remove_reference_t<element>, false, Parents..., visit>();
+                return allowed<element &&, false, Parents..., visit>();
             } else {
-                return allowed<std::ranges::range_value_t<range>, false, Parents..., visit>();
+                return allowed<std::ranges::range_value_t<range> &&, false, Parents..., visit>();
             }
         } else if constexpr (IsString<U> || IsStringRangeWrapper<U> || IsEncodedItemView<U> || IsAnyHeader<U> ||
                              is_static_tag_t<U>::value || is_dynamic_tag_t<U>) {
@@ -277,16 +298,25 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
             return with_variant_alternatives<U>([]<typename... V>() { return (allowed<const V, false, Parents..., visit>() && ...); });
         } else if constexpr (IsArray<U> || IsMap<U>) {
             return elements<const U, IsMap<U>, Parents..., visit>();
-        } else if constexpr (IsTaggedTuple<U> || IsUntaggedTuple<U>) {
-            return fields<U, Parents..., visit>();
+        } else if constexpr (IsTaggedTuple<U>) {
+            // Tagged tuples dispatch their first element through encode().
+            using tag     = std::remove_reference_t<decltype(std::get<0>(std::declval<const U &>()))>;
+            using payload = decltype(tuple_tail(std::declval<const U &>()));
+            return allowed<tag, false, Parents..., visit>() && group<payload, Parents..., visit>();
+        } else if constexpr (IsUntaggedTuple<U>) {
+            return group<U, Parents..., visit>();
         } else if constexpr (IsAggregate<U>) {
+            // Aggregate tags go straight to encode_tag_argument(), outside codec dispatch.
             using tuple = std::remove_cvref_t<decltype(to_tuple(std::declval<const U &>()))>;
-            return fields<tuple, Parents..., visit>();
+            if constexpr (IsTag<U> && !HasInlineTag<U>)
+                return group<decltype(tuple_tail(std::declval<const tuple &>())), Parents..., visit>();
+            else
+                return group<tuple, Parents..., visit>();
         } else if constexpr (CoreOnly || written_without_codecs<U>()) {
             return true;
         } else {
             // Match the declaration to a codec that can receive the value.
-            return ((RetryEncodeDirect<Codecs, T> && resumable_retry_declared<T, Codecs, true>()) || ...);
+            return ((RetryEncodeArgument<Codecs, T> && resumable_retry_declared<T, Codecs, true>()) || ...);
         }
     }
 };

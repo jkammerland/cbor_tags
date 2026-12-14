@@ -1304,9 +1304,15 @@ add_resumable_retry_failure(BASE_CLASS_OBSERVED_ENCODE "retrying an encode custo
 add_resumable_retry_failure(BASE_CLASS_OBSERVED_DECODE "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_BASE_CLASS_DECODE CBOR_RETRY_DECLARED_OBSERVER)
 
 # Built-in delegation cannot authorize a nested custom encoder.
-foreach(CASE MUTABLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE)
+foreach(CASE MUTABLE_ENCODE BOUNDED_ENCODE TAGGED_TUPLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE ENUM_TEMPORARY_ENCODE)
   add_resumable_retry_failure(${CASE} "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
 endforeach()
+
+# The ordinary encoder can dispatch an implicit array header through a mixin.
+foreach(CASE RECORD TUPLE TAGGED_TUPLE TAGGED_RECORD INACTIVE CONVERTING)
+  add_resumable_retry_failure(GROUP_${CASE}_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_GROUP_${CASE})
+endforeach()
+
 set(NESTED_RETRY_CASES RANGE OPTIONAL VARIANT TUPLE RECORD MAP_KEY MAP_VALUE)
 set(NESTED_RETRY_INDEX 0)
 foreach(CASE IN LISTS NESTED_RETRY_CASES)
