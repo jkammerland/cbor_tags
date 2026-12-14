@@ -107,6 +107,10 @@ struct resumable_access {
 
 // Hooks only call the context and retry(value). Library code gets the rest here
 struct resumable_context_access {
+    template <typename Context, typename T> static consteval bool consumes_zero_bytes() {
+        return Context::template consumes_zero_bytes<T>();
+    }
+
     template <typename Context> static auto       &source(Context &context) noexcept { return context.source(); }
     template <typename Context> static auto       &decoder(Context &context) noexcept { return context.decoder(); }
     template <typename Context> static std::size_t offset(const Context &context) { return context.offset(); }

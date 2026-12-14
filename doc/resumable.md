@@ -421,8 +421,14 @@ from a running codec is unsupported.
 
 `make_resumable_generator<T>(source)` retains a current value and operation.
 Call `next()` before driving, copy `value()` before requesting the next item,
-and keep one outstanding request. See the
-[generator example](../examples/44_resumable_generator.cpp).
+and keep one outstanding request. Each successful request must consume input.
+The generator rejects built-in groups that consume zero bytes, such as an
+empty untagged record. A custom decoder must read an item on success.
+
+A call to `generator.resume()` returns `done` for the request it just completed.
+Its waiter may already have called `next()` inline and be waiting for another
+item. The [generator example](../examples/44_resumable_generator.cpp) checks
+the consumer to see when the whole sequence has finished.
 
 `make_resumable_validator(source)` checks one item without constructing values;
 a numeric second argument selects a fixed item count. The third argument accepts

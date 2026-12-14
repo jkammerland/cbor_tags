@@ -1256,6 +1256,19 @@ add_test(NAME resumable_zero_input_compile_fails COMMAND ${CMAKE_COMMAND}
   -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 set_tests_properties(resumable_zero_input_compile_fails PROPERTIES LABELS "compile-fail")
 
+# Neither a direct empty group nor a record containing it can advance a sequence.
+foreach(CASE 1 2)
+  set(TEST_NAME "resumable_empty_generator_${CASE}_compile_fails")
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL test_resumable_compile.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_RESUMABLE_EMPTY_GENERATOR=${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=Generator values must consume input"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+
 # Retry declarations authorize the selected customization and direction only.
 add_executable(resumable_retry_compile resumable_retry_compile.cc)
 target_link_libraries(resumable_retry_compile PRIVATE cbor::tags)

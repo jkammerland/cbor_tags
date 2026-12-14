@@ -526,7 +526,35 @@ template <typename Self> struct resumable_retry_traits<static_tag<45005>, rvalue
 
 } // namespace cbor::tags
 
+namespace {
+struct read_marker {
+    template <typename Decoder> resumable<status_code> resumable_decode(Decoder &decoder) {
+        int        value{};
+        const auto status = co_await decoder(value);
+        if (status != status_code::success)
+            co_return status;
+        co_return value == 42 ? status_code::success : status_code::error;
+    }
+};
+} // namespace
+
 TEST_SUITE("roundtrip/resumable") {
+    TEST_CASE("generators accept empty records whose nested hook reads an item") {
+        struct packet {
+            read_marker marker;
+        };
+        std::vector<std::byte> bytes;
+        auto                   source    = make_input_source(bytes);
+        auto                   generator = make_resumable_generator<packet>(source);
+        auto                  &request   = generator.next();
+        REQUIRE_FALSE(request.done());
+
+        REQUIRE(make_encoder(bytes)(42));
+        REQUIRE(generator.resume() == resume_state::done);
+        REQUIRE(request.result());
+        CHECK(*request.result() == bytes.size());
+        CHECK_FALSE(generator.next().done());
+    }
 
     TEST_CASE("custom string pair hooks preserve values across every transport split") {
         const string_pair expected{"a", "b"};
