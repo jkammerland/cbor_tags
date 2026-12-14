@@ -167,21 +167,21 @@ template <typename Self, typename T, template <typename> typename HasHook> const
     // Resumable hooks can consume an item even when a nested field has no data members.
     if constexpr (HasHook<type>::value) {
         return false;
-    } else if constexpr (codec_payload_has_customization<Self, type, payload_decode_context::direct>() || IsTag<type>) {
-        return false;
     } else {
-        if constexpr (IsAggregate<type>) {
+        if constexpr (codec_payload_has_customization<Self, type, payload_decode_context::direct>() || IsTag<type>) {
+            return false;
+        } else if constexpr (IsAggregate<type>) {
             using tuple_type = std::remove_cvref_t<decltype(to_tuple(std::declval<type &>()))>;
 
             // The reflected tuple is only a field view; its own codec is not called.
             return builtin_group_decode_consumes_zero_bytes<Self, tuple_type, HasHook>();
         } else if constexpr (IsUntaggedTuple<type>) {
             return builtin_group_decode_consumes_zero_bytes<Self, type, HasHook>();
-        } else {
-            // Optional, variant, range and scalar entry points read an initial byte.
-            // Nested ranges enforce their own count policy when instantiated.
-            return false;
         }
+
+        // Other built-in entry points read an initial byte.
+        // Nested ranges enforce their own count policy when instantiated.
+        return false;
     }
 }
 
