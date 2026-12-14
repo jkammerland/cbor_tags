@@ -214,10 +214,13 @@ template <typename Context> class [[nodiscard]] resume_operation {
     }
     resume_operation(resume_operation &&) noexcept = default;
     resume_operation &operator=(resume_operation &&other) noexcept {
-        if (this != &other) {
-            release();
-            state_ = std::move(other.state_);
-        }
+        if (this == &other)
+            return *this;
+
+        // The displaced waiter can move or destroy the replacement inline.
+        // Wake it from the local destructor after the return reference is bound.
+        resume_operation outgoing{std::move(*this)};
+        state_ = std::move(other.state_);
         return *this;
     }
     resume_operation(const resume_operation &) = delete;
