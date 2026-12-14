@@ -1291,7 +1291,7 @@ add_resumable_retry_failure(BASE_CLASS_OBSERVED_ENCODE "retrying an encode custo
 add_resumable_retry_failure(BASE_CLASS_OBSERVED_DECODE "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_BASE_CLASS_DECODE CBOR_RETRY_DECLARED_OBSERVER)
 
 # Built-in delegation cannot authorize a nested custom encoder.
-foreach(CASE ENUM_ENCODE ENUM_HIDDEN_ENCODE)
+foreach(CASE MUTABLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE)
   add_resumable_retry_failure(${CASE} "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
 endforeach()
 set(NESTED_RETRY_CASES RANGE OPTIONAL VARIANT TUPLE RECORD MAP_KEY MAP_VALUE)
@@ -1329,7 +1329,7 @@ add_test(NAME resumable_retry_missing_flag_compile_fails COMMAND ${CMAKE_COMMAND
   "-DPASS_REGEX=retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 set_tests_properties(resumable_retry_missing_flag_compile_fails PROPERTIES LABELS "compile-fail")
-add_resumable_retry_failure(NODISCARD "nodiscard" CBOR_RETRY_NODISCARD)
+add_resumable_retry_failure(NODISCARD "C4834:|[[]-W(error=|error,-W)unused-(result|value)[]]" CBOR_RETRY_NODISCARD)
 
 foreach(DIRECTION ENCODE DECODE)
   foreach(STORAGE SOURCE STORAGE)

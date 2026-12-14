@@ -1,17 +1,33 @@
+#include <algorithm>
 #include <array>
 #include <cbor_tags/cbor_resumable.h>
 #include <cstdint>
 #include <doctest/doctest.h>
 #include <list>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
 namespace ct = cbor::tags;
 
 namespace {
+
+struct point {
+    int x;
+    int y;
+};
+
+template <typename Self> struct reverse_point : ct::codec::encoder_base<Self> {
+    using ct::codec::encoder_base<Self>::encode;
+    void encode(std::uint32_t &n) { static_cast<Self &>(*this).encode(std::uint64_t{n} + 1); }
+    void encode(std::vector<int> &) { static_cast<Self &>(*this).encode(7); }
+    void encode(point &p) { static_cast<Self &>(*this).encode(ct::wrap_as_array{p.y, p.x}); }
+};
 
 struct packet {
     int value{};
@@ -187,6 +203,16 @@ template <typename Self> struct inner_writer : ct::codec::encoder_base<Self> {
 } // namespace
 
 namespace cbor::tags {
+template <typename Self> struct resumable_retry_traits<std::uint32_t, reverse_point<Self>> {
+    static constexpr bool encode = true;
+};
+template <typename Self> struct resumable_retry_traits<std::vector<int>, reverse_point<Self>> {
+    static constexpr bool encode = true;
+};
+template <typename Self> struct resumable_retry_traits<point, reverse_point<Self>> {
+    static constexpr bool encode = true;
+};
+
 template <typename Self> struct resumable_retry_traits<inner, inner_codec<Self>> {
     static constexpr bool decode = true;
 };
@@ -200,6 +226,83 @@ template <typename T, typename Self> struct resumable_retry_traits<T, tag_log<Se
 } // namespace cbor::tags
 
 TEST_SUITE("cbor_wire/resumable") {
+    TEST_CASE("mutable codec selection matches the argument at every output split") {
+        auto check = [](auto &value, std::array<std::byte, 3> expected) {
+            std::vector<std::byte> ordinary;
+            REQUIRE(ct::make_encoder<reverse_point>(ordinary)(value));
+            REQUIRE(std::ranges::equal(ordinary, expected));
+
+            for (std::size_t split = 0; split <= expected.size(); ++split) {
+                CAPTURE(split);
+                std::array<std::byte, 3>        bytes{};
+                std::list<std::span<std::byte>> output{std::span{bytes}.first(split)};
+                auto                            encoder   = ct::make_resumable_encoder<reverse_point>(output);
+                auto                            operation = encoder(value);
+                if (split != bytes.size()) {
+                    REQUIRE_FALSE(operation.done());
+                    output.push_back(std::span{bytes}.subspan(split));
+                    REQUIRE(operation.resume() == ct::resume_state::done);
+                }
+                REQUIRE(operation.result());
+                CHECK(bytes == expected);
+            }
+        };
+
+        point value{1, 2};
+        check(value, {std::byte{0x82}, std::byte{2}, std::byte{1}});
+        check(std::as_const(value), {std::byte{0x82}, std::byte{1}, std::byte{2}});
+    }
+
+    TEST_CASE("structural encoders bind nested fields as const and explicit ranges preserve mutable references") {
+        auto check = [](auto &value, std::initializer_list<unsigned> expected) {
+            std::vector<std::byte> bytes;
+            for (auto byte : expected)
+                bytes.push_back(static_cast<std::byte>(byte));
+
+            std::vector<std::byte> ordinary, resumed;
+            REQUIRE(ct::make_encoder<reverse_point>(ordinary)(value));
+            CHECK(ordinary == bytes);
+            auto encoder = ct::make_resumable_encoder<reverse_point>(resumed);
+            REQUIRE(encoder(value).result());
+            CHECK(resumed == bytes);
+        };
+
+        point                    value{1, 2};
+        std::optional<point>     optional{value};
+        std::variant<point, int> variant{value};
+        struct record {
+            point field;
+        } aggregate{value};
+        auto tuple   = std::tie(value);
+        auto wrapped = ct::wrap_as_array{value};
+        check(optional, {0x82, 1, 2});
+        check(variant, {0x82, 1, 2});
+        check(aggregate, {0x82, 1, 2});
+        check(tuple, {0x82, 1, 2});
+        check(wrapped, {0x81, 0x82, 1, 2});
+
+        std::vector<point>   values{value};
+        std::span            view{values};
+        std::map<int, point> mapping{{3, value}};
+        check(values, {0x81, 0x82, 1, 2});
+        check(view, {0x81, 0x82, 1, 2});
+        check(mapping, {0xa1, 3, 0x82, 1, 2});
+
+        std::vector<std::uint32_t> numbers{1, 2};
+        auto                       range = ct::as_array_range(numbers);
+        check(numbers, {0x82, 1, 2});
+        check(range, {0x82, 2, 3});
+        auto bounded_range = ct::as_bounded_size<1, 4>(range);
+        check(bounded_range, {0x82, 2, 3});
+
+        std::vector<int> items{1, 2};
+        auto             fixed   = ct::as_bounded_size<1, 4>(items);
+        auto             dynamic = ct::as_bounded_size(items, 1, 4);
+        check(items, {7});
+        check(fixed, {0x82, 1, 2});
+        check(dynamic, {0x82, 1, 2});
+    }
+
     TEST_CASE("mixin overload resolution is independent of installation order") {
         check_overloads<broad_codec, exact_codec>();
         check_overloads<exact_codec, broad_codec>();

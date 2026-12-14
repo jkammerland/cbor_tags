@@ -252,6 +252,12 @@ template <typename Self> struct resumable_retry_traits<square_shape, shape_reade
 #endif
 } // namespace cbor::tags
 
+template <typename Self> struct mutable_encoder : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    void encode(std::uint32_t &value) { static_cast<Self &>(*this).encode(std::uint64_t{value}); }
+};
+
 int main() {
     std::vector<std::byte> bytes;
 #if defined(CBOR_RETRY_SHARED)
@@ -331,6 +337,10 @@ int main() {
     retry_level value{};
     auto        factory   = make_resumable_decoder<hidden_enum_codec, unsafe_integer_codec>(bytes);
     auto        operation = factory(value);
+#elif defined(CBOR_RETRY_MUTABLE_ENCODE)
+    std::uint32_t value{42};
+    auto          factory   = make_resumable_encoder<mutable_encoder>(bytes);
+    auto          operation = factory(value);
 #elif defined(CBOR_RETRY_ENUM_ENCODE)
     auto factory   = make_resumable_encoder<undeclared_encoder>(bytes);
     auto operation = factory(retry_level::low);

@@ -40,6 +40,12 @@ concept HasBulkChunkWrite = requires(Chunks &chunks, Position &position, std::sp
 
 // Adapters can omit bulk windows. Byte traversal remains the baseline contract.
 struct resumable_source_access {
+  private:
+    // The default adapters expose these members only to this friend.
+    template <typename Source> static constexpr bool has_storage_address = requires(const Source &source) { source.storage_address(); };
+    template <typename Source> static constexpr bool has_storage_extent  = requires(const Source &source) { source.storage_extent(); };
+
+  public:
     template <typename Source> static std::optional<std::span<std::byte>> borrow_window(Source &source) {
         if constexpr (HasOutputWindow<Source>)
             return source.borrow_window();
@@ -70,13 +76,13 @@ struct resumable_source_access {
     // was made over, and all of its bytes when they are in one piece. A source
     // that can't say gets its windows compared as they come
     template <typename Source> static const void *storage_address(const Source &source) noexcept {
-        if constexpr (requires { source.storage_address(); })
+        if constexpr (has_storage_address<Source>)
             return source.storage_address();
         else
             return nullptr;
     }
     template <typename Source> static std::optional<std::span<const std::byte>> storage_extent(const Source &source) {
-        if constexpr (requires { source.storage_extent(); })
+        if constexpr (has_storage_extent<Source>)
             return source.storage_extent();
         else
             return std::nullopt;

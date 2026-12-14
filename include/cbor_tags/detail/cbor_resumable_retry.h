@@ -35,6 +35,11 @@ concept RetryDecodeObserver = requires(Codec &codec) { codec.observe_decoded_cbo
 template <typename Codec>
 concept RetryEncodeObserver = requires(Codec &codec) { codec.observe_encoded_cbor_tag(std::uint64_t{}); };
 
+template <typename Traits>
+concept HasEncodeRetryFlag = requires { Traits::encode; };
+template <typename Traits>
+concept HasDecodeRetryFlag = requires { Traits::decode; };
+
 // What a declaration says for one direction, a flag it leaves out is false.
 // Only the flag that was asked for gets looked at.
 template <typename T, typename Codec, bool Encode> consteval bool resumable_retry_declared() {
@@ -45,14 +50,14 @@ template <typename T, typename Codec, bool Encode> consteval bool resumable_retr
     // Clang warn about the flag nobody named, so name both here. Not for the
     // others: naming a flag can be enough to have it worked out, GCC 12 does
     // that, and the flag for the other way may not have an answer
-    [[maybe_unused]] constexpr bool named = requires { traits::encode; } || requires { traits::decode; };
+    [[maybe_unused]] constexpr bool named = HasEncodeRetryFlag<traits> || HasDecodeRetryFlag<traits>;
 #endif
 
     if constexpr (Encode) {
-        if constexpr (requires { traits::encode; })
+        if constexpr (HasEncodeRetryFlag<traits>)
             return static_cast<bool>(traits::encode);
     } else {
-        if constexpr (requires { traits::decode; })
+        if constexpr (HasDecodeRetryFlag<traits>)
             return static_cast<bool>(traits::decode);
     }
 
@@ -135,10 +140,10 @@ template <typename Transcoder, typename T, typename Codec> consteval bool resuma
     if constexpr (std::is_base_of_v<codec::encoder_base<Transcoder>, Codec>) {
         using probe = payload_encoder_overload_probe<Transcoder, Codec>;
         if constexpr (RetryEncodeRvalue<probe, T>) {
-            return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T, Codec>() ||
+            return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T &, Codec>() ||
                    !std::same_as<decltype(std::declval<probe &>().encode(std::declval<T &&>())), core_payload_overload>;
         } else {
-            return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T, Codec>();
+            return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T &, Codec>();
         }
     } else {
         return RetryEncodeDirect<Codec, T>;
