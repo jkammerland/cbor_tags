@@ -1,3 +1,5 @@
+#include "resumable_typed_array_fixture.h"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -163,14 +165,6 @@ template <rfc8746::typed_array_byte_order Order, typename R> auto as_destination
     }
 }
 
-template <typename Storage> const auto &stored_values(const Storage &storage) {
-    if constexpr (requires { storage.values(); }) {
-        return storage.values();
-    } else {
-        return storage;
-    }
-}
-
 // Decodes into a copy of initial at every split. make_value wraps the copy in
 // whatever gets decoded, like as_typed_array or a bound.
 template <rfc8746::typed_array_byte_order Order, typename Storage, typename MakeValue>
@@ -194,7 +188,7 @@ void check_destination_splits(const std::vector<std::uint32_t> &expected, const 
         REQUIRE(operation.result());
         CHECK(*operation.result() == bytes.size());
         CHECK(std::ranges::empty(operation.remaining_input()));
-        CHECK(std::ranges::equal(stored_values(storage), expected));
+        CHECK(std::ranges::equal(resumable_test::stored_values(storage), expected));
     }
 }
 
@@ -401,6 +395,7 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         check_typed_array_encode_splits(expected, annotated);
 
         const rfc8746::typed_array_ref<std::uint32_t, order::big> reference{std::span{values}};
+        static_assert(std::is_same_v<decltype(resumable_test::stored_values(reference)), std::span<const std::uint32_t>>);
         check_typed_array_encode_splits(expected, reference);
 
         std::list<std::uint32_t> linked(values.begin(), values.end());

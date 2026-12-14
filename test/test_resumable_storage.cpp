@@ -1,4 +1,5 @@
 #include "resumable_ring_fixture.h"
+#include "resumable_typed_array_fixture.h"
 
 #include <algorithm>
 #include <cbor_tags/cbor_decoder.h>
@@ -109,7 +110,7 @@ std::optional<ring_result> encode_through_ring(const T &value, std::size_t wire_
 template <typename T> bool same_value(const T &left, const T &right) {
     if constexpr (IsAnyBoundedSizeWrapper<T>)
         return same_value(left.value(), right.value());
-    else if constexpr (requires { left.values(); })
+    else if constexpr (resumable_test::HasStoredValues<T>)
         return std::ranges::equal(left.values(), right.values());
     else
         return left == right;
