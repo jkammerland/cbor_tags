@@ -1166,6 +1166,11 @@ target_link_libraries(test_smart_ptr_decode_allocations PRIVATE cbor::tags)
 add_test(NAME test_smart_ptr_decode_allocations COMMAND test_smart_ptr_decode_allocations)
 add_dependencies(tests test_smart_ptr_decode_allocations)
 
+add_executable(test_resumable_typed_array_allocations test_resumable_typed_array_allocations.cc)
+target_link_libraries(test_resumable_typed_array_allocations PRIVATE cbor::tags)
+add_test(NAME test_resumable_typed_array_allocations COMMAND test_resumable_typed_array_allocations)
+add_dependencies(tests test_resumable_typed_array_allocations)
+
 if(TARGET cborctl)
   add_test(
     NAME cborctl
