@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cbor_tags/cbor_resumable.h>
+#include <cstddef>
 #include <cstdint>
 #include <doctest/doctest.h>
 #include <list>
@@ -51,6 +52,11 @@ template <typename Self> struct reject_tag : ct::codec::encoder_base<Self> {
         if (tag == 10)
             throw ct::detail::encode_status_exception{ct::status_code::size_limit_exceeded};
     }
+};
+
+template <typename Self> struct no_explicit_null : ct::codec::encoder_base<Self> {
+    using ct::codec::encoder_base<Self>::encode;
+    void encode(std::nullptr_t &&) = delete;
 };
 
 template <typename Self> struct tagged_group : ct::codec::encoder_base<Self> {
@@ -356,6 +362,11 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE_FALSE(operation.result());
         CHECK(operation.result().error() == ct::status_code::size_limit_exceeded);
         CHECK(operation.committed_bytes() == 0);
+    }
+
+    TEST_CASE("an empty optional writes null without dispatching a nullptr argument") {
+        check_encoding_splits<no_explicit_null>([] { return std::optional<int>{}; }, {0xf6});
+        check_encoding_splits<no_explicit_null>([] { return std::optional<int>{7}; }, {7});
     }
 
     TEST_CASE("tag wrappers dispatch only for explicit tags and tagged tuples") {

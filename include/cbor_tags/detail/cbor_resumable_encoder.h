@@ -730,10 +730,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     template <typename T> resumable<status_code> optional(const T &value) {
         if (value.has_value())
             return item(*value);
-        return attempt([this] {
-            const auto result = encoder_(nullptr);
-            return result ? status_code::success : result.error();
-        });
+        // Like cbor_optional_encoder, write the null marker directly.
+        return byte(std::byte{0xf6});
     }
 
     template <typename T> resumable<status_code> variant(const T &value) {
