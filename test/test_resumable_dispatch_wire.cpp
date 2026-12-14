@@ -6,6 +6,7 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <tuple>
@@ -24,6 +25,9 @@ struct point {
 
 template <typename Self> struct reverse_point : ct::codec::encoder_base<Self> {
     using ct::codec::encoder_base<Self>::encode;
+    // A materialized vector<bool> proxy must never reach a mutable overload.
+    void encode(bool &) = delete;
+
     void encode(std::uint32_t &n) { static_cast<Self &>(*this).encode(std::uint64_t{n} + 1); }
     void encode(std::vector<int> &) { static_cast<Self &>(*this).encode(7); }
     void encode(point &p) { static_cast<Self &>(*this).encode(ct::wrap_as_array{p.y, p.x}); }
@@ -294,6 +298,20 @@ TEST_SUITE("cbor_wire/resumable") {
         check(range, {0x82, 2, 3});
         auto bounded_range = ct::as_bounded_size<1, 4>(range);
         check(bounded_range, {0x82, 2, 3});
+
+        // Generated values and materialized proxies cannot bind to a mutable reference.
+        auto generated = ct::as_array_range(std::views::iota(std::uint32_t{1}, std::uint32_t{3}));
+        check(generated, {0x82, 1, 2});
+
+        auto nested =
+            ct::as_array_range(std::views::single(1) | std::views::transform([](int) {
+                                   return ct::as_array_range(std::views::iota(1, 3) | std::views::filter([](int) { return true; }));
+                               }));
+        check(nested, {0x81, 0x9f, 1, 2, 0xff});
+
+        std::vector<bool> flags{true, false};
+        auto              bits = ct::as_array_range(flags);
+        check(bits, {0x82, 0xf5, 0xf4});
 
         std::vector<int> items{1, 2};
         auto             fixed   = ct::as_bounded_size<1, 4>(items);

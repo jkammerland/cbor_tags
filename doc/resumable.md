@@ -609,7 +609,8 @@ overload signatures and constraints consistent with the ordinary codecs so
 both modes select the same behavior. For example, an ordinary `encode(point&)`
 can handle a mutable top-level point. To handle points inside records and
 ordinary containers as well, provide `encode(const point&)`. Explicit range
-adapters preserve the references supplied by their range.
+adapters preserve mutable element references. A generated array element such
+as a value from `std::views::iota` cannot bind to a mutable reference.
 
 Derive a mixin that defines `encode` or `decode` from
 `codec::encoder_base<Self>`, `codec::decoder_base<Self>`, or

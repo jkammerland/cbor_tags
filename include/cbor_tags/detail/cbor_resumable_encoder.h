@@ -942,11 +942,15 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 co_await wait();
             }
         } else {
-            // Explicit range adapters forward the iterator reference. Ordinary
-            // containers and indefinite wrappers bind each entry as const.
+            // A generated value cannot bind to an ordinary mutable overload.
+            // Maps name the pair before accessing its fields, and a nested
+            // adapter can own a view that only supports mutable iteration.
             for (auto &&element : range) {
-                using entry_type                                                       = std::remove_reference_t<decltype(element)>;
-                std::conditional_t<ExplicitRange, entry_type, const entry_type> &entry = element;
+                using entry_type = std::remove_reference_t<decltype(element)>;
+                constexpr bool keep_reference =
+                    ExplicitRange && (Map || std::is_lvalue_reference_v<decltype(element)> || ExplicitRangeWrapperReference<entry_type>);
+                std::conditional_t<keep_reference, entry_type, const entry_type> &entry = element;
+
                 if constexpr (Map)
                     status = co_await (*this)(pair_first(entry), pair_second(entry));
                 else if constexpr (CborRangeComponent<decltype(entry)> ||
@@ -954,9 +958,9 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                     status = co_await item(entry);
                 else {
                     // Input-range proxies must be materialized before suspension.
-                    using value_type  = std::ranges::range_value_t<Range>;
-                    auto materialized = static_cast<value_type>(entry);
-                    status            = co_await item(materialized);
+                    using value_type        = std::ranges::range_value_t<Range>;
+                    const auto materialized = static_cast<value_type>(std::forward<decltype(element)>(element));
+                    status                  = co_await item(materialized);
                 }
                 if (status != status_code::success)
                     co_return status;
