@@ -38,7 +38,7 @@ concept SinkElement = std::same_as<T, std::remove_cvref_t<T>> && std::default_in
 template <typename F> class bstr_sink {
   public:
     constexpr explicit bstr_sink(F callback) : callback_(std::move(callback)) {}
-    constexpr status_code deliver(std::span<const std::byte> piece) { return detail::invoke_sink(callback_, piece); }
+    constexpr status_code deliver(std::span<const std::byte> piece) { return detail::invoke_sink(callback_, std::move(piece)); }
 
   private:
     F callback_;
