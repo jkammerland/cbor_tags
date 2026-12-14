@@ -65,6 +65,13 @@ template <std::uint64_t Tag> struct reading {
     friend std::ostream &operator<<(std::ostream &out, const reading &value) { return out << "{value=" << value.value << "}"; }
 };
 
+struct tagged_text {
+    static constexpr std::uint64_t cbor_tag = 100;
+    std::string                    text;
+
+    friend bool operator==(const tagged_text &, const tagged_text &) = default;
+};
+
 // An encoder writes an enum as the number it is made of, through the codecs
 // for that number. Reading one has to go through them as well
 enum class level : std::uint32_t { low = 1007, high = 2000 };
@@ -98,6 +105,16 @@ template <typename Self> struct markers : codec::decoder_base<Self> {
             return status;
         marker payload;
         return decode(payload);
+    }
+};
+
+template <typename Self> struct count_tags : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+    unsigned seen{};
+
+    status_code observe_decoded_cbor_tag(std::uint64_t) {
+        ++seen;
+        return status_code::success;
     }
 };
 
@@ -635,6 +652,39 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
         check_rejects<std::variant<reading<216>, tagged_marker>, markers>("d8d86407616263", status_code::no_match_in_variant_on_buffer);
     }
 
+    TEST_CASE("an optional tagged alternative shares the tag with the other alternatives") {
+        using second = std::variant<reading<1>, std::optional<tagged_text>>;
+        using first  = std::variant<std::optional<reading<1>>, reading<100>>;
+        using nested = std::variant<reading<1>, std::optional<std::variant<reading<1000>, bool>>>;
+
+        // Both the tag argument and the text header are 0x64. Losing the
+        // header makes the first 'c' look like a three-byte text header.
+        check_reads<second>("d8646463636174", second{tagged_text{"ccat"}});
+        check_reads<second>("d900646141", second{tagged_text{"A"}});
+        check_reads<first>("d86407", first{reading<100>{7}});
+        check_reads<nested>("d903e805", nested{reading<1000>{5}});
+    }
+
+    TEST_CASE("a tag observer hears the argument only once when an optional alternative declines it") {
+        const auto                                            bytes = to_bytes("d86407");
+        std::variant<std::optional<reading<1>>, reading<100>> decoded;
+        auto                                                  decoder = make_decoder<count_tags>(bytes);
+        REQUIRE(decoder(decoded));
+        REQUIRE(decoded.index() == 1);
+        CHECK(std::get<1>(decoded).value == 7);
+        CHECK(decoder.seen == 1);
+    }
+
+    TEST_CASE("a first-byte codec inside an optional alternative reports a repeated tag only once") {
+        const auto                                             bytes = to_bytes("d9006407");
+        std::variant<reading<1>, std::optional<tagged_marker>> decoded;
+        auto                                                   decoder = make_decoder<count_tags, markers>(bytes);
+        REQUIRE(decoder(decoded));
+        REQUIRE(decoded.index() == 1);
+        CHECK(std::get<1>(decoded).has_value());
+        CHECK(decoder.seen == 1);
+    }
+
     TEST_CASE("a tagged alternative that fails partway leaves a codec inside an optional the same bytes") {
         // The codec is one step further in here: the optional hands on the
         // header it was given, and tagged_marker's codec steps back from there
@@ -642,6 +692,8 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
 
         check_reads<either, markers>("c105", either{reading<1>{5}});
         check_reads<either, markers>("f6", either{std::optional<tagged_marker>{}});
+        check_reads<either, markers>("d86407", either{tagged_marker{}});
+        check_reads<either, markers>("d9006407", either{tagged_marker{}});
 
         // 1(100(7)) again. The optional's tagged_marker has to start at the 1
         check_rejects<either, markers>("c1d86407", status_code::no_match_in_variant_on_buffer);

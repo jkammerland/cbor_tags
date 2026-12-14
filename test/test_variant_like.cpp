@@ -201,6 +201,23 @@ TEST_CASE("custom variant traits decode nested alternatives recursively") {
     CHECK(std::get<1>(nested.storage) == "nested");
 }
 
+TEST_CASE("custom variant traits decode an optional tagged alternative after a different tag") {
+    using first   = std::tuple<tags::static_tag<1>, int>;
+    using second  = std::tuple<tags::static_tag<100>, std::string>;
+    using variant = variant_traits_test::manual_variant<first, std::optional<second>>;
+
+    variant sent;
+    sent.storage.emplace<1>(second{tags::static_tag<100>{}, "ccat"});
+    std::vector<std::byte> bytes;
+    REQUIRE(tags::make_encoder(bytes)(sent));
+
+    variant received;
+    REQUIRE(tags::make_decoder(bytes)(received));
+    REQUIRE(received.selected() == 1);
+    REQUIRE(std::get<1>(received.storage).has_value());
+    CHECK(std::get<1>(*std::get<1>(received.storage)) == "ccat");
+}
+
 TEST_CASE("variant decoding preserves hard alternative failures") {
     const std::vector<std::byte> wrong_sized_bstr{std::byte{0x41}, std::byte{0xaa}};
 
