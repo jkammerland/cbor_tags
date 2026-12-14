@@ -18,6 +18,15 @@
 
 namespace ct = cbor::tags;
 
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+// Boost.PFR needs external linkage for field names on MSVC.
+namespace resumable_dispatch_test {
+struct reading {
+    int value;
+};
+} // namespace resumable_dispatch_test
+#endif
+
 namespace {
 
 struct point {
@@ -37,6 +46,7 @@ template <typename Self> struct reverse_point : ct::codec::encoder_base<Self> {
 
 template <typename Self> struct temporary_codec : ct::codec::encoder_base<Self> {
     using ct::codec::encoder_base<Self>::encode;
+    void encode(std::string_view &&key) { static_cast<Self &>(*this).encode(std::string{key == "value" ? "v" : "?"}); }
     void encode(point &&p) { static_cast<Self &>(*this).encode(ct::wrap_as_array{p.y, p.x}); }
     void encode(std::uint32_t &&n) { static_cast<Self &>(*this).encode(std::uint64_t{n} + 1); }
 };
@@ -299,6 +309,9 @@ template <typename Self> struct resumable_retry_traits<point, reverse_point<Self
     static constexpr bool encode = true;
 };
 
+template <typename Self> struct resumable_retry_traits<std::string_view, temporary_codec<Self>> {
+    static constexpr bool encode = true;
+};
 template <typename Self> struct resumable_retry_traits<point, temporary_codec<Self>> {
     static constexpr bool encode = true;
 };
@@ -344,6 +357,13 @@ TEST_SUITE("cbor_wire/resumable") {
         check_encoding_splits<temporary_codec>([] { return ct::as_array_range(std::views::iota(std::uint32_t{1}, std::uint32_t{3})); },
                                                {0x82, 2, 3});
     }
+
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+    TEST_CASE("named maps pass generated keys to the temporary overload") {
+        resumable_dispatch_test::reading data{7};
+        check_encoding_splits<temporary_codec>([&] { return ct::as_named_map{data}; }, {0xa1, 0x61, 'v', 7});
+    }
+#endif
 
     TEST_CASE("a temporary string keeps the core overload ahead of a converting codec") {
         check_encoding_splits<view_codec>([] { return std::string{"hi"}; }, {0x62, 'h', 'i'});

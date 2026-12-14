@@ -479,18 +479,21 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     template <typename T, bool Temporary> static consteval bool plain_codec_skipped() {
         using U = std::remove_cvref_t<T>;
         // A hook must not instantiate the ordinary overloads.
-        if constexpr (hooked<T>())
+        if constexpr (hooked<T>()) {
             return false;
-        else if constexpr (written_in_one_piece<std::conditional_t<Temporary, const T, T>>())
-            return false;
-        else if constexpr (Temporary)
-            return ((!std::is_base_of_v<codec::encoder_base<encoder_type>, Codecs<encoder_type>> &&
-                     resumable_codec_encodes_rvalue<encoder_type, T, Codecs<encoder_type>>()) ||
-                    ...);
-        else if constexpr (std::is_const_v<T>)
-            return any_plain_codec_encodes<const U>();
-        else
-            return any_plain_codec_encodes<const U>() || any_plain_codec_encodes<U>();
+        } else {
+            using ordinary_argument = std::conditional_t<Temporary, const T, T>;
+            if constexpr (written_in_one_piece<ordinary_argument>())
+                return false;
+            else if constexpr (Temporary)
+                return ((!std::is_base_of_v<codec::encoder_base<encoder_type>, Codecs<encoder_type>> &&
+                         resumable_codec_encodes_rvalue<encoder_type, T, Codecs<encoder_type>>()) ||
+                        ...);
+            else if constexpr (std::is_const_v<T>)
+                return any_plain_codec_encodes<const U>();
+            else
+                return any_plain_codec_encodes<const U>() || any_plain_codec_encodes<U>();
+        }
     }
 
     template <bool Temporary = false, typename T> resumable<status_code> item(T &value) {
@@ -679,8 +682,9 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
     template <typename Object, std::size_t I, typename Value> resumable<status_code> named_pair(const Value &value) {
+        // The ordinary encoder passes each generated field name as a temporary.
         std::string_view key    = aggregate_member_name<Object, I>();
-        const auto       status = co_await item(key);
+        const auto       status = co_await item<true>(key);
         if (status != status_code::success)
             co_return status;
         co_return co_await item(value);
