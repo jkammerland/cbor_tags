@@ -270,11 +270,44 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         });
     }
 
+    template <typename T> static consteval bool observers_declared() {
+        return ((!RetryEncodeObserver<Codecs<encoder_type>> || resumable_retry_declared<T, Codecs<encoder_type>, true>()) && ...);
+    }
+
+    // Numeric metadata goes straight to the tag writer, including its observers.
+    // Only explicit tag wrappers participate in ordinary overload resolution.
+    template <typename Tag> resumable<status_code> metadata_tag(Tag tag) {
+        static_assert(observers_declared<Tag>(),
+                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
+        return attempt([this, number = static_cast<std::uint64_t>(tag)] {
+            encoder_.encode_tag_argument(number);
+            return status_code::success;
+        });
+    }
+
+    template <typename T> static consteval bool has_rvalue_codec() {
+        return (resumable_codec_encodes_rvalue<encoder_type, T, Codecs<encoder_type>>() || ...);
+    }
+
+    // The calling frame owns this argument across each retry. A declared
+    // rvalue overload is responsible for preserving it on incomplete output.
+    template <typename T> resumable<status_code> retry_temporary(T &value) {
+        static_assert(resumable_rvalue_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>() && observers_declared<T>(),
+                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
+        return attempt([this, &value] {
+            const auto result = encoder_(std::move(value));
+            return result ? status_code::success : result.error();
+        });
+    }
+
     template <typename Tuple> resumable<status_code> arguments(Tuple values) { co_return co_await arguments_at(values); }
 
     template <std::size_t I = 0, typename Tuple> resumable<status_code> arguments_at(Tuple &values) {
         if constexpr (I < std::tuple_size_v<Tuple>) {
-            auto current = item(std::get<I>(values));
+            // The tuple owns temporaries. Its lvalue access must not make
+            // them eligible for an ordinary mutable-reference overload.
+            constexpr bool temporary = !std::is_lvalue_reference_v<std::tuple_element_t<I, Tuple>>;
+            auto           current   = item<temporary>(std::get<I>(values));
             if (!current.done())
                 return await_arguments<I>(values, std::move(current));
             const auto status = current.result();
@@ -332,17 +365,10 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         if constexpr (IsClassWithTagOverload<std::remove_cvref_t<T>>) {
             auto        tag = get_major_6_tag_from_class(value);
             status_code status;
-            if constexpr (is_customization_tag_wrapper_v<std::remove_cvref_t<decltype(tag)>>) {
-                static_assert(resumable_encode_retry_allowed<encoder_type, decltype(tag), Codecs<encoder_type>...>(),
-                              "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
-                status = co_await attempt([this, &tag] {
-                    const auto result = encoder_(std::move(tag));
-                    return result ? status_code::success : result.error();
-                });
-            } else {
-                auto normalized = dynamic_tag<std::uint64_t>{static_cast<std::uint64_t>(std::move(tag))};
-                status          = co_await retry(normalized);
-            }
+            if constexpr (is_customization_tag_wrapper_v<std::remove_cvref_t<decltype(tag)>>)
+                status = co_await retry_temporary(tag);
+            else
+                status = co_await metadata_tag(dynamic_tag<std::uint64_t>{static_cast<std::uint64_t>(std::move(tag))});
             if (status != status_code::success)
                 co_return status;
         }
@@ -388,10 +414,12 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     // encode for the type. Only looks at the codecs when it has to, a hook must
     // not make their ordinary overloads instantiate. A value that isn't const
     // also asks for an encode that only takes a mutable one.
-    template <typename T> static consteval bool own_hook_beats_codec() {
+    template <typename T, bool Temporary> static consteval bool own_hook_beats_codec() {
         using U = std::remove_cvref_t<T>;
         if constexpr (has_mixin<T>() || explicit_hook_kind<T>() == explicit_hook_type::none)
             return false;
+        else if constexpr (Temporary)
+            return has_rvalue_codec<T>();
         else if constexpr (std::is_const_v<T>)
             return codec_encodes<const U>();
         else
@@ -445,30 +473,29 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                      IsMap<U> || IsArray<U> || IsOptional<U> || IsVariant<U> || IsTaggedTuple<U> || IsUntaggedTuple<U> || IsAggregate<U>);
     }
 
-    // No hook, and nobody asks the ordinary encoder either. A hook must not
-    // make the ordinary overloads instantiate, so it answers first
-    template <typename T> static consteval bool written_piece_by_piece() {
-        if constexpr (hooked<T>())
-            return false;
-        else
-            return !written_in_one_piece<T>();
-    }
-
     // The value is written piece by piece, and an ordinary encoder would give
     // it to a mixin without the codec base. Nobody asks that mixin here, so
     // the same value would get different bytes.
-    template <typename T> static consteval bool plain_codec_skipped() {
+    template <typename T, bool Temporary> static consteval bool plain_codec_skipped() {
         using U = std::remove_cvref_t<T>;
-        if constexpr (!written_piece_by_piece<T>())
+        // A hook must not instantiate the ordinary overloads.
+        if constexpr (hooked<T>())
             return false;
+        else if constexpr (written_in_one_piece<std::conditional_t<Temporary, const T, T>>())
+            return false;
+        else if constexpr (Temporary)
+            return ((!std::is_base_of_v<codec::encoder_base<encoder_type>, Codecs<encoder_type>> &&
+                     resumable_codec_encodes_rvalue<encoder_type, T, Codecs<encoder_type>>()) ||
+                    ...);
         else if constexpr (std::is_const_v<T>)
             return any_plain_codec_encodes<const U>();
         else
             return any_plain_codec_encodes<const U>() || any_plain_codec_encodes<U>();
     }
 
-    template <typename T> resumable<status_code> item(T &value) {
-        using U = std::remove_cvref_t<T>;
+    template <bool Temporary = false, typename T> resumable<status_code> item(T &value) {
+        using U                 = std::remove_cvref_t<T>;
+        using ordinary_argument = std::conditional_t<Temporary, const T, T>;
         static_assert(!const_value_skips_hook<T>(),
                       "this type's resumable hook only takes a mutable value and would be skipped for a const one, "
                       "add a hook that takes it as const or pass it mutable");
@@ -480,10 +507,10 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         // ordinary encode for the type would lose to the type's own hook here
         // and win there, so the same value would get different bytes.
         constexpr auto hook = explicit_hook_kind<T>();
-        static_assert(!own_hook_beats_codec<T>(),
+        static_assert(!own_hook_beats_codec<T, Temporary>(),
                       "an installed codec defines encode for this type and has no resumable hook, so the type's own hook "
                       "would run here and the codec in an ordinary encoder, give the codec a resumable_encode too");
-        static_assert(!plain_codec_skipped<T>(),
+        static_assert(!plain_codec_skipped<T, Temporary>(),
                       "an installed codec without the codec base defines encode for this type, an ordinary encoder would "
                       "call it and this one writes the value itself, derive the codec from cbor::tags::codec::encoder_base<Self>");
 
@@ -491,8 +518,10 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return mixin(value);
         else if constexpr (hook != explicit_hook_type::none)
             return explicit_hook<hook>(value);
-        else if constexpr (written_in_one_piece<T>())
-            return retry(value);
+        else if constexpr (Temporary && has_rvalue_codec<T>())
+            return retry_temporary(value);
+        else if constexpr (written_in_one_piece<ordinary_argument>())
+            return retry(static_cast<ordinary_argument &>(value));
         else if constexpr (IsAnyBoundedSizeWrapper<U>) {
             if constexpr (IsBoundedSizeWrapper<U>)
                 return bounded(value.value(), U::min_size, U::max_size);
@@ -501,7 +530,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         } else if constexpr (IsIndefiniteWrapper<U>)
             return indefinite(value.value_);
         else if constexpr (resumable_encode_wrap_array<U>)
-            return group(tuple_references(value.values_), true);
+            return group<true>(tuple_references(value.values_));
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
         else if constexpr (IsNamedMapWrapper<U>)
             return named_map(value.value_);
@@ -534,13 +563,22 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         return std::apply([](auto &...field) { return std::tie(field...); }, value);
     }
 
-    template <typename Tuple> resumable<status_code> group(Tuple values, bool force = false) {
+    template <bool Force = false, typename Tuple> resumable<status_code> group(Tuple values) {
         constexpr auto count = std::tuple_size_v<Tuple>;
-        if (force || (count > 1 && Options::wrap_groups)) {
-            const auto status = co_await header(count, std::byte{0x80});
+        if constexpr (Force || (count > 1 && Options::wrap_groups)) {
+            // Implicit groups encode an as_array temporary. The explicit
+            // wrap_as_array adapter writes the header directly.
+            status_code status;
+            if constexpr (!Force && has_rvalue_codec<as_array>()) {
+                as_array opening{count};
+                status = co_await retry_temporary(opening);
+            } else {
+                status = co_await header(count, std::byte{0x80});
+            }
             if (status != status_code::success)
                 co_return status;
         }
+
         // Ordinary groups bind each field as const, even for tuples of references.
         auto fields = std::apply([](const auto &...field) { return std::tie(field...); }, values);
         co_return co_await arguments_at(fields);
@@ -554,7 +592,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
     template <typename T> resumable<status_code> tagged_tuple(T &value) {
-        const auto status = co_await retry(std::get<0>(value));
+        const auto status = co_await retry(std::get<0>(std::as_const(value)));
         if (status != status_code::success)
             co_return status;
         co_return co_await group(tuple_tail(value));
@@ -572,12 +610,11 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         using U     = std::remove_cvref_t<T>;
         auto values = to_tuple(value);
         if constexpr (HasInlineTag<U>) {
-            auto       tag    = static_tag<U::cbor_tag>{};
-            const auto status = co_await retry(tag);
+            const auto status = co_await metadata_tag(static_tag<U::cbor_tag>{});
             if (status != status_code::success)
                 co_return status;
         } else if constexpr (IsTag<U>) {
-            const auto status = co_await retry(std::get<0>(values));
+            const auto status = co_await metadata_tag(std::get<0>(values));
             if (status != status_code::success)
                 co_return status;
         }
@@ -942,25 +979,24 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 co_await wait();
             }
         } else {
-            // A generated value cannot bind to an ordinary mutable overload.
-            // Maps name the pair before accessing its fields, and a nested
-            // adapter can own a view that only supports mutable iteration.
+            // Explicit map adapters name each pair before accessing it.
+            // Explicit array adapters forward the iterator's value category.
             for (auto &&element : range) {
-                using entry_type = std::remove_reference_t<decltype(element)>;
-                constexpr bool keep_reference =
-                    ExplicitRange && (Map || std::is_lvalue_reference_v<decltype(element)> || ExplicitRangeWrapperReference<entry_type>);
-                std::conditional_t<keep_reference, entry_type, const entry_type> &entry = element;
-
-                if constexpr (Map)
+                if constexpr (Map) {
+                    using entry_type                                                       = std::remove_reference_t<decltype(element)>;
+                    std::conditional_t<ExplicitRange, entry_type, const entry_type> &entry = element;
                     status = co_await (*this)(pair_first(entry), pair_second(entry));
-                else if constexpr (CborRangeComponent<decltype(entry)> ||
-                                   std::same_as<std::remove_cvref_t<decltype(entry)>, std::ranges::range_value_t<Range>>)
-                    status = co_await item(entry);
-                else {
+                } else if constexpr (CborRangeComponent<decltype(element)> ||
+                                     std::same_as<std::remove_cvref_t<decltype(element)>, std::ranges::range_value_t<Range>>) {
+                    if constexpr (ExplicitRange)
+                        status = co_await item<!std::is_lvalue_reference_v<decltype(element)>>(element);
+                    else
+                        status = co_await item(std::as_const(element));
+                } else {
                     // Input-range proxies must be materialized before suspension.
-                    using value_type        = std::ranges::range_value_t<Range>;
-                    const auto materialized = static_cast<value_type>(std::forward<decltype(element)>(element));
-                    status                  = co_await item(materialized);
+                    using value_type  = std::ranges::range_value_t<Range>;
+                    auto materialized = static_cast<value_type>(std::forward<decltype(element)>(element));
+                    status            = co_await item<true>(materialized);
                 }
                 if (status != status_code::success)
                     co_return status;

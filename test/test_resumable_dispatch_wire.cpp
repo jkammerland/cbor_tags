@@ -9,6 +9,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -32,6 +33,81 @@ template <typename Self> struct reverse_point : ct::codec::encoder_base<Self> {
     void encode(std::vector<int> &) { static_cast<Self &>(*this).encode(7); }
     void encode(point &p) { static_cast<Self &>(*this).encode(ct::wrap_as_array{p.y, p.x}); }
 };
+
+template <typename Self> struct temporary_codec : ct::codec::encoder_base<Self> {
+    using ct::codec::encoder_base<Self>::encode;
+    void encode(point &&p) { static_cast<Self &>(*this).encode(ct::wrap_as_array{p.y, p.x}); }
+    void encode(std::uint32_t &&n) { static_cast<Self &>(*this).encode(std::uint64_t{n} + 1); }
+};
+
+// A plain mixin would only take a string through a conversion.
+template <typename Self> struct view_codec {
+    void encode(std::string_view) { static_cast<Self &>(*this).encode(7); }
+};
+
+template <typename Self> struct reject_tag : ct::codec::encoder_base<Self> {
+    using ct::codec::encoder_base<Self>::encode;
+    void observe_encoded_cbor_tag(std::uint64_t tag) {
+        if (tag == 10)
+            throw ct::detail::encode_status_exception{ct::status_code::size_limit_exceeded};
+    }
+};
+
+template <typename Self> struct tagged_group : ct::codec::encoder_base<Self> {
+    using ct::codec::encoder_base<Self>::encode;
+
+    void encode(ct::as_array &&header) {
+        auto &encoder = static_cast<Self &>(*this);
+        encoder.encode(ct::static_tag<7>{});
+        encoder.encode(std::as_const(header));
+    }
+};
+
+template <typename Self> struct replace_tag : ct::codec::encoder_base<Self> {
+    using ct::codec::encoder_base<Self>::encode;
+
+    void encode(const ct::static_tag<10> &) { static_cast<Self &>(*this).encode(ct::static_tag<11>{}); }
+    void encode(ct::static_tag<10> &) { static_cast<Self &>(*this).encode(ct::static_tag<12>{}); }
+    void encode(const ct::dynamic_tag<std::uint64_t> &) { static_cast<Self &>(*this).encode(ct::static_tag<13>{}); }
+};
+
+struct ten_with_hook {
+    static constexpr std::uint64_t cbor_tag = 10;
+    int                            value;
+
+    template <typename Encoder> auto encode(Encoder &encoder) const { return encoder(value); }
+
+    template <typename Encoder> ct::resumable<ct::status_code> resumable_encode(Encoder &encoder) const {
+        co_return co_await encoder(value);
+    }
+};
+
+// Obtain the original value category on every call, including after a split.
+template <template <typename> typename Codec, typename Make>
+void check_encoding_splits(Make make_value, std::initializer_list<unsigned> expected) {
+    std::vector<std::byte> wire;
+    for (auto byte : expected)
+        wire.push_back(static_cast<std::byte>(byte));
+
+    std::vector<std::byte> ordinary;
+    REQUIRE(ct::make_encoder<Codec>(ordinary)(make_value()));
+    REQUIRE(ordinary == wire);
+
+    for (std::size_t split = 0; split <= wire.size(); ++split) {
+        CAPTURE(split);
+        std::vector<std::byte>          bytes(wire.size());
+        std::list<std::span<std::byte>> output{std::span{bytes}.first(split)};
+        auto                            encoder   = ct::make_resumable_encoder<Codec>(output);
+        auto                            operation = encoder(make_value());
+        if (split != bytes.size()) {
+            REQUIRE_FALSE(operation.done());
+            output.push_back(std::span{bytes}.subspan(split));
+            REQUIRE(operation.resume() == ct::resume_state::done);
+        }
+        REQUIRE(operation.result());
+        CHECK(bytes == wire);
+    }
+}
 
 struct packet {
     int value{};
@@ -217,6 +293,25 @@ template <typename Self> struct resumable_retry_traits<point, reverse_point<Self
     static constexpr bool encode = true;
 };
 
+template <typename Self> struct resumable_retry_traits<point, temporary_codec<Self>> {
+    static constexpr bool encode = true;
+};
+template <typename Self> struct resumable_retry_traits<std::uint32_t, temporary_codec<Self>> {
+    static constexpr bool encode = true;
+};
+template <typename T, typename Self> struct resumable_retry_traits<T, reject_tag<Self>> {
+    static constexpr bool encode = true;
+};
+template <typename Self> struct resumable_retry_traits<as_array, tagged_group<Self>> {
+    static constexpr bool encode = true;
+};
+template <typename Self> struct resumable_retry_traits<static_tag<10>, replace_tag<Self>> {
+    static constexpr bool encode = true;
+};
+template <typename Self> struct resumable_retry_traits<dynamic_tag<std::uint64_t>, replace_tag<Self>> {
+    static constexpr bool encode = true;
+};
+
 template <typename Self> struct resumable_retry_traits<inner, inner_codec<Self>> {
     static constexpr bool decode = true;
 };
@@ -231,30 +326,59 @@ template <typename T, typename Self> struct resumable_retry_traits<T, tag_log<Se
 
 TEST_SUITE("cbor_wire/resumable") {
     TEST_CASE("mutable codec selection matches the argument at every output split") {
-        auto check = [](auto &value, std::array<std::byte, 3> expected) {
-            std::vector<std::byte> ordinary;
-            REQUIRE(ct::make_encoder<reverse_point>(ordinary)(value));
-            REQUIRE(std::ranges::equal(ordinary, expected));
-
-            for (std::size_t split = 0; split <= expected.size(); ++split) {
-                CAPTURE(split);
-                std::array<std::byte, 3>        bytes{};
-                std::list<std::span<std::byte>> output{std::span{bytes}.first(split)};
-                auto                            encoder   = ct::make_resumable_encoder<reverse_point>(output);
-                auto                            operation = encoder(value);
-                if (split != bytes.size()) {
-                    REQUIRE_FALSE(operation.done());
-                    output.push_back(std::span{bytes}.subspan(split));
-                    REQUIRE(operation.resume() == ct::resume_state::done);
-                }
-                REQUIRE(operation.result());
-                CHECK(bytes == expected);
-            }
-        };
-
         point value{1, 2};
-        check(value, {std::byte{0x82}, std::byte{2}, std::byte{1}});
-        check(std::as_const(value), {std::byte{0x82}, std::byte{1}, std::byte{2}});
+        check_encoding_splits<reverse_point>([&]() -> point & { return value; }, {0x82, 2, 1});
+        check_encoding_splits<reverse_point>([&]() -> const point & { return value; }, {0x82, 1, 2});
+        check_encoding_splits<reverse_point>([] { return point{1, 2}; }, {0x82, 1, 2});
+        check_encoding_splits<reverse_point>([] { return std::uint32_t{1}; }, {1});
+    }
+
+    TEST_CASE("a temporary codec receives owned arguments and generated values as rvalues") {
+        check_encoding_splits<temporary_codec>([] { return point{1, 2}; }, {0x82, 2, 1});
+        check_encoding_splits<temporary_codec>([] { return ct::as_array_range(std::views::iota(std::uint32_t{1}, std::uint32_t{3})); },
+                                               {0x82, 2, 3});
+    }
+
+    TEST_CASE("a temporary string keeps the core overload ahead of a converting codec") {
+        check_encoding_splits<view_codec>([] { return std::string{"hi"}; }, {0x62, 'h', 'i'});
+    }
+
+    TEST_CASE("an ordinary tag observer can reject numeric record metadata") {
+        ten                    value{1};
+        std::vector<std::byte> ordinary, resumed;
+        const auto             result = ct::make_encoder<reject_tag>(ordinary)(value);
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == ct::status_code::size_limit_exceeded);
+
+        auto encoder   = ct::make_resumable_encoder<reject_tag>(resumed);
+        auto operation = encoder(value);
+        REQUIRE(operation.done());
+        REQUIRE_FALSE(operation.result());
+        CHECK(operation.result().error() == ct::status_code::size_limit_exceeded);
+        CHECK(operation.committed_bytes() == 0);
+    }
+
+    TEST_CASE("tag wrappers dispatch only for explicit tags and tagged tuples") {
+        struct tagged_field {
+            ct::static_tag<10> cbor_tag;
+            int                value;
+        };
+        ten           inline_tag{1};
+        tagged_field  field{{}, 1};
+        ten_with_hook hooked{1};
+        auto          tuple = std::tuple{ct::static_tag<10>{}, 1};
+
+        check_encoding_splits<replace_tag>([&]() -> auto & { return inline_tag; }, {0xca, 1});
+        check_encoding_splits<replace_tag>([&]() -> auto & { return field; }, {0xca, 1});
+        check_encoding_splits<replace_tag>([&]() -> auto & { return hooked; }, {0xca, 1});
+        check_encoding_splits<replace_tag>([&]() -> auto & { return tuple; }, {0xcb, 1});
+        check_encoding_splits<replace_tag>([&]() -> auto & { return field.cbor_tag; }, {0xcc});
+    }
+
+    TEST_CASE("implicit group headers dispatch through the ordinary array header overload") {
+        check_encoding_splits<tagged_group>([] { return point{1, 2}; }, {0xc7, 0x82, 1, 2});
+        check_encoding_splits<tagged_group>([] { return std::tuple{1, 2}; }, {0xc7, 0x82, 1, 2});
+        check_encoding_splits<tagged_group>([] { return ct::wrap_as_array{1, 2}; }, {0x82, 1, 2});
     }
 
     TEST_CASE("structural encoders bind nested fields as const and explicit ranges preserve mutable references") {
