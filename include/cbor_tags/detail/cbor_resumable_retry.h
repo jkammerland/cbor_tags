@@ -136,18 +136,34 @@ consteval bool resumable_decode_retry_allowed() {
     return allowed;
 }
 
-template <typename Transcoder, typename T, typename Codec> consteval bool resumable_codec_encode_customized() {
-    if constexpr (std::is_base_of_v<codec::encoder_base<Transcoder>, Codec>) {
-        using probe = payload_encoder_overload_probe<Transcoder, Codec>;
-        if constexpr (RetryEncodeRvalue<probe, T>) {
-            return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T &, Codec>() ||
-                   !std::same_as<decltype(std::declval<probe &>().encode(std::declval<T &&>())), core_payload_overload>;
-        } else {
-            return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T &, Codec>();
-        }
+// Derived codecs provide the encode name even if the core overload wins.
+// Check plain mixins first so the probe can safely import that name.
+template <typename Transcoder, typename T, typename Codec>
+concept CanProbeRvalueEncoder = std::is_base_of_v<codec::encoder_base<Transcoder>, Codec> || RetryEncodeRvalue<Codec, T>;
+
+template <typename Transcoder, typename T, typename Codec> consteval bool resumable_codec_encodes_rvalue() {
+    if constexpr (!CanProbeRvalueEncoder<Transcoder, T, Codec>) {
+        return false;
     } else {
-        return RetryEncodeDirect<Codec, T>;
+        // A core overload can beat a conversion into a plain mixin's parameter.
+        using probe = payload_encoder_overload_probe<Transcoder, Codec>;
+        if constexpr (RetryEncodeRvalue<probe, T>)
+            return !std::same_as<decltype(std::declval<probe &>().encode(std::declval<T &&>())), core_payload_overload>;
+        else
+            return false;
     }
+}
+
+template <typename Transcoder, typename T, typename... Codecs> consteval bool resumable_rvalue_encode_retry_allowed() {
+    return ((!resumable_codec_encodes_rvalue<Transcoder, T, Codecs>() || resumable_retry_declared<T, Codecs, true>()) && ...);
+}
+
+template <typename Transcoder, typename T, typename Codec> consteval bool resumable_codec_encode_customized() {
+    if constexpr (std::is_base_of_v<codec::encoder_base<Transcoder>, Codec>)
+        return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T &, Codec>() ||
+               resumable_codec_encodes_rvalue<Transcoder, T, Codec>();
+    else
+        return RetryEncodeDirect<Codec, T>;
 }
 
 template <typename Transcoder, typename T, typename Codec> consteval bool resumable_codec_encode_retry_allowed() {
