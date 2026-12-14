@@ -41,8 +41,7 @@ template <typename Codec> struct resumable_decode_mixin<Codec, true> : resumable
 
 template <typename Codec, bool = NamesResumableTranscode<Codec>> struct resumable_codec_mixin : resumable_decode_mixin<Codec> {
     void resumable_transcode() = delete;
-} // namespace adl_call
-;
+};
 template <typename Codec> struct resumable_codec_mixin<Codec, true> : resumable_decode_mixin<Codec> {
     using Codec::resumable_transcode;
 };
