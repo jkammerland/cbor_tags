@@ -20,11 +20,27 @@ template <typename Self> inline constexpr bool payload_is_decoder = requires { t
 
 template <typename Self> struct codec_payload_mixin_customization;
 
-template <typename Self, typename Probe, typename T>
-concept CallablePayloadEncoder = requires(Self &self, Probe &codec, const T &value) {
-    self.encode(value);
-    codec.encode(value);
-};
+// Keep the exact argument type, including cv-qualification and reference category.
+// A viable conversion alone does not mean a mixin wins against the core overload.
+template <typename Encoder, typename Argument>
+concept CanEncodeArgument = requires(Encoder &encoder) { encoder.encode(std::declval<Argument>()); };
+
+// A codec base supplies the encode name without instantiating an unused deduced
+// return type. Plain mixins must have a viable encode before the probe imports it.
+// Keep the full encoder check for lvalues. Temporaries only need the isolated probe.
+template <typename Self, typename Argument, typename Codec>
+concept CanProbeEncoder = (std::is_base_of_v<codec::encoder_base<Self>, Codec> || CanEncodeArgument<Codec, Argument>) &&
+                          (std::is_rvalue_reference_v<Argument> || CanEncodeArgument<Self, Argument>);
+
+template <typename Self, typename Argument, typename Codec> consteval bool encoder_selects_codec() {
+    if constexpr (CanProbeEncoder<Self, Argument, Codec>) {
+        using probe = payload_encoder_overload_probe<Self, Codec>;
+        if constexpr (CanEncodeArgument<probe, Argument>)
+            return !std::same_as<decltype(std::declval<probe &>().encode(std::declval<Argument>())), core_payload_overload>;
+    }
+
+    return false;
+}
 
 template <typename Self, typename Probe, typename T>
 concept DirectPayloadDecoder = requires(Self &self, Probe &codec, T &value) {
@@ -40,18 +56,7 @@ struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
         if constexpr (std::is_void_v<T> || !std::is_base_of_v<cbor::tags::codec::encoder_base<self_type>, Codec>) {
             return false;
         } else {
-            return codec_overload_selected<T, Codec>();
-        }
-    }
-
-    // The probe pulls in Codec's encode by name, so Codec must have one.
-    template <typename T, typename Codec> static consteval bool codec_overload_selected() {
-        using probe = cbor::tags::detail::payload_encoder_overload_probe<self_type, Codec>;
-        if constexpr (CallablePayloadEncoder<self_type, probe, T>) {
-            return !std::same_as<decltype(std::declval<probe &>().encode(std::declval<const T &>())),
-                                 cbor::tags::detail::core_payload_overload>;
-        } else {
-            return false;
+            return encoder_selects_codec<self_type, const T &, Codec>();
         }
     }
 
