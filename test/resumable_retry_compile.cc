@@ -204,6 +204,23 @@ template <typename Self> struct stateful_observer : codec::base<Self> {
     void observe_encoded_cbor_tag(std::uint64_t) { ++calls; }
 };
 
+// Allow the record payload and variant alternatives so only the metadata
+// tag and variant tag lookahead lack observer retry declarations.
+template <typename Self> struct reference_observer : codec::base<Self> {
+    using codec::base<Self>::decode;
+    using codec::base<Self>::encode;
+
+    void        observe_encoded_cbor_tag(std::uint64_t &) {}
+    status_code observe_decoded_cbor_tag(std::uint64_t &) { return status_code::success; }
+};
+
+namespace cbor::tags {
+template <typename T, typename Self> struct resumable_retry_traits<T, reference_observer<Self>> {
+    static constexpr bool encode = std::same_as<T, int>;
+    static constexpr bool decode = !std::same_as<T, as_tag_any>;
+};
+} // namespace cbor::tags
+
 // Takes over one view type from codec::typed_array. The library's declaration
 // for codec::typed_array doesn't cover it.
 template <typename Self> struct view_override : codec::base<Self> {
@@ -348,6 +365,14 @@ int main() {
     auto factory = make_resumable_decoder<codec::shared_ptr>(CBOR_RETRY_INPUT);
 #endif
     (void)factory;
+#elif defined(CBOR_RETRY_METADATA_OBSERVER)
+    tagged_record value{};
+    auto          factory   = make_resumable_encoder<reference_observer>(bytes);
+    auto          operation = factory(value);
+#elif defined(CBOR_RETRY_VARIANT_OBSERVER)
+    std::variant<static_tag<42>, int> value;
+    auto                              factory   = make_resumable_decoder<reference_observer>(bytes);
+    auto                              operation = factory(value);
 #elif defined(CBOR_RETRY_OBSERVER_DECODE)
     rfc8746::typed_array<std::uint16_t> value;
     auto                                factory   = make_resumable_decoder<stateful_observer, codec::typed_array>(bytes);
