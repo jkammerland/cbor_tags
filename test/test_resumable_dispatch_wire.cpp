@@ -27,6 +27,23 @@ struct reading {
 } // namespace resumable_dispatch_test
 #endif
 
+// Internal tuple operations have no customization point in the field's namespace.
+namespace group_adl_test {
+struct field {
+    int value;
+};
+
+struct record {
+    ct::static_tag<10> cbor_tag;
+    field              item;
+};
+
+void tuple_tail(const std::tuple<const ct::static_tag<10> &, const field &> &) = delete;
+void tuple_tail(std::tuple<ct::static_tag<10>, field> &)                       = delete;
+
+template <typename Record, typename Tuple> void aggregate_payload(Tuple &) = delete;
+} // namespace group_adl_test
+
 namespace {
 
 struct point {
@@ -93,6 +110,18 @@ template <typename Self> struct replace_tag : ct::codec::encoder_base<Self> {
     void encode(const ct::static_tag<10> &) { static_cast<Self &>(*this).encode(ct::static_tag<11>{}); }
     void encode(ct::static_tag<10> &) { static_cast<Self &>(*this).encode(ct::static_tag<12>{}); }
     void encode(const ct::dynamic_tag<std::uint64_t> &) { static_cast<Self &>(*this).encode(ct::static_tag<13>{}); }
+};
+
+struct inline_pair {
+    static constexpr std::uint64_t cbor_tag = 10;
+    int                            x;
+    int                            y;
+};
+
+struct field_pair {
+    ct::static_tag<10> cbor_tag;
+    int                x;
+    int                y;
 };
 
 struct ten_with_hook {
@@ -421,6 +450,7 @@ TEST_SUITE("cbor_wire/resumable") {
         check_encoding_splits<replace_tag>([&]() -> auto & { return field; }, {0xca, 1});
         check_encoding_splits<replace_tag>([&]() -> auto & { return hooked; }, {0xca, 1});
         check_encoding_splits<replace_tag>([&]() -> auto & { return tuple; }, {0xcb, 1});
+        check_encoding_splits<replace_tag>([&] { return std::tie(field.cbor_tag, field.value); }, {0xcc, 1});
         check_encoding_splits<replace_tag>([&]() -> auto & { return field.cbor_tag; }, {0xcc});
     }
 
@@ -428,6 +458,41 @@ TEST_SUITE("cbor_wire/resumable") {
         check_encoding_splits<tagged_group>([] { return point{1, 2}; }, {0xc7, 0x82, 1, 2});
         check_encoding_splits<tagged_group>([] { return std::tuple{1, 2}; }, {0xc7, 0x82, 1, 2});
         check_encoding_splits<tagged_group>([] { return ct::wrap_as_array{1, 2}; }, {0x82, 1, 2});
+    }
+
+    TEST_CASE("implicit array headers count only the fields following a tag") {
+        check_encoding_splits<tagged_group>([] { return ten{1}; }, {0xca, 1});
+        check_encoding_splits<tagged_group>([] { return inline_pair{1, 2}; }, {0xca, 0xc7, 0x82, 1, 2});
+        check_encoding_splits<tagged_group>([] { return field_pair{{}, 1, 2}; }, {0xca, 0xc7, 0x82, 1, 2});
+        check_encoding_splits<tagged_group>([] { return std::tuple{ct::static_tag<10>{}, 1, 2}; }, {0xca, 0xc7, 0x82, 1, 2});
+    }
+
+    TEST_CASE("tagged records and tuples ignore unrelated application tuple helpers") {
+        using group_adl_test::record;
+        check_encoding_splits<tagged_group>([] { return record{{}, {1}}; }, {0xca, 1});
+        check_encoding_splits<tagged_group>([] { return std::tuple{ct::static_tag<10>{}, group_adl_test::field{1}}; }, {0xca, 1});
+
+        const std::array bytes{std::byte{0xca}, std::byte{1}};
+        record           ordinary{};
+        REQUIRE(ct::make_decoder(bytes)(ordinary));
+        CHECK(ordinary.item.value == 1);
+
+        std::list<std::span<const std::byte>> input{std::span{bytes}.first(1)};
+        auto                                  decoder = ct::make_resumable_decoder(input);
+        record                                resumed{};
+        auto                                  operation = decoder(resumed);
+        REQUIRE_FALSE(operation.done());
+
+        input.emplace_back(std::span{bytes}.last(1));
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(resumed.item.value == 1);
+    }
+
+    TEST_CASE("an explicit array around a tuple preserves nested implicit headers") {
+        auto pair = std::tuple{1, 2};
+        check_encoding_splits<tagged_group>([&] { return ct::wrap_as_array{pair}; }, {0x82, 1, 2});
+        check_encoding_splits<tagged_group>([] { return ct::wrap_as_array{std::tuple{1, 2}}; }, {0x81, 0xc7, 0x82, 1, 2});
     }
 
     TEST_CASE("structural encoders bind nested fields as const and explicit ranges preserve mutable references") {

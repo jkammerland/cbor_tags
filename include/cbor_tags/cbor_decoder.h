@@ -672,11 +672,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             return status_code::no_match_for_tag;
         }
 
-        auto array_header_status = this->decode_wrapped_group(detail::tuple_tail(t));
-        if (array_header_status != status_code::success) {
-            return array_header_status;
-        }
-        return std::apply([this](auto &&...args) { return this->applier(std::forward<decltype(args)>(args)...); }, detail::tuple_tail(t));
+        return decode_group_fields(detail::tuple_tail(t));
     }
 
     template <IsTaggedTuple T> constexpr status_code decode(T &t, std::uint64_t tag) {
@@ -684,11 +680,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             return status_code::no_match_for_tag;
         }
 
-        auto array_header_status = this->decode_wrapped_group(detail::tuple_tail(t));
-        if (array_header_status != status_code::success) {
-            return array_header_status;
-        }
-        return std::apply([this](auto &&...args) { return this->applier(std::forward<decltype(args)>(args)...); }, detail::tuple_tail(t));
+        return decode_group_fields(detail::tuple_tail(t));
     }
 
     template <typename T>
@@ -696,37 +688,17 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     constexpr status_code decode(T &value) {
         auto &&tuple = to_tuple(value);
 
-        // Decode the tag
-        auto result = status_code::success;
         if constexpr (HasInlineTag<T>) {
-            result = decode(static_tag<T::cbor_tag>{});
-        } else if constexpr (IsTag<T>) {
-            result = decode(std::get<0>(tuple));
-        }
-        // Check if the tag was decoded successfully
-        if (result != status_code::success) {
-            return result;
-        }
-
-        // Decode the group header
-        auto group_status = status_code::success;
-        if constexpr (HasInlineTag<T> || !IsTag<T>) {
-            group_status = this->decode_wrapped_group(tuple);
-        } else {
-            group_status = this->decode_wrapped_group(detail::tuple_tail(tuple));
-        }
-        // Check if the group was decoded successfully
-        if (group_status != status_code::success) {
-            return group_status;
+            const auto status = decode(static_tag<T::cbor_tag>{});
+            if (status != status_code::success)
+                return status;
+        } else if constexpr (detail::aggregate_has_tag_field<T>) {
+            const auto status = decode(std::get<0>(tuple));
+            if (status != status_code::success)
+                return status;
         }
 
-        // Decode the group and return the result
-        if constexpr (HasInlineTag<T> || !IsTag<T>) {
-            return std::apply([this](auto &&...args) { return this->applier(std::forward<decltype(args)>(args)...); }, tuple);
-        } else {
-            return std::apply([this](auto &&...args) { return this->applier(std::forward<decltype(args)>(args)...); },
-                              detail::tuple_tail(tuple));
-        }
+        return decode_group_fields(detail::aggregate_payload<T>(tuple));
     }
 
     template <typename T>
@@ -779,34 +751,16 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                                 "cast. Are you calling this directly? Please don't.");
 
         if constexpr (HasInlineTag<T>) {
-            if (tag != T::cbor_tag) {
+            if (tag != T::cbor_tag)
                 return status_code::no_match_for_tag;
-            }
-            auto array_header_status = this->decode_wrapped_group(tuple);
-            if (array_header_status != status_code::success) {
-                return array_header_status;
-            }
-            return std::apply([this](auto &&...args) { return this->applier(std::forward<decltype(args)>(args)...); }, tuple);
-        } else {
-            if (tag != std::get<0>(tuple)) {
-                return status_code::no_match_for_tag;
-            }
-            auto array_header_status = this->decode_wrapped_group(detail::tuple_tail(tuple));
-            if (array_header_status != status_code::success) {
-                return array_header_status;
-            }
-            return std::apply([this](auto &&...args) { return this->applier(std::forward<decltype(args)>(args)...); },
-                              detail::tuple_tail(tuple));
+        } else if (tag != std::get<0>(tuple)) {
+            return status_code::no_match_for_tag;
         }
+
+        return decode_group_fields(detail::aggregate_payload<T>(tuple));
     }
 
-    template <IsUntaggedTuple T> constexpr status_code decode(T &value) {
-        auto group_status = this->decode_wrapped_group(value);
-        if (group_status != status_code::success) {
-            return group_status;
-        }
-        return std::apply([this](auto &&...args) { return this->applier(std::forward<decltype(args)>(args)...); }, value);
-    }
+    template <IsUntaggedTuple T> constexpr status_code decode(T &value) { return decode_group_fields(value); }
 
     template <IsUntaggedTuple T> constexpr status_code decode(T &value, major_type major, byte additionalInfo) {
         return decode_group_from_header(value, major, additionalInfo);
@@ -1943,7 +1897,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         using tuple_type      = std::decay_t<T>;
         constexpr auto size_  = std::tuple_size_v<tuple_type>;
         auto           status = status_code::success;
-        if constexpr (size_ > 1 && Options::wrap_groups) {
+        if constexpr (detail::group_has_array_header<Options>(size_)) {
             status = this->decode(as_array{size_});
         }
         return status;
@@ -1960,7 +1914,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         if constexpr (size == 0U) {
             // An empty group cannot account for an already-consumed item header.
             return status_code::unexpected_group_size;
-        } else if constexpr (size > 1U && Options::wrap_groups) {
+        } else if constexpr (detail::group_has_array_header<Options>(size)) {
             const auto status = decode_wrapped_group_header(major, additional_info, size);
             if (status != status_code::success)
                 return status;
@@ -2013,6 +1967,17 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     reader_type        reader_;
 
   private:
+    // The tag, if present, has already been consumed. The payload still
+    // starts at its first byte, unlike decode_group_from_header().
+    template <typename Tuple> constexpr status_code decode_group_fields(Tuple &&fields) {
+        const auto status = decode_wrapped_group(fields);
+        if (status != status_code::success)
+            return status;
+
+        return std::apply([this](auto &&...args) { return this->applier(std::forward<decltype(args)>(args)...); },
+                          std::forward<Tuple>(fields));
+    }
+
     // Decoders without a tag observer need no replay state or storage.
     struct no_tag_observer {};
     [[no_unique_address]] std::conditional_t<(detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...), std::optional<size_type>,

@@ -498,6 +498,27 @@ template <typename Tuple> constexpr auto tuple_tail(Tuple &&tuple) {
                       std::forward<Tuple>(tuple));
 }
 
+// A suspended group must keep references to the original fields, including
+// when the caller supplied a tuple of values.
+template <typename Tuple> constexpr auto tuple_references(Tuple &value) {
+    return std::apply([](auto &...field) { return std::tie(field...); }, value);
+}
+
+// Implicit wrapping counts payload fields only. An explicit wrap_as_array
+// always supplies its own header, including for zero or one field.
+template <typename Options> constexpr bool group_has_array_header(std::size_t count) { return count > 1 && Options::wrap_groups; }
+
+template <typename Record> inline constexpr bool aggregate_has_tag_field = IsTag<Record> && !HasInlineTag<Record>;
+
+// An inline tag is metadata on the type. Only a tag stored in the record
+// occupies an element of the reflected tuple.
+template <typename Record, typename Tuple> constexpr decltype(auto) aggregate_payload(Tuple &fields) {
+    if constexpr (aggregate_has_tag_field<Record>)
+        return detail::tuple_tail(fields);
+    else
+        return (fields);
+}
+
 template <typename T, typename ThisPtr> constexpr T &underlying(ThisPtr this_ptr) { return static_cast<T &>(*this_ptr); }
 
 template <typename Encoder, typename C> inline constexpr auto adl_indirect_encode(Encoder &enc, const C &c) { return encode(enc, c); }

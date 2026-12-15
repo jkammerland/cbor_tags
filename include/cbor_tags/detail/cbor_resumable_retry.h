@@ -141,9 +141,6 @@ template <typename Transcoder, typename Argument, typename Codec> consteval bool
            resumable_retry_declared<Argument, Codec, true>();
 }
 
-template <typename T> inline constexpr bool    resumable_retry_wrap_array                      = false;
-template <typename... T> inline constexpr bool resumable_retry_wrap_array<wrap_as_array<T...>> = true;
-
 // The encoder a resumable one is made of, without the installed codecs
 template <typename Transcoder> struct encoder_without_codecs;
 template <typename Buffer, typename Options, template <typename> typename... Mixins>
@@ -190,7 +187,7 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
     // A wrapped multi-field group delegates its header to encode(as_array{...}).
     // Only the payload fields count towards that header.
     template <typename Tuple, typename... Parents> static consteval bool group() {
-        if constexpr (Transcoder::options::wrap_groups && std::tuple_size_v<Tuple> > 1) {
+        if constexpr (group_has_array_header<typename Transcoder::options>(std::tuple_size_v<Tuple>)) {
             if constexpr (!resumable_rvalue_encode_retry_allowed<Transcoder, as_array, Codecs...>())
                 return false;
         }
@@ -238,7 +235,7 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
             // Indefinite containers iterate directly; strings dispatch the wrapped value.
             using wrapped = std::remove_reference_t<decltype(std::declval<U &>().value_)>;
             return allowed<wrapped, !IsString<wrapped>, Parents..., visit>();
-        } else if constexpr (resumable_retry_wrap_array<U>) {
+        } else if constexpr (is_wrap_as_array<U>) {
             return fields<std::remove_cvref_t<decltype(std::declval<U>().values_)>, Parents..., visit>();
         } else if constexpr (IsNamedMapWrapper<U>) {
             return named_fields<named_map_value_t<U>, Parents..., visit>();
@@ -266,17 +263,15 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
         } else if constexpr (IsTaggedTuple<U>) {
             // Tagged tuples dispatch their first element through encode().
             using tag     = std::remove_reference_t<decltype(std::get<0>(std::declval<const U &>()))>;
-            using payload = decltype(tuple_tail(std::declval<const U &>()));
+            using payload = decltype(detail::tuple_tail(std::declval<const U &>()));
             return allowed<tag, false, Parents..., visit>() && group<payload, Parents..., visit>();
         } else if constexpr (IsUntaggedTuple<U>) {
             return group<U, Parents..., visit>();
         } else if constexpr (IsAggregate<U>) {
             // Aggregate tags go straight to encode_tag_argument(), outside codec dispatch.
-            using tuple = std::remove_cvref_t<decltype(to_tuple(std::declval<const U &>()))>;
-            if constexpr (IsTag<U> && !HasInlineTag<U>)
-                return group<decltype(tuple_tail(std::declval<const tuple &>())), Parents..., visit>();
-            else
-                return group<tuple, Parents..., visit>();
+            using tuple   = std::remove_cvref_t<decltype(to_tuple(std::declval<const U &>()))>;
+            using payload = std::remove_cvref_t<decltype(detail::aggregate_payload<U>(std::declval<const tuple &>()))>;
+            return group<payload, Parents..., visit>();
         } else if constexpr (CoreOnly || written_without_codecs<U>()) {
             return true;
         } else {

@@ -497,6 +497,9 @@ template <typename... T> wrap_as_array(T &&...) -> wrap_as_array<T...>;
 template <typename... TupleArgs> wrap_as_array(std::tuple<TupleArgs...> &) -> wrap_as_array<std::tuple<TupleArgs...> &>;
 
 namespace detail {
+template <typename T> inline constexpr bool    is_wrap_as_array                      = false;
+template <typename... T> inline constexpr bool is_wrap_as_array<wrap_as_array<T...>> = true;
+
 template <typename T> inline constexpr bool                                   is_borrowing_bound                              = false;
 template <typename T, std::size_t Min, std::size_t Max> inline constexpr bool is_borrowing_bound<bounded_size<T &, Min, Max>> = true;
 template <typename T> inline constexpr bool                                   is_borrowing_bound<dynamic_bounded_size<T &>>   = true;
