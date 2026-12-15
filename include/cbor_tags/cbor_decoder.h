@@ -2177,8 +2177,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         using customization = detail::codec_payload_mixin_customization<self_t>;
         using detail::payload_decode_context;
         return customization::template starts_on_first_byte<T>() ||
-               (customization::template codec_overload_selected<T, payload_decode_context::header, Decoders<self_t>>() || ...) ||
-               (customization::template codec_overload_selected<T, payload_decode_context::tag, Decoders<self_t>>() || ...);
+               customization::template selects_codec<T, payload_decode_context::header>() ||
+               customization::template selects_codec<T, payload_decode_context::tag>();
     }
 
     // The tag belongs to the whole variant, including alternatives inside an

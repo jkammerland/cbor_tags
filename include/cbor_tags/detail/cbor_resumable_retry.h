@@ -17,15 +17,6 @@ template <typename T, typename Codec = void> struct resumable_retry_traits {
 
 namespace detail {
 
-template <typename Codec, typename T>
-concept RetryDecodeRvalue = requires(Codec &codec, T &value) { codec.decode(std::move(value)); };
-template <typename Codec, typename T>
-concept RetryDecodeDirect = requires(Codec &codec, T &value) { codec.decode(value); };
-template <typename Codec, typename T>
-concept RetryDecodeHeader = requires(Codec &codec, T &value) { codec.decode(value, major_type{}, std::byte{}); };
-template <typename Codec, typename T>
-concept RetryDecodeTag = requires(Codec &codec, T &value) { codec.decode(value, std::uint64_t{}); };
-
 template <typename Codec>
 concept RetryDecodeObserver = requires(Codec &codec) { codec.observe_decoded_cbor_tag(std::uint64_t{}); };
 template <typename Codec>
@@ -67,13 +58,13 @@ consteval bool resumable_codec_decode_retry_allowed() {
     constexpr bool custom = [] {
         if constexpr (std::is_base_of_v<codec::decoder_base<Transcoder>, Codec>) {
             return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T, Context, Codec>() ||
-                   (Context == payload_decode_context::direct && RetryDecodeRvalue<Codec, T>);
+                   (Context == payload_decode_context::direct && CanDecodeRvalue<Codec, T>);
         } else if constexpr (Context == payload_decode_context::tag) {
-            return RetryDecodeTag<Codec, T>;
+            return CanDecodeTag<Codec, T>;
         } else if constexpr (Context == payload_decode_context::header) {
-            return RetryDecodeHeader<Codec, T>;
+            return CanDecodeHeader<Codec, T>;
         } else {
-            return RetryDecodeDirect<Codec, T> || RetryDecodeHeader<Codec, T>;
+            return CanDecodeDirectOrHeader<Codec, T>;
         }
     }();
     return (!custom && !RetryDecodeObserver<Codec>) || resumable_retry_declared<T, Codec, false>();
@@ -91,16 +82,16 @@ struct decoder_without_codecs<decoder<Buffer, Options, Mixins...>> {
 template <typename Transcoder, typename T, payload_decode_context Context> consteval bool resumable_decode_ends_in_codec() {
     using core = typename decoder_without_codecs<Transcoder>::type;
     if constexpr (Context == payload_decode_context::tag) {
-        return RetryDecodeTag<Transcoder, T> && !RetryDecodeTag<core, T>;
+        return CanDecodeTag<Transcoder, T> && !CanDecodeTag<core, T>;
     } else {
-        return RetryDecodeHeader<Transcoder, T> && !RetryDecodeHeader<core, T>;
+        return CanDecodeHeader<Transcoder, T> && !CanDecodeHeader<core, T>;
     }
 }
 
 template <typename Codec, typename T, payload_decode_context Context>
-concept RetryDecodeCandidate = (Context == payload_decode_context::tag && RetryDecodeTag<Codec, T>) ||
-                               (Context != payload_decode_context::tag && RetryDecodeHeader<Codec, T>) ||
-                               (Context == payload_decode_context::direct && (RetryDecodeDirect<Codec, T> || RetryDecodeRvalue<Codec, T>));
+concept RetryDecodeCandidate = (Context == payload_decode_context::tag && CanDecodeTag<Codec, T>) ||
+                               (Context != payload_decode_context::tag && CanDecodeHeader<Codec, T>) ||
+                               (Context == payload_decode_context::direct && (CanDecodeDirect<Codec, T> || CanDecodeRvalue<Codec, T>));
 
 template <typename Transcoder, typename T, payload_decode_context Context, typename... Codecs>
 consteval bool resumable_decode_retry_allowed() {

@@ -123,8 +123,8 @@ template <typename Self> struct reject_tags : codec::decoder_base<Self> {
     status_code observe_decoded_cbor_tag(std::uint64_t) { return status_code::unsupported_operation; }
 };
 
-// The codecs down to marked_numbers only have decode(T &), the form for a
-// decoder that stands on the first byte of the value
+// The codecs from centi_degrees through offset_readings only have decode(T &).
+// They read the first byte themselves.
 
 // A sensor sends whole centi-degrees, 2150 is 21.50
 template <typename Self> struct centi_degrees : codec::decoder_base<Self> {
@@ -192,6 +192,21 @@ template <typename Self> struct offset_readings : codec::decoder_base<Self> {
         status = self.decode(value.value);
         if (status == status_code::success)
             value.value += 1000;
+        return status;
+    }
+};
+
+// A separate codec handles a reading whose tag the variant has already read.
+template <typename Self> struct marked_readings : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    status_code decode(reading<100> &value, std::uint64_t tag) {
+        if (tag != 100)
+            return status_code::no_match_for_tag;
+
+        const auto status = static_cast<Self &>(*this).decode(value.value);
+        if (status == status_code::success)
+            value.value += 2000;
         return status;
     }
 };
@@ -310,6 +325,9 @@ template <typename Self> struct resumable_retry_traits<std::uint32_t, checked_nu
     static constexpr bool decode = true;
 };
 template <std::uint64_t Tag, typename Self> struct resumable_retry_traits<reading<Tag>, offset_readings<Self>> {
+    static constexpr bool decode = true;
+};
+template <typename Self> struct resumable_retry_traits<reading<100>, marked_readings<Self>> {
     static constexpr bool decode = true;
 };
 template <typename Self> struct resumable_retry_traits<std::uint32_t, marked_numbers<Self>> {
@@ -813,6 +831,16 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
                                                                  [](const held &value) { CHECK_FALSE(value.valueless_after_move()); });
     }
 #endif
+
+    TEST_CASE("a variant prefers the tag overload even when another codec can read the first byte") {
+        using choice = std::variant<reading<100>, int>;
+
+        check_reads<reading<100>, offset_readings, marked_readings>("d86407", reading<100>{1007});
+        check_reads<reading<100>, marked_readings, offset_readings>("d86407", reading<100>{1007});
+
+        check_reads<choice, offset_readings, marked_readings>("d86407", reading<100>{2007});
+        check_reads<choice, marked_readings, offset_readings>("d86407", reading<100>{2007});
+    }
 
     TEST_CASE("a codec with both forms gets the one for where the decoder stands") {
         // From the first byte
