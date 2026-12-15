@@ -711,7 +711,9 @@ template <typename T> constexpr std::size_t cddl_enum_entry_count() {
 template <typename T> std::string cddl_enum_value_literal(T value) {
     using underlying_type = std::underlying_type_t<std::remove_cvref_t<T>>;
     const auto underlying = static_cast<underlying_type>(value);
-    if constexpr (std::is_signed_v<underlying_type>) {
+    if constexpr (IsBool<underlying_type>) {
+        return underlying ? "true" : "false";
+    } else if constexpr (std::is_signed_v<underlying_type>) {
         return text::format("{}", static_cast<std::intmax_t>(underlying));
     } else {
         return text::format("{}", static_cast<std::uintmax_t>(underlying));
@@ -742,14 +744,7 @@ template <typename T> bool cddl_use_named_enum(cddl::options options) {
     return options.enum_mode == cddl::enum_mode::named_values && cddl_enum_entry_count<T>() != 0;
 }
 
-template <typename T> std::string cddl_enum_underlying_expr() {
-    using value_type = std::remove_cvref_t<T>;
-    if constexpr (IsEnumUnsigned<value_type>) {
-        return "uint";
-    } else {
-        return "int";
-    }
-}
+template <typename T> std::string cddl_enum_underlying_expr() { return getName<std::underlying_type_t<std::remove_cvref_t<T>>>(); }
 
 template <typename T> std::string cddl_enum_expr(cddl::options options) {
     using value_type = std::remove_cvref_t<T>;

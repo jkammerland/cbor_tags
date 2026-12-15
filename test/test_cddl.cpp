@@ -275,6 +275,7 @@ static_assert(!detail::cddl_contains_smart_pointer<std::variant<int, std::string
 
 enum class CDDLUnsignedEnum : std::uint8_t {};
 enum class CDDLSignedEnum : std::int8_t {};
+enum class CDDLFlag : bool { off, on };
 enum class CDDLTrafficLight : std::uint8_t { red = 1, yellow = 2, green = 4 };
 enum class CDDLSignedChoice : std::int8_t { negative = -2, zero = 0, positive = 3 };
 enum class CDDLUnorderedChoice : std::int8_t { high = 5, low = 1, negative = -1 };
@@ -896,6 +897,19 @@ TEST_CASE("CDDL supports always_inline and enum underlying integer shapes") {
     CHECK_EQ(inline_schema.find("CDDLPlainTwo ="), std::string::npos);
 
     CHECK_EQ(cddl_schema_inline<CDDLEnums>(), "CDDLEnums = [uint, int]");
+}
+
+TEST_CASE("boolean enum schemas use the boolean type and named literals") {
+    CHECK_EQ(cddl_schema_inline<CDDLFlag>(), "root = bool");
+    CHECK_EQ(cddl_schema_inline<std::variant<CDDLFlag, unsigned>>(), "root = bool / uint");
+
+    const auto named =
+        cddl_schema_with_options<CDDLFlag>({.row_options = {.format_by_rows = false}, .enum_mode = cddl::enum_mode::named_values});
+#if CBOR_TAGS_HAS_STD_REFLECTION || CBOR_TAGS_HAS_MAGIC_ENUM_NAMES
+    CHECK_EQ(named, "CDDLFlag = &(off: false, on: true)");
+#else
+    CHECK_EQ(named, "root = bool");
+#endif
 }
 
 #if CBOR_TAGS_HAS_STD_REFLECTION || CBOR_TAGS_HAS_MAGIC_ENUM_NAMES

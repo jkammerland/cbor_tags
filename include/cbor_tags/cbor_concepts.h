@@ -221,19 +221,19 @@ template <typename T>
 concept IsEnum = std::is_enum_v<T>;
 
 template <typename T>
-concept IsEnumUnsigned = IsEnum<T> && std::is_unsigned_v<std::underlying_type_t<T>>;
-
-template <typename T>
-concept IsEnumSigned = IsEnum<T> && std::is_signed_v<std::underlying_type_t<T>>;
-
-template <typename T>
 concept IsUnsigned = (std::is_unsigned_v<T> && std::is_integral_v<T> && !IsSimple<T>);
+
+template <typename T>
+concept IsEnumUnsigned = IsEnum<T> && IsUnsigned<std::underlying_type_t<T>>;
 
 template <typename T>
 concept IsUnsignedOrEnum = IsUnsigned<T> || IsEnumUnsigned<T>;
 
 template <typename T>
 concept IsSigned = ((std::is_signed_v<T> && std::is_integral_v<T> && !IsSimple<T>) || std::is_same_v<T, integer>);
+
+template <typename T>
+concept IsEnumSigned = IsEnum<T> && IsSigned<std::underlying_type_t<T>>;
 
 template <typename T>
 concept IsSignedOrEnum = IsSigned<T> || IsEnumSigned<T>;

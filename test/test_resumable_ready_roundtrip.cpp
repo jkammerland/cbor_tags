@@ -32,6 +32,8 @@ struct tagged_ready_record {
 
 using ready_variant = std::variant<int, std::string, tagged_ready_record>;
 
+enum class flag : bool { off, on };
+
 struct observed_byte_iterator {
     using value_type       = std::byte;
     using difference_type  = std::ptrdiff_t;
@@ -99,6 +101,24 @@ TEST_SUITE("roundtrip/resumable") {
         check_ready_and_missing(std::tuple{std::string{"owned tuple text"}, 0.125F});
         check_ready_and_missing(std::optional<ready_record>{ready_record{"optional group", 32.5F}});
         check_ready_and_missing(std::optional<ready_record>{});
+    }
+
+    TEST_CASE("boolean enum alternatives survive every split in either variant order") {
+        static_assert(!IsUnsignedOrEnum<flag>);
+        static_assert(!valid_concept_mapping_v<std::variant<bool, std::optional<flag>>>);
+
+        for (const auto value : {flag::off, flag::on}) {
+            check_ready_and_missing(std::variant<flag, std::string>{value});
+            check_ready_and_missing(std::variant<unsigned, flag>{value});
+
+            // A specific boolean alternative takes precedence over a simple catch-all.
+            check_ready_and_missing(std::variant<simple, std::optional<flag>>{value});
+            using nested = std::variant<flag, unsigned>;
+            check_ready_and_missing(std::variant<simple, nested>{nested{value}});
+        }
+
+        check_ready_and_missing(std::variant<unsigned, flag>{1U});
+        check_ready_and_missing(std::variant<simple, std::optional<flag>>{std::nullopt});
     }
 
     TEST_CASE("variant lookahead and alternative selection retain their selected local across splits") {

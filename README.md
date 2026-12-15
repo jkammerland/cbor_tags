@@ -787,7 +787,9 @@ Named-map reflection can also be enabled in C++20 with Boost.PFR field names. Co
 > [!NOTE]
 > Installed **cbor_tags** export the compile definition and Boost dependency only when they were built with the Boost.PFR names option enabled.
 
-CDDL enum value names use native C++26 reflection when `CBOR_TAGS_USE_STD_REFLECTION=ON`, or magic_enum in C++20 builds. For C++20, configure with `-DCBOR_TAGS_USE_MAGIC_ENUM_NAMES=ON`, or define `CBOR_TAGS_USE_MAGIC_ENUM_NAMES=1` before including `cbor_tags/extensions/cbor_visualization.h`. This requires a `magic_enum` package config that exports `magic_enum::magic_enum`; installed packages export the compile definition and dependency only when they were built with the magic_enum names option enabled. Existing schemas keep rendering enums as `uint` or `int` unless `cbor::tags::cddl::options::enum_mode` is set to `cbor::tags::cddl::enum_mode::named_values`.
+CDDL maps enums to their underlying `bool`, `uint` or `int` type. To emit [named enum choices](doc/cddl_handling.md#enum-names), use native C++26 reflection or enable magic_enum in C++20.
+
+For C++20, configure with `-DCBOR_TAGS_USE_MAGIC_ENUM_NAMES=ON`, or define `CBOR_TAGS_USE_MAGIC_ENUM_NAMES=1` before including `cbor_tags/extensions/cbor_visualization.h`. The CMake option requires a `magic_enum` package config that exports `magic_enum::magic_enum`. Installed packages export the compile definition and dependency only when built with this option.
 
 ## 🏷️ Annotating CBOR Buffers
 You can use `buffer_annotate` and `buffer_diagnostic` from `cbor_tags/extensions/cbor_visualization.h` to inspect and visualize CBOR data:
