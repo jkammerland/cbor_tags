@@ -536,16 +536,17 @@ struct read_marker {
         co_return value == 42 ? status_code::success : status_code::error;
     }
 };
+
+struct marker_packet {
+    read_marker marker;
+};
 } // namespace
 
 TEST_SUITE("roundtrip/resumable") {
     TEST_CASE("generators accept empty records whose nested hook reads an item") {
-        struct packet {
-            read_marker marker;
-        };
         std::vector<std::byte> bytes;
         auto                   source    = make_input_source(bytes);
-        auto                   generator = make_resumable_generator<packet>(source);
+        auto                   generator = make_resumable_generator<marker_packet>(source);
         auto                  &request   = generator.next();
         REQUIRE_FALSE(request.done());
 
@@ -554,6 +555,24 @@ TEST_SUITE("roundtrip/resumable") {
         REQUIRE(request.result());
         CHECK(*request.result() == bytes.size());
         CHECK_FALSE(generator.next().done());
+    }
+
+    TEST_CASE("a resumable vector accepts empty records whose nested hook consumes each item") {
+        const std::vector<int> sent{42, 42};
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder(bytes)(sent));
+
+        std::vector<std::byte>     input;
+        auto                       decoder = make_resumable_decoder(input);
+        std::vector<marker_packet> received;
+        auto                       operation = decoder(received);
+        REQUIRE_FALSE(operation.done());
+
+        input = bytes;
+        REQUIRE(operation.resume() == resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(*operation.result() == bytes.size());
+        CHECK(received.size() == sent.size());
     }
 
     TEST_CASE("custom string pair hooks preserve values across every transport split") {
