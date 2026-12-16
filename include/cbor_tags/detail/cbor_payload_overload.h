@@ -42,6 +42,10 @@ template <typename Self, typename Codec> struct payload_decoder_overload_probe :
 
     template <typename T> forwarding_payload_overload decode(T &);
     template <typename T> core_payload_overload       decode(T &, major_type, std::byte);
+    // Raw views scan a complete item directly. A header-only codec applies
+    // when decoding a payload whose initial byte was already consumed.
+    template <IsEncodedItemView T> core_payload_overload decode(T &);
+    template <IsEncodedItemView T> core_payload_overload decode(T &, major_type, std::byte);
     // Enum decoding forwards to its header overload and hides identical codec templates.
     template <IsEnum T> forwarding_payload_overload        decode(T &);
     template <IsEnum T> core_payload_overload              decode(T &, major_type, std::byte);

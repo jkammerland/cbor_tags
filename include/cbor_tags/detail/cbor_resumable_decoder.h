@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <limits>
 #include <tuple>
+#include <utility>
 
 namespace cbor::tags::detail {
 
@@ -144,6 +145,10 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                       "retry(value) only takes values the decoder reads in one piece, decode strings, containers, "
                       "optionals, variants, tuples and structs with decoder(value)");
         require_retry<T>();
+        if constexpr (std::same_as<U, encoded_item_view> || std::same_as<U, encoded_array_view> || std::same_as<U, encoded_map_view>) {
+            if constexpr (!codec_decodes<U, payload_decode_context::direct>() && !IsClassWithDecodingOverload<decoder_type, U>)
+                return encoded_view(value);
+        }
         return attempt(value);
     }
 
@@ -189,6 +194,40 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         return retry_incomplete([this, &value] {
             const auto result = decoder_(value);
             return finish_attempt(result ? status_code::success : result.error());
+        });
+    }
+
+    // A view borrows the entire item. Only advance a private scan cursor
+    // while incomplete so neither the source nor the destination sees a prefix.
+    template <typename T> resumable<status_code> encoded_view(T &value) {
+        return retry_incomplete([this, &value, scan = cbor_item_skipper<>{}, cursor = decoder_.reader_.position_]() mutable {
+            return attempt_decode([&] {
+                auto      &reader = decoder_.reader_;
+                const auto end    = std::ranges::end(std::as_const(source_));
+                if constexpr (IsEncodedArrayView<T> || IsEncodedMapView<T>) {
+                    // A mismatched major type is final even with a split length.
+                    if (cursor.offset() == reader.current_offset_ && cursor != end) {
+                        constexpr auto expected = IsEncodedArrayView<T> ? major_type::Array : major_type::Map;
+                        if (static_cast<major_type>(cbor_byte_to_u8(*cursor) >> 5U) != expected)
+                            return major_type_mismatch_status(expected);
+                    }
+                }
+
+                auto status = status_code::success;
+                if (!scan.resume(cursor, end, status))
+                    return status;
+
+                using view_size = std::ranges::range_size_t<typename T::range_type>;
+                const auto size = cursor.offset() - reader.current_offset_;
+                if (!std::in_range<view_size>(size))
+                    return status_code::size_limit_exceeded;
+
+                value            = T{typename T::range_type{reader.position_, cursor, static_cast<view_size>(size)}};
+                reader.position_ = cursor;
+                reader.current_offset_ += size;
+                commit();
+                return status_code::success;
+            });
         });
     }
 
