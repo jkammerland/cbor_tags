@@ -141,7 +141,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         // a vector would get its elements twice. Tags are fine, the decoder
         // reads a tagged struct's tag with this too
         using U = std::remove_cvref_t<T>;
-        static_assert(read_in_one_piece<U>() || is_static_tag_t<U>::value || is_dynamic_tag_t<U>,
+        static_assert(ordinary_route<U, payload_decode_context::direct>() == decode_route::whole,
                       "retry(value) only takes values the decoder reads in one piece, decode strings, containers, "
                       "optionals, variants, tuples and structs with decoder(value)");
         require_retry<T>();
@@ -177,7 +177,12 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     }
 
     template <typename T> resumable<status_code> retry(resume_tag_wrapper<T> &value) {
-        require_retry<T>();
+        // Use the same argument category as resume_tag_wrapper::decode.
+        if constexpr (CanDecodeRvalue<decoder_type, T>)
+            require_retry<T, payload_decode_context::temporary>();
+        else
+            require_retry<T>();
+
         return attempt(value);
     }
 
@@ -580,21 +585,52 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                HasResumableDecodeFreeFunction<self_type, T> || HasResumableTranscodeFreeFunction<self_type, T>;
     }
 
-    // item() decodes these with one ordinary call and everything else piece by
-    // piece. Same order as item(), explicit ordinary customizations come first
-    template <typename U> static consteval bool read_in_one_piece() {
-        if constexpr (codec_payload_has_customization<decoder_type, U, payload_decode_context::direct>())
-            return true;
+    enum class decode_route { mixin, hook, contextual, whole, structural };
+
+    // retry() deliberately bypasses resumable hooks. Decide separately whether
+    // the ordinary call is safe to replay or needs retained structural progress.
+    template <typename U, payload_decode_context Context> static consteval decode_route ordinary_route() {
+        using customization = codec_payload_mixin_customization<decoder_type>;
+
+        if constexpr (Context != payload_decode_context::direct) {
+            // The ordinary decoder rewinds for a direct codec even if the
+            // destination also supplies a class-level customization.
+            if constexpr (customization::template wants_first_byte<U, Context>() &&
+                          customization::template accepts<U, payload_decode_context::direct>())
+                return decode_route::whole;
+            else if constexpr (codec_payload_has_customization<decoder_type, U, Context>())
+                return decode_route::contextual;
+            else if constexpr (Context == payload_decode_context::tag && is_static_tag_t<U>::value &&
+                               !customization::template wants_first_byte<U, Context>())
+                return decode_route::contextual;
+        }
+
+        if constexpr (codec_payload_has_customization<decoder_type, U, payload_decode_context::direct>() ||
+                      is_customization_tag_wrapper_v<U>)
+            return decode_route::whole;
         else if constexpr (IsAnyBoundedSizeWrapper<U> && !IsSink<U>) {
             using V = std::remove_cvref_t<decltype(std::declval<U &>().value())>;
-            return IsAnyHeader<V> || IsConstView<V>;
+            return IsAnyHeader<V> || IsConstView<V> ? decode_route::whole : decode_route::structural;
         } else if constexpr (IsSink<U> || IsIndefiniteWrapper<U> || is_wrap_as_array<U> ||
                              (CBOR_TAGS_HAS_NAMED_REFLECTION && IsNamedMapWrapper<U>))
-            return false;
+            return decode_route::structural;
+        else if constexpr (IsAnyHeader<U> || (IsTag<U> && !IsAggregate<U> && !IsTaggedTuple<U>))
+            return decode_route::whole;
+        else if constexpr ((IsString<U> && !IsConstView<U>) || IsRangeOfCborValues<U> || IsOptional<U> || IsVariant<U> ||
+                           IsTaggedTuple<U> || IsUntaggedTuple<U> || IsAggregate<U>)
+            return decode_route::structural;
         else
-            return IsAnyHeader<U> || (IsTag<U> && !IsAggregate<U> && !IsTaggedTuple<U>) ||
-                   !((IsString<U> && !IsConstView<U>) || IsRangeOfCborValues<U> || IsOptional<U> || IsVariant<U> || IsTaggedTuple<U> ||
-                     IsUntaggedTuple<U> || IsAggregate<U>);
+            return decode_route::whole;
+    }
+
+    // Only probe ordinary overloads when a hook does not already own this item.
+    template <typename U, payload_decode_context Context> static consteval decode_route select_decode_route() {
+        if constexpr (has_mixin<U>())
+            return decode_route::mixin;
+        else if constexpr (has_explicit_hook<U>())
+            return decode_route::hook;
+        else
+            return ordinary_route<U, Context>();
     }
 
     // The type's own hook would run, and an installed codec has an ordinary
@@ -623,23 +659,9 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         return false;
     }
 
-    // No hook, and nobody asks the ordinary decoder either. A hook must not
-    // make the ordinary overloads instantiate, so it answers first
-    template <typename T> static consteval bool read_piece_by_piece() {
-        if constexpr (has_mixin<T>() || has_explicit_hook<T>())
-            return false;
-        else
-            return !read_in_one_piece<T>();
-    }
-
-    // The value is read piece by piece, and an ordinary decoder would give it
-    // to a mixin without the codec base. Nobody asks that mixin here, so the
-    // same bytes would give a different value. Asked is how the ordinary
-    // decoder gets to the value: from its first byte, with the header read,
-    // or with the tag read. It calls the decode that fits, and one that
-    // starts on the first byte from anywhere, it steps back for that.
+    // Structural traversal must not bypass a plain mixin selected by ordinary dispatch.
     template <typename T, payload_decode_context Asked> static consteval bool plain_codec_skipped() {
-        if constexpr (read_piece_by_piece<T>())
+        if constexpr (select_decode_route<T, Asked>() == decode_route::structural)
             return ((plain_codec_decodes<T, Asked, Codecs<decoder_type>>() ||
                      plain_codec_decodes<T, payload_decode_context::direct, Codecs<decoder_type>>()) ||
                     ...);
@@ -663,12 +685,20 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                       "an installed codec without the codec base defines decode for this type, an ordinary decoder would "
                       "call it and this one reads the value itself, derive the codec from cbor::tags::codec::decoder_base<Self>");
 
-        if constexpr (has_mixin<U>())
+        constexpr auto route = select_decode_route<U, Asked>();
+        if constexpr (route == decode_route::mixin)
             return mixin(value);
-        else if constexpr (has_explicit_hook<U>())
+        else if constexpr (route == decode_route::hook)
             return customization<Asked>(value);
-        else if constexpr (read_in_one_piece<U>() || is_customization_tag_wrapper_v<U>)
+        else if constexpr (route == decode_route::contextual)
+            return retry_contextual<Asked>(value);
+        else if constexpr (route == decode_route::whole)
             return retry(value);
+        else if constexpr (Asked == payload_decode_context::header && IsAggregate<U> && !IsTag<U>) {
+            check_class_tag_sources<U>();
+            return header_group(to_tuple(value));
+        } else if constexpr (Asked == payload_decode_context::header && IsUntaggedTuple<U>)
+            return header_group(detail::tuple_references(value));
         else if constexpr (IsStringSink<U>)
             return string_sink(value);
         else if constexpr (IsArraySink<U>)
@@ -780,37 +810,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         co_return co_await retry(wrapper);
     }
 
-    template <typename T> resumable<status_code> header_item(T &value) {
-        using U = std::remove_cvref_t<T>;
-        // Same as in item(). A struct right inside an optional or a variant
-        // gets its fields read from here and never passes through there
-        static_assert(has_explicit_hook<U>() || has_mixin<U>() || !HasMismatchedResumableDecodeHook<self_type, U>,
-                      "this type has a resumable decode hook that is never called, every hook takes the value as T & and "
-                      "returns resumable<status_code>");
+    template <typename T> resumable<status_code> header_item(T &value) { return item<T, payload_decode_context::header>(value); }
 
-        // An ordinary decoder has read the header by here. It calls a decode
-        // that takes the header, or steps back for one that starts on the
-        // first byte
-        static_assert(!(plain_codec_skipped<U, payload_decode_context::header>()),
-                      "an installed codec without the codec base defines decode for this type, an ordinary decoder would "
-                      "call it and this one reads the value itself, derive the codec from cbor::tags::codec::decoder_base<Self>");
-
-        if constexpr (has_explicit_hook<U>() || has_mixin<U>())
-            // Opt-in hooks own dispatch; the final branch handles ordinary direct-compatible items.
-            return item<T, payload_decode_context::header>(value); // NOLINT(bugprone-branch-clone)
-        else if constexpr (codec_payload_has_customization<decoder_type, U, payload_decode_context::header>())
-            return retry_contextual<payload_decode_context::header>(value);
-        else if constexpr (codec_payload_has_customization<decoder_type, U, payload_decode_context::direct>())
-            // An installed codec reads it from the first byte, and item() still stands there
-            return item<T, payload_decode_context::header>(value); // NOLINT(bugprone-branch-clone)
-        else if constexpr (IsAggregate<U> && !IsTag<U>) {
-            check_class_tag_sources<U>();
-            return header_group(to_tuple(value));
-        } else if constexpr (IsUntaggedTuple<U>)
-            return header_group(detail::tuple_references(value));
-        else
-            return item<T, payload_decode_context::header>(value);
-    }
     template <typename Tuple> resumable<status_code> header_group(Tuple values) {
         constexpr auto count = std::tuple_size_v<Tuple>;
         if constexpr (count == 0) {
@@ -1124,13 +1125,34 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         });
     }
 
+    // A selected codec can map a different tag number onto the same type.
+    // Only structural alternatives can be rejected from static metadata alone.
+    template <typename T> static consteval bool codec_selects_tag() {
+        using customization = codec_payload_mixin_customization<decoder_type>;
+        if constexpr (!matches_major_dispatch<T>(major_type::Tag))
+            return false;
+        else if constexpr (IsOptional<T>) {
+            // An optional with a codec for itself or its child keeps the header.
+            if constexpr (!customization::template optional_uses_variant_tag<T>())
+                return true;
+            else
+                return codec_selects_tag<typename T::value_type>();
+        } else if constexpr (IsVariant<T>)
+            return with_variant_alternatives<T>([]<typename... U>() { return (codec_selects_tag<U>() || ...); });
+        else if constexpr (IsTag<T> && !has_explicit_hook<T>() && !has_mixin<T>())
+            return customization::template wants_first_byte<T, payload_decode_context::tag>() ||
+                   customization::template selects_codec<T, payload_decode_context::tag>();
+        else
+            return false;
+    }
+
     template <typename T> static bool matches_tag(std::uint64_t tag) {
-        if constexpr (IsOptional<T>)
+        if constexpr (IsTagHeader<T> || codec_selects_tag<T>())
+            return true;
+        else if constexpr (IsOptional<T>)
             return matches_tag<typename T::value_type>(tag);
         else if constexpr (IsVariant<T>)
             return with_variant_alternatives<T>([tag]<typename... U>() { return (matches_tag<U>(tag) || ...); });
-        else if constexpr (IsTagHeader<T>)
-            return true;
         else if constexpr (IsTag<T>)
             return tag == static_cast<std::uint64_t>(get_tag_from_any<T>());
         else
@@ -1181,10 +1203,28 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             const bool matches = major == major_type::Simple ? matches_simple_dispatch<CatchAll, U>(info)
                                  : major == major_type::Tag  ? matches_tag<U>(tag)
                                                              : matches_major_dispatch<U>(major);
-            if (matches)
+            if (matches) {
+                if constexpr (I + 1 < variant_size_v<T> && codec_selects_tag<U>()) {
+                    if (major == major_type::Tag)
+                        return try_tag_alternative<I>(value, info, tag);
+                }
                 return selected_alternative<I>(value);
+            }
             return variant_alternative<CatchAll, T, I + 1>(value, major, info, tag);
         }
+    }
+
+    template <std::size_t I, typename T> resumable<status_code> try_tag_alternative(T &value, std::byte info, std::uint64_t tag) {
+        const auto start  = offset();
+        const auto status = co_await selected_alternative<I>(value);
+
+        // A rejecting codec can leave the tentative reader past the tag.
+        // Never replay bytes that the operation has already committed.
+        if (status != status_code::no_match_in_variant_on_buffer || offset() != start)
+            co_return status;
+
+        rollback();
+        co_return co_await variant_alternative<false, T, I + 1>(value, major_type::Tag, info, tag);
     }
 
     // A selected alternative stays alive in its owning frame until decoding
@@ -1212,16 +1252,10 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         } else if constexpr (IsVariant<U>)
             // The ordinary decoder recurses directly into nested alternatives.
             return variant(decoded);
-        else if constexpr (IsTag<U> && !IsOptional<U>) {
-            // Direct static_tag decoding forwards to the header overload.
-            // A variant already has the number, so keep its tag overload.
-            if constexpr (codec_payload_has_customization<decoder_type, U, payload_decode_context::tag>() ||
-                          (is_static_tag_t<U>::value && !customization::template starts_on_first_byte<U>()))
-                return retry_contextual<payload_decode_context::tag>(decoded);
-            else
-                return item<U, payload_decode_context::tag>(decoded);
-        } else if constexpr (IsOptional<U> && matches_major_dispatch<U>(major_type::Tag) &&
-                             customization::template optional_uses_variant_tag<U>())
+        else if constexpr (IsTag<U> && !IsOptional<U>)
+            return item<U, payload_decode_context::tag>(decoded);
+        else if constexpr (IsOptional<U> && matches_major_dispatch<U>(major_type::Tag) &&
+                           customization::template optional_uses_variant_tag<U>())
             return optional<true>(decoded);
         else
             return header_item(decoded);
