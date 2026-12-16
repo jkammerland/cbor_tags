@@ -69,15 +69,12 @@ template <std::uint64_t Tag, std::size_t ElementSize, typename Destination = voi
     }
 };
 
-template <typename Range>
-concept ReservableTypedArrayRange = requires(Range &range, std::size_t count) { range.reserve(count); };
-
 // Clears growable destinations. Returns where insert_after or a fixed
 // non-contiguous range writes next, the others don't need a position.
 template <typename R> auto typed_array_writer_start(R &range, std::size_t count) {
     if constexpr (TypedArrayAppendableRange<R>) {
         range.clear();
-        if constexpr (ReservableTypedArrayRange<R>) {
+        if constexpr (ReservableTypedArrayRange<R, decltype((count))>) {
             range.reserve(count);
         }
     }

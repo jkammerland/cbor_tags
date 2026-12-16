@@ -28,9 +28,6 @@ template <typename T> inline constexpr bool resumable_wrap_array_has_destination
 template <typename... T>
 inline constexpr bool resumable_wrap_array_has_destinations<wrap_as_array<T...>> = wrap_as_array_has_destinations<T...>;
 
-template <typename Key>
-concept AssignableExtensionKey = requires(Key &destination, std::string_view key) { destination.assign(key.data(), key.size()); };
-
 template <typename Appender, typename T>
 concept HasAppendReservation = requires(Appender &append, T &value, std::uint64_t size) { append.reserve_for_append(value, size); };
 

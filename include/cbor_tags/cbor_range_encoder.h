@@ -130,7 +130,7 @@ template <typename T> struct cbor_range_encoder : detail::cbor_raw_view_encoder<
     template <typename R> constexpr void append_string_payload(R &&range) {
         auto &enc = detail::underlying<T>(this);
         if constexpr (detail::segment_borrowable_byte_range_v<R> && std::ranges::contiguous_range<R> && std::ranges::sized_range<R> &&
-                      requires { enc.appender_.append_borrowed(enc.data_, detail::as_byte_span(std::forward<R>(range))); }) {
+                      detail::CanBorrowByteRange<T, R>) {
             enc.appender_.append_borrowed(enc.data_, detail::as_byte_span(std::forward<R>(range)));
         } else {
             detail::append_byte_range(enc.appender_, enc.data_, std::forward<R>(range));

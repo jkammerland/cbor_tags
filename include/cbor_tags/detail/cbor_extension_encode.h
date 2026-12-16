@@ -31,14 +31,9 @@ constexpr void encode_extension_tagged_bstr_header(Encoder &enc, std::uint64_t t
     encode_extension_bstr_header(enc, payload_size);
 }
 
-template <typename R>
-concept ExtensionSpanProvider = requires(R &bytes) {
-    { bytes.span() } -> std::same_as<std::span<const std::byte>>;
-};
-
 template <typename Encoder, typename R>
 concept ExtensionAppenderAcceptsSpanProvider =
-    ExtensionSpanProvider<R> && requires(Encoder &enc, R &bytes) { enc.appender_.append_owned(enc.data_, bytes.span()); };
+    ByteSpanProvider<R> && requires(Encoder &enc, R &bytes) { enc.appender_.append_owned(enc.data_, bytes.span()); };
 
 template <typename R>
 concept ExtensionContiguousSizedByteRange = ByteLikeRange<R> && std::ranges::contiguous_range<R> && std::ranges::sized_range<R>;
@@ -134,11 +129,14 @@ template <typename Encoder, typename Payload> constexpr void append_extension_pa
     }
 }
 
+template <typename Encoder, typename Output>
+concept AllocatorConstructibleOutput = CborAppendOutputBuffer<Output> && requires(Encoder &enc) { Output{enc.data_.get_allocator()}; };
+
 template <typename Encoder, typename EncodePayloadTo, typename EncodeSegments>
 [[nodiscard]] constexpr auto make_extension_payload_for_output(Encoder &enc, EncodePayloadTo &&encode_payload_to,
                                                                EncodeSegments &&encode_segments) {
     using output_type = std::remove_reference_t<decltype(enc.data_)>;
-    if constexpr (CborAppendOutputBuffer<output_type> && requires { output_type{enc.data_.get_allocator()}; }) {
+    if constexpr (AllocatorConstructibleOutput<Encoder, output_type>) {
         output_type           payload{enc.data_.get_allocator()};
         appender<output_type> payload_appender;
         std::forward<EncodePayloadTo>(encode_payload_to)(payload_appender, payload);
