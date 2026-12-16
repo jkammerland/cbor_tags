@@ -23,5 +23,5 @@ template <class T> constexpr auto to_tuple(T &&object) noexcept;
 #elif CBOR_TAGS_HAS_BOOST_PFR_NAMES
 #include "cbor_tags/cbor_reflection_pfr.h"
 #else
-#include "cbor_tags/cbor_reflection_impl.h"
+#include <cbor_tags/cbor_reflection_impl.h>
 #endif

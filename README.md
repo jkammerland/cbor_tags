@@ -728,10 +728,8 @@ struct DynamicTagged {
 
 ## 🔄 Automatic Reflection
 
-Reflection is fully automatic, and pre-C++26 a codegen tool (see below) can be used to extend the max number of members (default is 24), with no upper limit.
-Supported aggregate members can be nested. 
-
-The API is the same in both modes:
+The C++20 fallback reflects aggregates with up to 24 members by default.
+Supported aggregate members can be nested. All reflection backends expose the same API.
 
 ```cpp
 struct A42 {
@@ -749,11 +747,21 @@ std::apply([&enc](const auto &...args) { (enc.encode(args), ...); }, tuple);
 
 ```
 > [!IMPORTANT]
-> This manual `std::apply(...)` step is only illustrative; the encoder and decoder call operators do it for you and stop at the first error. For generated C++20 reflection, `CBOR_TAGS_REFLECTION_RANGES` controls the generated aggregate sizes and defaults to `"1:24"`. Use `-DCBOR_TAGS_BUILD_TOOLS=ON -DCBOR_TAGS_REFLECTION_RANGES="..."` if you need larger or custom ranges.
+> The encoder and decoder call operators apply the tuple for you and stop at the first error.
 
-The generated dependency free (c++20) implementation does **not support fixed-size C array members**. But this is also intended, since you would handle raw pointers in a similar way below.
+To reflect up to 32 members with the C++20 fallback, configure and build with a custom range.
 
-Prefer `std::array` when you control the type:
+```sh
+cmake -S . -B build -DCBOR_TAGS_BUILD_TOOLS=ON -DCBOR_TAGS_REFLECTION_RANGES=1:32
+cmake --build build
+```
+
+CMake generates the header in the build directory. Link to `cbor::tags` to use the selected range.
+With `CBOR_TAGS_INSTALL=ON`, the installed package uses the same range.
+The source headers retain the default `1:24` range.
+
+The C++20 fallback does **not support fixed-size C array members**.
+Prefer `std::array` when you control the type.
 
 ```cpp
 struct Record {

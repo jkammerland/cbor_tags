@@ -56,7 +56,22 @@ if(CBOR_TAGS_USE_DEV_SETTINGS)
 endif()
 
 # THE LIBRARY
+option(CBOR_TAGS_BUILD_TOOLS "Generate C++20 reflection for custom aggregate sizes" OFF)
 file(GLOB_RECURSE CBOR_HEADERS CONFIGURE_DEPENDS include/*.h include/*.hpp)
+
+# Expose and install exactly one implementation. Keep the generated directory
+# off the include path when a build switches back to the checked-in default.
+set(CBOR_TAGS_REFLECTION_IMPL "cbor_tags/cbor_reflection_impl.h")
+set(CBOR_TAGS_HEADER_DIRS "${PROJECT_SOURCE_DIR}/include" "${PROJECT_BINARY_DIR}/include")
+if(CBOR_TAGS_BUILD_TOOLS)
+  set(CBOR_TAGS_GENERATED_INCLUDE_DIR "${PROJECT_BINARY_DIR}/tools/include")
+  list(PREPEND CBOR_TAGS_HEADER_DIRS "${CBOR_TAGS_GENERATED_INCLUDE_DIR}")
+  list(REMOVE_ITEM CBOR_HEADERS "${PROJECT_SOURCE_DIR}/include/${CBOR_TAGS_REFLECTION_IMPL}")
+  list(APPEND CBOR_HEADERS "${CBOR_TAGS_GENERATED_INCLUDE_DIR}/${CBOR_TAGS_REFLECTION_IMPL}")
+elseif(NOT EXISTS "${PROJECT_SOURCE_DIR}/include/${CBOR_TAGS_REFLECTION_IMPL}")
+  message(FATAL_ERROR "cbor_reflection_impl.h not found. Enable CBOR_TAGS_BUILD_TOOLS to generate it.")
+endif()
+
 add_library(${PROJECT_NAME} INTERFACE)
 set_target_properties(${PROJECT_NAME} PROPERTIES SPDX_LICENSE "${cbor_tags_SPDX_LICENSE}")
 target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_20)
@@ -65,8 +80,7 @@ target_sources(
   INTERFACE FILE_SET
             HEADERS
             BASE_DIRS
-            "include"
-            "${PROJECT_BINARY_DIR}/include/"
+            ${CBOR_TAGS_HEADER_DIRS}
             FILES
             "${CBOR_HEADERS}"
             "${PROJECT_BINARY_DIR}/include/cbor_tags/cbor_tags_config.h")
@@ -199,7 +213,6 @@ endif()
 option(CBOR_TAGS_BUILD_TESTS "Build tests" OFF)
 option(CBOR_TAGS_BUILD_INTEROP_TESTS "Build opt-in third-party CBOR interoperability tests" OFF)
 option(CBOR_TAGS_BUILD_CLI "Build cborctl" ${CBOR_TAGS_BUILD_TESTS})
-option(CBOR_TAGS_BUILD_TOOLS "Build tools (for to_tuple(...) generation, it is required for struct reflection)" OFF)
 option(CBOR_TAGS_BUILD_BENCHMARKS "Build benchmarks" OFF)
 option(CBOR_TAGS_BUILD_EXAMPLES "Build examples" OFF)
 option(CBOR_TAGS_INSTALL "Install the library" OFF)
@@ -305,19 +318,12 @@ if(NOT CBOR_TAGS_STL_ONLY)
   target_link_libraries(${PROJECT_NAME} INTERFACE fmt::fmt nameof::nameof)
 endif()
 
-# Make ${PROJECT_NAME} depend on the generated header add tools - reflection module generator - makes cbor_reflection_impl.h
 if(CBOR_TAGS_BUILD_CLI OR CBOR_TAGS_BUILD_TOOLS)
   add_subdirectory(tools)
 endif()
 
 if(CBOR_TAGS_BUILD_TOOLS)
-  message(DEBUG "Setting ${PROJECT_NAME} to depend on generate_reflection_module, which generates cbor_reflection_impl.h")
   add_dependencies(${PROJECT_NAME} generate_reflection_module)
-else()
-  message(STATUS "Skipping generator tools - cbor_reflection_impl.h must exist.")
-  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/include/cbor_tags/cbor_reflection_impl.h")
-    message(FATAL_ERROR "cbor_reflection_impl.h not found. Enable CBOR_TAGS_BUILD_TOOLS to generate it.")
-  endif()
 endif()
 
 # Extra options

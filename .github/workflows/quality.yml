@@ -117,6 +117,13 @@ jobs:
         cmake --build build/cmake-3.25-consumer --parallel
         ./build/cmake-3.25-consumer/test_package
 
+    - name: Test build-local reflection generation and installation
+      shell: bash
+      env:
+        CMAKE_GENERATOR: Ninja
+        CMAKE_PREFIX_PATH: ${{ github.workspace }}/build/cmake-3.25/vcpkg_installed/x64-linux
+      run: bash test/reflection_generation_test.sh -DCPM_PATH="$PWD/build/cmake-3.25/cmake/CPM.cmake"
+
     - name: Build and consume installed OpenSSL package
       shell: bash
       run: |
