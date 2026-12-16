@@ -496,6 +496,15 @@ template <typename Pointer> auto points_at(typename Pointer::element_type expect
 } // namespace
 
 TEST_SUITE("cbor_wire/codec_first_byte") {
+    TEST_CASE("std variant decodes a qualified alternative through its mutable value type") {
+        const auto                                 bytes = to_bytes("07");
+        std::variant<volatile std::uint32_t, bool> value{false};
+        REQUIRE(make_decoder<offset_numbers>(bytes)(value));
+        REQUIRE(value.index() == 0);
+        const auto number = std::get<0>(value);
+        CHECK(number == 1007);
+    }
+
     TEST_CASE("an enum propagates incomplete and terminal statuses from its integer codec") {
         // All integer bytes must arrive before the resumable operation can finish.
         check_reads<level, checked_numbers>("1903e8", level::high);
