@@ -40,6 +40,7 @@ The library design is inspired by [zpp_bits](https://github.com/eyalz800/zpp_bit
 - [✅ Requirements](#-requirements)
 - [📦 Installation](#-installation)
   - [Release Artifacts](#release-artifacts)
+  - [Install a CMake Package](#install-a-cmake-package)
 - [💡 CMake Integration](#-cmake-integration)
 - [Project Status](#project-status)
 - [CWT and COSE extensions](#cwt-and-cose-extensions)
@@ -1074,19 +1075,38 @@ add_executable(my_target main.cpp)
 target_link_libraries(my_target PRIVATE cbor::tags)
 ```
 
-System-wide install:
+### Release Artifacts
 
-```bash
-git clone https://github.com/jkammerland/cbor_tags
-cd cbor_tags
-cmake -B build -DCBOR_TAGS_INSTALL=ON
-cmake --build build
-cmake --install build
+The signed `cbor_tags-X.Y.Z.tar.gz` and `cbor_tags-X.Y.Z.zip` archives contain
+the source tree for the tagged commit. See [Releases](doc/releases.md) for
+the SHA-256 and SHA-512 checksums, SPDX SBOM, and signature verification.
+
+To build directly from source, extract either archive into your project
+directory and replace `X.Y.Z` with the release version in your `CMakeLists.txt`.
+
+```cmake
+add_subdirectory(cbor_tags-X.Y.Z EXCLUDE_FROM_ALL)
+
+add_executable(my_target main.cpp)
+target_link_libraries(my_target PRIVATE cbor::tags)
 ```
 
-`CBOR_TAGS_INSTALL=ON` requires CMake 3.25 or newer because the install package
-helper is target_install_package.cmake v7. The default C++20 expected backend
-is included in the installed headers and needs no external expected package.
+### Install a CMake Package
+
+To use `find_package(cbor_tags REQUIRED)`, install the library first. Installation
+requires CMake 3.25 or newer and, for the default C++20 build, the CMake
+packages for fmt and nameof. Run these commands in the extracted directory
+or the root of a Git checkout.
+
+```bash
+cmake -S . -B build -DCBOR_TAGS_INSTALL=ON
+cmake --build build
+cmake --install build --prefix "$HOME/.local"
+```
+
+Use this installation prefix when [configuring your application](#-cmake-integration).
+Omit `--prefix` to install to CMake's default location. The default C++20
+expected backend is included in the installed headers.
 
 C++23 `std::expected` return backend:
 
@@ -1127,18 +1147,24 @@ vcpkg install --x-feature=cwt-openssl
 The package features install the optional dependencies; still configure
 `cbor_tags` with the matching CMake option when building an enabled install.
 
-### Release Artifacts
-
-New releases provide signed TGZ and ZIP CMake install trees, SHA-256 and
-SHA-512 checksums, an SPDX SBOM, and the public verification key. See
-[Releases](doc/releases.md) for the asset contract, verification model,
-repository setup, and publishing procedure.
-
 ## 💡 CMake Integration
+
+For an [installed package](#install-a-cmake-package), use the exported
+`cbor::tags` target in your application's `CMakeLists.txt`.
 
 ```cmake
 find_package(cbor_tags REQUIRED)
-target_link_libraries(your_target PRIVATE cbor::tags)
+
+add_executable(my_target main.cpp)
+target_link_libraries(my_target PRIVATE cbor::tags)
+```
+
+Point `CMAKE_PREFIX_PATH` at the installation prefix containing the package
+config. The extracted source tree alone has no `cbor_tagsConfig.cmake`.
+
+```bash
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/.local"
+cmake --build build
 ```
 
 For bounded object fields, PMR allocation containment, and their CDDL, see
