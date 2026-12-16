@@ -305,6 +305,8 @@ template <IsVariant Variant> constexpr auto getVariantNames() {
 template <IsVariant Variant> constexpr auto getVariantNames(const Variant &) { return getVariantNames<std::remove_cvref_t<Variant>>(); }
 
 template <IsTag T> constexpr auto getTagDef(const T &t) {
+    detail::check_class_tag_sources<T>();
+
     if constexpr (HasInlineTag<T>) {
         return text::format("#6.{}", T::cbor_tag);
     } else {
@@ -934,6 +936,7 @@ inline void reject_explicit_root_name_collision(CDDLContext &context, CDDLRootId
 
 template <typename T> std::string cddl_aggregate_expr(CDDLContext &context, cddl::options options) {
     using value_type = std::remove_cvref_t<T>;
+    check_class_tag_sources<value_type>();
     static_assert(!is_empty_cddl_aggregate_v<value_type>, "empty aggregate has no CBOR data item shape; CDDL schema unsupported");
 
     if constexpr (HasInlineTag<value_type>) {

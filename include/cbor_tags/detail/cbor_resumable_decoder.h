@@ -713,6 +713,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     }
 
     template <typename T> resumable<status_code> customization(T &value) {
+        check_class_tag_sources<T>();
+
         if constexpr (IsClassWithTagOverload<T>) {
             auto        tag = get_major_6_tag_from_class(value);
             status_code status;
@@ -789,9 +791,10 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         else if constexpr (codec_payload_has_customization<decoder_type, U, payload_decode_context::direct>())
             // An installed codec reads it from the first byte, and item() still stands there
             return item<T, payload_decode_context::header>(value); // NOLINT(bugprone-branch-clone)
-        else if constexpr (IsAggregate<U> && !IsTag<U>)
+        else if constexpr (IsAggregate<U> && !IsTag<U>) {
+            check_class_tag_sources<U>();
             return header_group(to_tuple(value));
-        else if constexpr (IsUntaggedTuple<U>)
+        } else if constexpr (IsUntaggedTuple<U>)
             return header_group(detail::tuple_references(value));
         else
             return item<T, payload_decode_context::header>(value);
@@ -840,6 +843,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     }
 
     template <typename T> resumable<status_code> aggregate(T &value) {
+        check_class_tag_sources<T>();
+
         if constexpr (IsTag<T>)
             return tagged_aggregate(value);
         else

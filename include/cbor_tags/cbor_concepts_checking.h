@@ -232,6 +232,8 @@ template <typename T>
 constexpr void getMatchCount(std::array<uint64_t, detail::MaxBucketsForVariantChecking> &result, std::vector<uint64_t> &tags,
                              std::vector<SimpleType> &simples) {
     using namespace detail;
+    check_class_tag_sources<T>();
+
     bool unmatched = true;
 
     /* SPECIAL CASES */
@@ -354,6 +356,7 @@ template <typename T>
 constexpr void getTagsCounts(std::array<uint64_t, detail::MaxTagsForVariantChecking> &result, std::vector<uint64_t> &tags,
                              std::vector<SimpleType> &simples) {
     using namespace detail;
+    check_class_tag_sources<T>();
 
     if constexpr (IsOptional<T>) {
         auto current_tag = get_simple_tag_of_primitive_type<std::nullptr_t>();
