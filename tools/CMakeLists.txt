@@ -44,49 +44,37 @@ if(CBOR_TAGS_BUILD_TOOLS)
     endif()
   endforeach()
 
-  set(RANGES_CACHE_FILE "${CMAKE_BINARY_DIR}/reflection_ranges.txt")
-  set(OUTPUT_HEADER_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../include/cbor_tags/cbor_reflection_impl.h")
+  set(OUTPUT_HEADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/include/cbor_tags")
+  set(OUTPUT_HEADER_FILE "${OUTPUT_HEADER_DIR}/cbor_reflection_impl.h")
+  file(MAKE_DIRECTORY "${OUTPUT_HEADER_DIR}")
 
-  # Ensure the output directory exists
-  file(MAKE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../include/cbor_tags")
+  # Makefile generators need a file dependency to notice changed arguments.
+  set(RANGES_FILE "${CMAKE_CURRENT_BINARY_DIR}/reflection_ranges.txt")
+  file(CONFIGURE OUTPUT "${RANGES_FILE}" CONTENT "${CBOR_TAGS_REFLECTION_RANGES}")
 
-  # Handle CBOR_TAGS_REFLECTION_RANGES changes
-  if(EXISTS "${RANGES_CACHE_FILE}")
-    file(READ "${RANGES_CACHE_FILE}" CACHED_RANGES)
-    if(NOT "${CACHED_RANGES}" STREQUAL "${CBOR_TAGS_REFLECTION_RANGES}")
-      file(REMOVE ${OUTPUT_HEADER_FILE})
-      file(WRITE "${RANGES_CACHE_FILE}" "${CBOR_TAGS_REFLECTION_RANGES}")
-      message(STATUS "CBOR_TAGS_REFLECTION_RANGES: changed [${CACHED_RANGES}] -> [${CBOR_TAGS_REFLECTION_RANGES}]")
-    else()
-      message(STATUS "CBOR_TAGS_REFLECTION_RANGES: unchanged [${CBOR_TAGS_REFLECTION_RANGES}]")
-    endif()
-  else()
-    file(WRITE "${RANGES_CACHE_FILE}" "${CBOR_TAGS_REFLECTION_RANGES}")
-    message(STATUS "CBOR_TAGS_REFLECTION_RANGES: set [${CBOR_TAGS_REFLECTION_RANGES}]")
-  endif()
-
-  # Generate the header
   add_custom_command(
-    OUTPUT ${OUTPUT_HEADER_FILE}
+    OUTPUT "${OUTPUT_HEADER_FILE}"
     COMMAND reflection_module_generator ${CBOR_TAGS_REFLECTION_RANGES}
-    DEPENDS reflection_module_generator
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../include/cbor_tags
-    COMMENT "Generating reflection module header")
+    DEPENDS reflection_module_generator "${RANGES_FILE}"
+    WORKING_DIRECTORY "${OUTPUT_HEADER_DIR}"
+    COMMENT "Generating reflection module header"
+    VERBATIM)
+  add_custom_target(generate_reflection_module ALL DEPENDS "${OUTPUT_HEADER_FILE}")
 
-  # Create target for generation
-  add_custom_target(generate_reflection_module ALL DEPENDS ${OUTPUT_HEADER_FILE})
-  add_dependencies(generate_reflection_module reflection_module_generator)
-
-  # Install the generated header
+  # Keep the standalone headers component. A full package install already
+  # includes the generated header through the library's file set.
+  if(CBOR_TAGS_INSTALL)
+    set(HEADER_INSTALL_OPTION EXCLUDE_FROM_ALL)
+  endif()
   install(
-    FILES ${OUTPUT_HEADER_FILE}
+    FILES "${OUTPUT_HEADER_FILE}"
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/cbor_tags
-    COMPONENT headers)
+    COMPONENT headers ${HEADER_INSTALL_OPTION})
 
-  # Optional: Keep the manual regeneration target
   add_custom_target(
     run_reflection_module_generator
     COMMAND reflection_module_generator ${CBOR_TAGS_REFLECTION_RANGES}
     DEPENDS reflection_module_generator
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../include/cbor_tags)
+    WORKING_DIRECTORY "${OUTPUT_HEADER_DIR}"
+    VERBATIM)
 endif()
