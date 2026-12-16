@@ -13,7 +13,7 @@
 
 namespace cbor::tags::detail {
 
-enum class payload_decode_context { direct, header, tag, indefinite };
+enum class payload_decode_context { direct, temporary, header, tag, indefinite };
 template <payload_decode_context Context> using payload_context = std::integral_constant<payload_decode_context, Context>;
 template <typename T, payload_decode_context Context, bool CoreOnly> struct payload_visit {};
 template <typename Self> inline constexpr bool payload_is_decoder = requires { typename Self::input_buffer_type; };
@@ -71,10 +71,27 @@ concept CanDecodeTag = requires(Codec &codec, T &value) { codec.decode(value, st
 template <typename Codec, typename T>
 concept CanDecodeDirectOrHeader = CanDecodeDirect<Codec, T> || CanDecodeHeader<Codec, T>;
 
+template <typename Self, typename Probe, typename Argument>
+concept DirectPayloadDecoder = requires(Self &self, Probe &codec) {
+    { self.decode(std::declval<Argument>()) } -> std::same_as<status_code>;
+    { codec.decode(std::declval<Argument>()) } -> std::same_as<status_code>;
+};
+
 template <typename Self, typename Probe, typename T>
-concept DirectPayloadDecoder = requires(Self &self, Probe &codec, T &value) {
-    { self.decode(value) } -> std::same_as<status_code>;
-    { codec.decode(value) } -> std::same_as<status_code>;
+concept HeaderPayloadDecoder = requires(Self &self, Probe &probe, T &value, major_type major, std::byte info) {
+    { self.decode(value, major, info) } -> std::same_as<status_code>;
+    { probe.decode(value, major, info) } -> std::same_as<status_code>;
+};
+
+template <typename Self, typename Probe, typename T>
+concept TagPayloadDecoder = requires(Self &self, Probe &probe, T &value, std::uint64_t tag) {
+    { self.decode(value, tag) } -> std::same_as<status_code>;
+    { probe.decode(value, tag) } -> std::same_as<status_code>;
+};
+
+template <typename Probe, typename Argument>
+concept ForwardsToHeader = requires(Probe &probe) {
+    { probe.decode(std::declval<Argument>()) } -> std::same_as<forwarding_payload_overload>;
 };
 
 template <typename Buffer, IsOptions Options, template <typename> typename... Codecs>
@@ -93,30 +110,24 @@ struct codec_payload_mixin_customization<decoder<Buffer, Options, Codecs...>> {
         }
     }
 
-    // The probe pulls in Codec's decode by name, so Codec must have one.
-    template <typename T, payload_decode_context Context, typename Codec> static consteval bool codec_overload_selected() {
-        using probe                     = cbor::tags::detail::payload_decoder_overload_probe<self_type, Codec>;
-        constexpr bool has_header_codec = requires(self_type &self, probe &codec, T &value, major_type major, std::byte info) {
-            { self.decode(value, major, info) } -> std::same_as<status_code>;
-            { codec.decode(value, major, info) } -> std::same_as<status_code>;
-        };
-        if constexpr (Context == payload_decode_context::header) {
-            return has_header_codec;
-        } else if constexpr (Context == payload_decode_context::tag) {
-            return requires(self_type &self, probe &codec, T &value, std::uint64_t tag) {
-                { self.decode(value, tag) } -> std::same_as<status_code>;
-                { codec.decode(value, tag) } -> std::same_as<status_code>;
-            };
-        } else if constexpr (DirectPayloadDecoder<self_type, probe, T>) {
-            return true;
+    template <typename T, payload_decode_context Context, typename Codec, bool FollowHeader = true>
+    static consteval bool codec_overload_selected() {
+        if constexpr (std::same_as<Codec, cbor_header_decoder<self_type>> || std::same_as<Codec, cbor_indefinite_decoder<self_type>>) {
+            return false;
         } else {
-            // Only the generic one-argument decoder forwards to the
-            // header overload. Reflected groups decode their fields directly.
-            return has_header_codec &&
-                requires(probe & codec, T & value)
-            {
-                {codec.decode(value)}->std::same_as<cbor::tags::detail::forwarding_payload_overload>;
-            };
+            using probe    = payload_decoder_overload_probe<self_type, Codec>;
+            using argument = std::conditional_t<Context == payload_decode_context::temporary, T &&, T &>;
+
+            if constexpr (Context == payload_decode_context::tag) {
+                return TagPayloadDecoder<self_type, probe, T>;
+            } else if constexpr (Context == payload_decode_context::header) {
+                return HeaderPayloadDecoder<self_type, probe, T>;
+            } else if constexpr (DirectPayloadDecoder<self_type, probe, argument>) {
+                return true;
+            } else {
+                // Reflected groups and raw views consume the first byte themselves.
+                return FollowHeader && ForwardsToHeader<probe, argument> && HeaderPayloadDecoder<self_type, probe, T>;
+            }
         }
     }
 
@@ -145,9 +156,16 @@ struct codec_payload_mixin_customization<decoder<Buffer, Options, Codecs...>> {
             return false;
     }
 
-    // Only check the header or tag form if a codec can start at the first byte.
+    // A static tag has a built-in number overload. Only a one-argument codec
+    // can override it, even when direct decoding would forward to a header codec.
+    template <typename T> static consteval bool has_direct_overload() {
+        return (codec_overload_selected<T, payload_decode_context::direct, Codecs<self_type>, false>() || ...);
+    }
+
     template <typename T, payload_decode_context Read> static consteval bool wants_first_byte() {
-        if constexpr (starts_on_first_byte<T>())
+        if constexpr (Read == payload_decode_context::tag && is_static_tag_t<T>::value)
+            return has_direct_overload<T>() && !selects_codec<T, Read>();
+        else if constexpr (starts_on_first_byte<T>())
             return !selects_codec<T, Read>();
         else
             return false;
