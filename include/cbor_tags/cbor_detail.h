@@ -568,7 +568,6 @@ template <typename T> static constexpr auto get_major_6_tag_from_class(const T &
         return cbor_tag(t);
     } else {
         return -1;
-        // return detail::FalseType{}; // This doesn't work so well across compilers
     }
 }
 
@@ -588,7 +587,6 @@ template <typename T> static constexpr auto get_major_6_tag_from_class() {
         }
     } else {
         return -1;
-        // return detail::FalseType{}; // This doesn't work so well across compilers
     }
 }
 
