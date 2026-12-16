@@ -115,17 +115,32 @@ template <typename Self> struct optional_hook : ct::codec::decoder_base<Self> {
     }
 };
 
+struct second_reading {
+    static constexpr std::uint64_t cbor_tag = 101;
+    int                            value{};
+
+    bool operator==(const second_reading &) const = default;
+};
+
+using nested_reading = std::variant<reading, int>;
+
 // A whole-item codec can run out of input before it sees a tag mismatch.
 template <typename Self> struct late_check : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
-    ct::status_code decode(reading &record) {
+    ct::status_code decode(nested_reading &) { return ct::status_code::unsupported_operation; }
+
+    ct::status_code decode(reading &record) { return read(record); }
+
+    ct::status_code decode(second_reading &record) { return read(record); }
+
+    template <typename Record> ct::status_code read(Record &record) {
         ct::as_tag_any tag{};
         int            payload{};
         const auto     result = static_cast<Self &>(*this)(tag, payload);
         if (!result)
             return result.error();
-        if (tag.tag != reading::cbor_tag)
+        if (tag.tag != Record::cbor_tag)
             return ct::status_code::no_match_for_tag;
 
         record.value = payload;
@@ -186,7 +201,7 @@ template <typename T, typename Self> struct resumable_retry_traits<T, marker_tes
     static constexpr bool decode = true;
 };
 
-template <typename Self> struct resumable_retry_traits<marker_test::reading, marker_test::late_check<Self>> {
+template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::late_check<Self>> {
     static constexpr bool decode = true;
 };
 
@@ -426,6 +441,22 @@ TEST_SUITE("cbor_wire/resumable") {
         using choice = std::variant<record, other>;
         check_marker_splits<choice, marker_test::late_check>("d866", other{});
         check_marker_splits<choice, marker_test::late_check>("d86407", record{7});
+    }
+
+    TEST_CASE("optional and nested variants defer a speculative wait to the outer choice") {
+        using record   = marker_test::reading;
+        using other    = ct::static_tag<102>;
+        using optional = std::variant<std::optional<record>, other>;
+        using nested   = std::variant<marker_test::nested_reading, other>;
+        check_marker_splits<optional, marker_test::late_check>("d866", other{});
+        check_marker_splits<nested, marker_test::late_check>("d866", other{});
+        check_marker_splits<nested, marker_test::late_check>("d86407", marker_test::nested_reading{record{7}});
+    }
+
+    TEST_CASE("one resume retries all incomplete tag candidates in declaration order") {
+        using choice = std::variant<marker_test::reading, marker_test::second_reading>;
+        check_marker_splits<choice, marker_test::late_check>("d86407", marker_test::reading{7});
+        check_marker_splits<choice, marker_test::late_check>("d86508", marker_test::second_reading{8});
     }
 
     TEST_CASE("a remapping tag codec can decline a later alternative without consuming its tag") {
