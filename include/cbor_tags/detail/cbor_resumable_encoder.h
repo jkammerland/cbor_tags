@@ -354,6 +354,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     template <explicit_hook_type Kind, typename T> resumable<status_code> explicit_hook(T &value) {
         // Member and ADL hooks keep the ordinary class metadata tag convention.
         // Mixin hooks implement complete items and manage their own tags.
+        check_class_tag_sources<T>();
         if constexpr (IsClassWithTagOverload<std::remove_cvref_t<T>>) {
             auto        tag = get_major_6_tag_from_class(value);
             status_code status;
@@ -572,6 +573,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     template <typename T> resumable<status_code> aggregate(T &value) {
         using U = std::remove_cvref_t<T>;
+        check_class_tag_sources<U>();
+
         if constexpr (IsTag<U>)
             return tagged_aggregate(value);
         else

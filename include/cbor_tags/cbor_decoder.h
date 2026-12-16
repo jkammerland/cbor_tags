@@ -704,6 +704,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     template <typename T>
         requires(IsAggregate<T> && !IsClassWithDecodingOverload<self_t, T> && !HasIncompatibleDecodingCustomization<self_t, T>)
     constexpr status_code decode(T &value, major_type major, byte additionalInfo) {
+        detail::check_class_tag_sources<T>();
+
         if constexpr (IsTag<T>) {
             if (major != major_type::Tag) {
                 return status_code::no_match_for_tag_on_buffer;
@@ -729,20 +731,14 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename T>
-        requires IsClassWithTagOverload<T> && IsClassWithDecodingOverload<self_t, T> && (!HasIncompatibleDecodingCustomization<self_t, T>)
+        requires(detail::class_tag_source_count<T> != 0 && IsClassWithDecodingOverload<self_t, T> &&
+                 !HasIncompatibleDecodingCustomization<self_t, T>)
     constexpr status_code decode(T &value, std::uint64_t tag) {
-        std::uint64_t class_tag;
-        if constexpr (HasTagMember<T>) {
-            class_tag = Access::cbor_tag(value);
-        } else if constexpr (HasTagNonConstructible<T>) {
-            class_tag = cbor_tag<T>();
-        } else if constexpr (HasTagFreeFunction<T>) {
-            class_tag = cbor_tag(value);
-        }
-
-        if (static_cast<decltype(tag)>(class_tag) != tag) {
+        const auto class_tag = static_cast<std::uint64_t>(detail::get_major_6_tag_from_class(value));
+        if (class_tag != tag) {
             return status_code::no_match_for_tag;
         }
+
         return this->decode_without_tag(value);
     }
 
@@ -1209,10 +1205,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         static_assert(has_transcode + has_decode + has_free_decode + has_free_transcode == 1,
                       "provide exactly one decode or transcode customization, either a member or a free function");
 
-        // Automatic tag decoding - only performed if NOT in a variant context
-        // In a variant context the tag is already decoded. The reason is that
-        // a variant can hold multiple tags, and the tag is decoded once, then we find a matching type among the variant
-        // alternatives. If we are here, then we have already checked that this is the right tag.
+        detail::check_class_tag_sources<C>();
+
+        // Variant dispatch has already consumed and matched the tag.
         if constexpr (DecodeTag && IsClassWithTagOverload<C>) {
             auto        tag = detail::get_major_6_tag_from_class(value);
             status_code tag_status;

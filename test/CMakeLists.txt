@@ -544,6 +544,15 @@ foreach(DIRECTION IN ITEMS encode decode)
     "provide exactly one ${DIRECTION} or transcode customization")
 endforeach()
 
+foreach(CASE IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE REFLECTED VARIANT CDDL CUSTOM_1)
+  string(TOLOWER "ambiguous_tag_${CASE}_compile_fails" TEST_NAME)
+  add_codec_customization_compile_fail_test(
+    ${TEST_NAME}
+    ambiguous_tag_compile_fail.cc
+    CBOR_TAGS_AMBIGUOUS_TAG_${CASE}
+    "provide at most one cbor_tag source")
+endforeach()
+
 add_dynamic_bounded_size_compile_fail_test(
   dynamic_bounded_size_cddl_compile_fails
   dynamic_bounded_size_cddl_compile_fail.cc

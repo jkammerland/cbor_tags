@@ -693,10 +693,21 @@ concept IsTaggedTuple = IsTuple<T> && std::tuple_size_v<std::remove_cvref_t<T>> 
 template <typename T>
 concept IsUntaggedTuple = IsTuple<T> && !IsTaggedTuple<T> && !IsTagOnlyTuple<T> && !IsAnyHeader<T>;
 
-// Must have either a cbor_tag(T) exlusive or a .cbor_tag member
+namespace detail {
+
+template <typename T> inline constexpr auto class_tag_source_count = HasTagMember<T> + HasTagFreeFunction<T> + HasTagNonConstructible<T>;
+
+// Keep concept probes non-diagnostic. A complete-item codec can own the wire format independently of class metadata.
+template <typename T> consteval void check_class_tag_sources() {
+    static_assert(class_tag_source_count<std::remove_cvref_t<T>> <= 1,
+                  "provide at most one cbor_tag source (a data member, an ADL function, or a cbor_tag<T>() specialization)");
+}
+
+} // namespace detail
+
+/** A class with exactly one source of automatic CBOR tag metadata. */
 template <typename T>
-concept IsClassWithTagOverload =
-    std::is_class_v<T> && static_cast<bool>(HasTagFreeFunction<T> ^ HasTagMember<T> ^ HasTagNonConstructible<T>);
+concept IsClassWithTagOverload = std::is_class_v<T> && detail::class_tag_source_count<std::remove_cv_t<T>> == 1;
 
 template <typename T>
 concept IsTag = HasDynamicTag<T> || HasStaticTag<T> || HasInlineTag<T> || IsTaggedTuple<T> || IsTagHeader<T> || IsClassWithTagOverload<T>;

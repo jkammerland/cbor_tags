@@ -513,6 +513,8 @@ template <typename Record> inline constexpr bool aggregate_has_tag_field = IsTag
 // An inline tag is metadata on the type. Only a tag stored in the record
 // occupies an element of the reflected tuple.
 template <typename Record, typename Tuple> constexpr decltype(auto) aggregate_payload(Tuple &fields) {
+    check_class_tag_sources<Record>();
+
     if constexpr (aggregate_has_tag_field<Record>)
         return detail::tuple_tail(fields);
     else
@@ -537,7 +539,7 @@ template <typename T> inline constexpr bool   is_customization_tag_wrapper_v    
 template <IsUnsigned T> inline constexpr bool is_customization_tag_wrapper_v<dynamic_tag<T>> = true;
 
 template <typename T> static constexpr auto get_major_6_tag_from_class(const T &t) {
-    // static_assert(IsClassWithTagOverload<T>, "T must be a class with tag overload");
+    check_class_tag_sources<T>();
 
     if constexpr (HasTagMember<T>) {
         return Access::cbor_tag(t);
@@ -552,7 +554,8 @@ template <typename T> static constexpr auto get_major_6_tag_from_class(const T &
 }
 
 template <typename T> static constexpr auto get_major_6_tag_from_class() {
-    // static_assert(IsClassWithTagOverload<T>, "T must be a class with tag overload");
+    check_class_tag_sources<T>();
+
     if constexpr (HasTagMember<T>) {
         return Access::cbor_tag<T>();
     } else if constexpr (HasTagNonConstructible<T>) {
@@ -571,6 +574,8 @@ template <typename T> static constexpr auto get_major_6_tag_from_class() {
 }
 
 template <typename T> static constexpr auto get_tag_from_any() {
+    check_class_tag_sources<T>();
+
     if constexpr (HasInlineTag<T> || is_static_tag_t<T>::value)
         return T::cbor_tag;
     else if constexpr (HasStaticTag<T> || HasDynamicTag<T>)

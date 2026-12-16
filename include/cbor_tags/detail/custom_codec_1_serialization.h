@@ -248,14 +248,8 @@ template <typename T> constexpr std::uint64_t tag_for(const T &value) {
     using type = std::remove_cvref_t<T>;
     if constexpr (IsTaggedTuple<type>) {
         return tag_to_uint64(std::get<0>(value));
-    } else if constexpr (HasInlineTag<type>) {
-        return static_cast<std::uint64_t>(type::cbor_tag);
-    } else if constexpr (HasTagMember<type>) {
-        return tag_to_uint64(Access::cbor_tag(value));
-    } else if constexpr (HasTagNonConstructible<type>) {
-        return tag_to_uint64(cbor_tag<type>());
-    } else if constexpr (HasTagFreeFunction<type>) {
-        return tag_to_uint64(cbor_tag(value));
+    } else if constexpr (class_tag_source_count<type> != 0) {
+        return tag_to_uint64(detail::get_major_6_tag_from_class(value));
     } else {
         static_assert(dependent_false<T>::value, "as_ref(value) requires a CBOR tag; use as_ref(tag, value) for explicit tags");
     }
