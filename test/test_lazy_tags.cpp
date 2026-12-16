@@ -290,6 +290,112 @@ TEST_CASE("lazy tag scanner finds matching tags in nested arrays and maps") {
     CHECK_EQ(view.status(), status_code::success);
 }
 
+TEST_CASE("lazy tag scanner validates a shared array only once while yielding a tag chain") {
+    constexpr std::size_t  depth = 32;
+    std::vector<std::byte> buffer;
+    auto                   enc = make_encoder(buffer);
+    for (std::size_t n = 0; n < depth; ++n) {
+        REQUIRE(enc(static_tag<100>{}));
+    }
+    const auto array_offset = buffer.size();
+    REQUIRE(enc(std::vector<int>(1024, 1)));
+
+    // Count array reads separately from the tag headers visited by the walker.
+    std::size_t array_reads{};
+    auto        count_reads = [&](const std::byte &byte) {
+        if (&byte >= buffer.data() + array_offset) {
+            ++array_reads;
+        }
+        return byte;
+    };
+
+    auto input = buffer | std::views::transform(count_reads);
+    auto view  = find_tags<100>(input);
+
+    std::size_t matches{}, first_reads{};
+    {
+        allocation_failure_guard guard;
+        for (auto it = view.begin(); it != view.end(); ++it) {
+            if (matches == 0) {
+                first_reads = array_reads;
+            }
+            ++matches;
+        }
+    }
+
+    CHECK_EQ(matches, depth);
+    CHECK_GT(first_reads, 0U);
+    CHECK_EQ(array_reads, first_reads);
+    CHECK_EQ(view.status(), status_code::success);
+}
+
+TEST_CASE("lazy tag scanner keeps filtered chains separate across containers and siblings") {
+    std::vector<std::byte> buffer;
+    auto                   enc = make_encoder(buffer);
+    REQUIRE(enc(static_tag<100>{}, static_tag<101>{}, static_tag<102>{}, as_array{2}, static_tag<103>{}, static_tag<104>{}, 7, 8));
+    REQUIRE(enc(static_tag<105>{}, static_tag<106>{}, 9));
+
+    std::deque<std::byte>      input(buffer.begin(), buffer.end());
+    std::vector<std::uint64_t> visited;
+    auto                       view = find_tags(input, [&](std::uint64_t tag) {
+        visited.push_back(tag);
+        return tag % 2 == 0;
+    });
+
+    auto it = view.begin();
+    REQUIRE(it != view.end());
+    CHECK_EQ(it->tag(), 100);
+    CHECK_EQ(visited, (std::vector<std::uint64_t>{100}));
+
+    ++it;
+    REQUIRE(it != view.end());
+    CHECK_EQ(it->tag(), 102);
+    int first{}, second{};
+    REQUIRE(it->make_decoder()(as_array{2}, static_tag<103>{}, static_tag<104>{}, first, second));
+    CHECK_EQ(first, 7);
+    CHECK_EQ(second, 8);
+
+    // The inner payload must stop before the second array entry.
+    ++it;
+    REQUIRE(it != view.end());
+    CHECK_EQ(it->tag(), 104);
+    int value{};
+    REQUIRE(it->decode(value));
+    CHECK_EQ(value, 7);
+    const auto extra = it->make_decoder()(value, second);
+    REQUIRE_FALSE(extra);
+    CHECK_EQ(extra.error(), status_code::incomplete);
+
+    ++it;
+    REQUIRE(it != view.end());
+    CHECK_EQ(it->tag(), 106);
+    REQUIRE(it->decode(value));
+    CHECK_EQ(value, 9);
+
+    ++it;
+    CHECK(it == view.end());
+    CHECK_EQ(view.status(), status_code::success);
+    CHECK_EQ(visited, (std::vector<std::uint64_t>{100, 101, 102, 103, 104, 105, 106}));
+}
+
+TEST_CASE("lazy tag scanner stops at an incomplete sibling after a filtered tag chain") {
+    std::vector<std::byte> buffer;
+    auto                   enc = make_encoder(buffer);
+    REQUIRE(enc(static_tag<100>{}, static_tag<101>{}, 7, static_tag<102>{}, static_tag<100>{}));
+
+    auto view = find_tags<100>(buffer);
+    auto it   = view.begin();
+    REQUIRE(it != view.end());
+    int value{};
+    REQUIRE(it->make_decoder()(static_tag<101>{}, value));
+    CHECK_EQ(value, 7);
+    CHECK_EQ(view.status(), status_code::success);
+
+    ++it;
+    CHECK(it == view.end());
+    CHECK_EQ(view.status(), status_code::incomplete);
+}
+
 TEST_CASE("lazy tag scanner supports runtime predicates and decodes only matching payloads") {
     auto buffer = to_bytes("82d864182aa101d8c863616263");
 
