@@ -259,9 +259,17 @@ They need contiguous input and resumable sources are never contiguous, so the
 operation fails with `status_code::contiguous_view_on_non_contiguous_data` as
 soon as the string header arrives.
 
-Each view completes in one step: its whole string or item must be in retained
-storage at once. Bounded storage, such as a ring, must be large enough for it.
-A [sink](#stream-decoded-data-to-callbacks) takes a string in pieces instead.
+The built-in decoder scans an encoded item, array, or map incrementally.
+If input runs out, it keeps its position, open containers, and any partial
+header or payload. Feeding one byte at a time takes linear scanning work
+in the item's size. Larger input chunks reduce the number of calls to
+`resume()`.
+
+The decoder assigns the view and commits its bytes only when the item is
+complete. Keep the entire string or encoded item in retained storage until
+then and for as long as you use the view. If the item might exceed a bounded
+buffer, use a [sink](#stream-decoded-data-to-callbacks) to process strings,
+arrays, or maps in pieces.
 
 ## Stream decoded data to callbacks
 
