@@ -1161,6 +1161,12 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             return false;
     }
 
+    // One tag read and one decision to wait across all nested alternatives.
+    struct tag_selection {
+        std::uint64_t number{};
+        bool          incomplete{};
+    };
+
     template <typename T> resumable<status_code> variant(T &value) {
         require_unambiguous_variant_dispatch<T>();
         auto status = co_await available();
@@ -1168,7 +1174,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             co_return status;
         const auto [major, info] = decoder_.read_initial_byte();
         rollback();
-        std::uint64_t              tag{};
+        tag_selection              tag;
         std::optional<std::size_t> tag_end;
         if (major == major_type::Tag) {
             // Like ordinary dispatch, reject an impossible major before
@@ -1176,7 +1182,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if constexpr (!matches_major_dispatch<T>(major_type::Tag)) {
                 co_return status_code::no_match_in_variant_on_buffer;
             } else {
-                status = co_await peek_tag(tag, tag_end);
+                status = co_await peek_tag(tag.number, tag_end);
                 if (status != status_code::success)
                     co_return status;
             }
@@ -1187,7 +1193,18 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         [[maybe_unused]] const auto observed = observed_tag_access::once(decoder_, tag_end);
 
         const auto start = offset();
-        status           = co_await variant_alternative<false>(value, major, info, tag);
+        for (;;) {
+            tag.incomplete = false;
+            status         = co_await variant_alternative<false>(value, major, info, tag);
+            if (!tag.incomplete || status != status_code::no_match_in_variant_on_buffer || offset() != start)
+                break;
+
+            // Every viable candidate declined or ran out of bytes. Retry in
+            // declaration order only after the producer supplies more input.
+            rollback();
+            co_await wait();
+        }
+
         if (status == status_code::no_match_in_variant_on_buffer && major == major_type::Simple && offset() == start) {
             // A rejected tentative candidate may leave its header consumed.
             // Explicitly committed progress is terminal and cannot be retried.
@@ -1197,16 +1214,16 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         co_return status;
     }
     template <bool CatchAll, typename T, std::size_t I = 0>
-    resumable<status_code> variant_alternative(T &value, major_type major, std::byte info, std::uint64_t tag) {
+    resumable<status_code> variant_alternative(T &value, major_type major, std::byte info, tag_selection &tag) {
         if constexpr (I == variant_size_v<T>)
             return status_code::no_match_in_variant_on_buffer;
         else {
             using U            = variant_alternative_t<I, T>;
             const bool matches = major == major_type::Simple ? matches_simple_dispatch<CatchAll, U>(info)
-                                 : major == major_type::Tag  ? matches_tag<U>(tag)
+                                 : major == major_type::Tag  ? matches_tag<U>(tag.number)
                                                              : matches_major_dispatch<U>(major);
             if (matches) {
-                if constexpr (I + 1 < variant_size_v<T> && codec_selects_tag<U>()) {
+                if constexpr (codec_selects_tag<U>()) {
                     if (major == major_type::Tag)
                         return try_tag_alternative<I>(value, info, tag);
                 }
@@ -1216,48 +1233,71 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         }
     }
 
-    // One ordinary attempt can be incomplete even when a later alternative
-    // has all its bytes. Defer the wait until those alternatives have declined.
-    template <typename U> resumable<status_code> try_tag_candidate(U &decoded) {
-        constexpr auto context = IsOptional<U> ? payload_decode_context::header : payload_decode_context::tag;
-        constexpr auto route   = select_decode_route<U, context>();
+    // A structural optional only holds the selected child. Keep the child's
+    // tentative reads in the same pass as the surrounding variant.
+    template <payload_decode_context Context, typename U>
+    resumable<status_code> try_tag_optional(U &value, std::byte info, tag_selection &tag) {
+        auto       child  = make_decode_value_for_optional<typename U::value_type>(value);
+        const auto status = co_await try_tag_candidate<Context>(child, info, tag);
+        if (status == status_code::success)
+            value = std::move(child);
 
-        if constexpr (route == decode_route::whole) {
-            require_retry<U>();
-            return attempt_once(decoded);
-        } else if constexpr (route == decode_route::contextual) {
-            require_retry<U, context>();
-            resume_context_value<U, context> wrapper{decoded};
-            return attempt_once(wrapper);
+        co_return status;
+    }
+
+    template <payload_decode_context Context, typename U>
+    resumable<status_code> try_tag_candidate(U &decoded, std::byte info, tag_selection &tag) {
+        using customization = codec_payload_mixin_customization<decoder_type>;
+
+        if constexpr (has_mixin<U>() || has_explicit_hook<U>()) {
+            return item<U, Context>(decoded);
+        } else if constexpr (Context == payload_decode_context::tag && IsVariant<U>) {
+            // Nested alternatives share the same tag. Their own ordinary
+            // variant codec only participates when called through a header.
+            require_unambiguous_variant_dispatch<U>();
+            return variant_alternative<false>(decoded, major_type::Tag, info, tag);
         } else {
-            // Structural alternatives retain their own progress across waits.
-            return alternative_item(decoded);
+            constexpr auto entry = IsOptional<U> ? payload_decode_context::header : Context;
+            constexpr auto route = select_decode_route<U, entry>();
+
+            if constexpr (route == decode_route::whole) {
+                require_retry<U>();
+                return attempt_once(decoded);
+            } else if constexpr (route == decode_route::contextual) {
+                require_retry<U, entry>();
+                resume_context_value<U, entry> wrapper{decoded};
+                return attempt_once(wrapper);
+            } else if constexpr (IsOptional<U>) {
+                constexpr auto child = Context == payload_decode_context::tag && customization::template optional_uses_variant_tag<U>()
+                                           ? payload_decode_context::tag
+                                           : payload_decode_context::header;
+                return try_tag_optional<child>(decoded, info, tag);
+            } else if constexpr (IsVariant<U>) {
+                require_unambiguous_variant_dispatch<U>();
+                return variant_alternative<false>(decoded, major_type::Tag, info, tag);
+            } else {
+                return item<U, entry>(decoded);
+            }
         }
     }
 
-    template <std::size_t I, typename T> resumable<status_code> try_tag_alternative(T &value, std::byte info, std::uint64_t tag) {
-        const auto start = offset();
-        for (;;) {
-            variant_alternative_t<I, T> decoded{};
-            const auto                  status = co_await try_tag_candidate(decoded);
-            if (status == status_code::success) {
-                variant_assign<I>(value, std::move(decoded));
-                co_return status;
-            }
-
-            // Only tentative reads can be replayed for another candidate.
-            const bool mismatch = is_retriable_variant_mismatch(status);
-            if (offset() != start || (!mismatch && status != status_code::incomplete))
-                co_return mismatch ? status_code::no_match_in_variant_on_buffer : status;
-
-            rollback();
-            const auto next = co_await variant_alternative<false, T, I + 1>(value, major_type::Tag, info, tag);
-            if (status != status_code::incomplete || next != status_code::no_match_in_variant_on_buffer || offset() != start)
-                co_return next;
-
-            rollback();
-            co_await wait();
+    template <std::size_t I, typename T> resumable<status_code> try_tag_alternative(T &value, std::byte info, tag_selection &tag) {
+        const auto                  start = offset();
+        variant_alternative_t<I, T> decoded{};
+        const auto                  status = co_await try_tag_candidate<payload_decode_context::tag>(decoded, info, tag);
+        if (status == status_code::success) {
+            variant_assign<I>(value, std::move(decoded));
+            co_return status;
         }
+
+        // Only tentative reads can be replayed for another candidate.
+        const bool mismatch = is_retriable_variant_mismatch(status);
+        if (offset() != start || (!mismatch && status != status_code::incomplete))
+            co_return mismatch ? status_code::no_match_in_variant_on_buffer : status;
+
+        tag.incomplete |= status == status_code::incomplete;
+        rollback();
+        co_return co_await variant_alternative<false, T, I + 1>(value, major_type::Tag, info, tag);
     }
 
     // A selected alternative stays alive in its owning frame until decoding
