@@ -675,7 +675,10 @@ int main() {
 ```
 
 > [!NOTE]
-> You can mix and match these methods above. For example, you can use a free form cbor_tag with member functions for encoding/decoding. Or you could use a static tag with free form encode/decode methods. By not defining a tag or a cbor_tag() function you can also manually encode/decode the tag inside of your encode/decode functions.
+> Choose one customization per direction. For example, a member `encode` can
+> pair with a free `decode`. A `transcode` that handles both directions covers
+> both choices. You can define the tag independently with a member or free
+> `cbor_tag`, or handle the tag inside the customization.
 
 More examples on alternative methods can be found in wiki, such as how to handle non-default constructible types.
 

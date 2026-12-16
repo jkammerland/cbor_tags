@@ -1206,11 +1206,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         constexpr bool has_free_decode    = HasDecodeFreeFunction<self_t, C>;
         constexpr bool has_free_transcode = HasTranscodeFreeFunction<self_t, C>;
 
-        static_assert(has_transcode ^ has_decode ^ has_free_decode ^ has_free_transcode,
-                      "Class must have either (non-const) transcode(T& transcoder, O&& obj) or decode method, also do not forget to return "
-                      "value from the "
-                      "transcoding operation! "
-                      "Give friend access if members are private, i.e friend cbor::tags::Access (full namespace is required)");
+        static_assert(has_transcode + has_decode + has_free_decode + has_free_transcode == 1,
+                      "provide exactly one decode or transcode customization, either a member or a free function");
 
         // Automatic tag decoding - only performed if NOT in a variant context
         // In a variant context the tag is already decoded. The reason is that
