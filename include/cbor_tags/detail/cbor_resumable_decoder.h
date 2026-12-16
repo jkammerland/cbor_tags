@@ -597,13 +597,12 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         if constexpr (Context != payload_decode_context::direct) {
             // The ordinary decoder rewinds for a direct codec even if the
             // destination also supplies a class-level customization.
-            if constexpr (customization::template wants_first_byte<U, Context>() &&
-                          customization::template accepts<U, payload_decode_context::direct>())
+            constexpr bool from_start = customization::template wants_first_byte<U, Context>();
+            if constexpr (from_start && customization::template accepts<U, payload_decode_context::direct>())
                 return decode_route::whole;
-            else if constexpr (codec_payload_has_customization<decoder_type, U, Context>())
-                return decode_route::contextual;
-            else if constexpr (Context == payload_decode_context::tag && is_static_tag_t<U>::value &&
-                               !customization::template wants_first_byte<U, Context>())
+
+            constexpr bool numeric_tag = Context == payload_decode_context::tag && is_static_tag_t<U>::value && !from_start;
+            if constexpr (numeric_tag || codec_payload_has_customization<decoder_type, U, Context>())
                 return decode_route::contextual;
         }
 
@@ -613,16 +612,20 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         else if constexpr (IsAnyBoundedSizeWrapper<U> && !IsSink<U>) {
             using V = std::remove_cvref_t<decltype(std::declval<U &>().value())>;
             return IsAnyHeader<V> || IsConstView<V> ? decode_route::whole : decode_route::structural;
-        } else if constexpr (IsSink<U> || IsIndefiniteWrapper<U> || is_wrap_as_array<U> ||
-                             (CBOR_TAGS_HAS_NAMED_REFLECTION && IsNamedMapWrapper<U>))
-            return decode_route::structural;
-        else if constexpr (IsAnyHeader<U> || (IsTag<U> && !IsAggregate<U> && !IsTaggedTuple<U>))
-            return decode_route::whole;
-        else if constexpr ((IsString<U> && !IsConstView<U>) || IsRangeOfCborValues<U> || IsOptional<U> || IsVariant<U> ||
-                           IsTaggedTuple<U> || IsUntaggedTuple<U> || IsAggregate<U>)
-            return decode_route::structural;
-        else
-            return decode_route::whole;
+        } else {
+            // Wrappers and sinks retain their own progress even when their
+            // underlying type would normally use a single ordinary call.
+            if constexpr (IsSink<U> || IsIndefiniteWrapper<U> || is_wrap_as_array<U> ||
+                          (CBOR_TAGS_HAS_NAMED_REFLECTION && IsNamedMapWrapper<U>))
+                return decode_route::structural;
+            else if constexpr (IsAnyHeader<U> || (IsTag<U> && !IsAggregate<U> && !IsTaggedTuple<U>))
+                return decode_route::whole;
+            else {
+                constexpr bool composite = (IsString<U> && !IsConstView<U>) || IsRangeOfCborValues<U> || IsOptional<U> || IsVariant<U> ||
+                                           IsTaggedTuple<U> || IsUntaggedTuple<U> || IsAggregate<U>;
+                return composite ? decode_route::structural : decode_route::whole;
+            }
+        }
     }
 
     // Only probe ordinary overloads when a hook does not already own this item.
@@ -1144,8 +1147,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         else if constexpr (IsTag<T>)
             return customization::template wants_first_byte<T, payload_decode_context::tag>() ||
                    customization::template selects_codec<T, payload_decode_context::tag>();
-        else
-            return false;
+
+        return false;
     }
 
     template <typename T> static bool matches_tag(std::uint64_t tag) {
