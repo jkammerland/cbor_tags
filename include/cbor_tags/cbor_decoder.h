@@ -2284,7 +2284,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         auto try_pass = [&]<bool CatchAllPass> {
             if constexpr (detail::is_std_variant<Variant>::value) {
-                return (try_decode.template operator()<CatchAllPass, Alternatives>() || ...);
+                return (try_decode.template operator()<CatchAllPass, std::remove_cvref_t<Alternatives>>() || ...);
             } else {
                 return detail::with_variant_alternative_indices<Variant>(
                     [&]<std::size_t... Indices> { return (try_decode.template operator()<CatchAllPass, Alternatives, Indices>() || ...); });

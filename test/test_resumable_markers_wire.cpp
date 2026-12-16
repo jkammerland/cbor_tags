@@ -99,6 +99,40 @@ struct reading {
     bool                           operator==(const reading &) const = default;
 };
 
+template <typename Self> struct optional_hook : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    // Looking up the unused ordinary overload would instantiate its deduced body.
+    auto decode(std::optional<reading> &value) { return static_cast<Self &>(*this).ordinary_overload_must_not_be_instantiated(value); }
+
+    ct::resumable<ct::status_code> resumable_decode(std::optional<reading> &value) {
+        reading    decoded;
+        const auto status = co_await static_cast<Self &>(*this)(decoded);
+        if (status == ct::status_code::success)
+            value = decoded;
+
+        co_return status;
+    }
+};
+
+// A whole-item codec can run out of input before it sees a tag mismatch.
+template <typename Self> struct late_check : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code decode(reading &record) {
+        ct::as_tag_any tag{};
+        int            payload{};
+        const auto     result = static_cast<Self &>(*this)(tag, payload);
+        if (!result)
+            return result.error();
+        if (tag.tag != reading::cbor_tag)
+            return ct::status_code::no_match_for_tag;
+
+        record.value = payload;
+        return ct::status_code::success;
+    }
+};
+
 struct tagged_field {
     ct::static_tag<100> cbor_tag;
     int                 value{};
@@ -149,6 +183,10 @@ struct named_value {
 
 namespace cbor::tags {
 template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::explicit_tokens<Self>> {
+    static constexpr bool decode = true;
+};
+
+template <typename Self> struct resumable_retry_traits<marker_test::reading, marker_test::late_check<Self>> {
     static constexpr bool decode = true;
 };
 
@@ -341,6 +379,31 @@ TEST_SUITE("cbor_wire/resumable") {
         check_tag_mismatch<choice, marker_test::lvalue_tag>("d864", ct::status_code::no_match_in_variant_on_buffer);
     }
 
+    TEST_CASE("variant selection skips the ordinary overload of an optional with a resumable hook") {
+        using record    = marker_test::reading;
+        using choice    = std::variant<std::optional<record>, int>;
+        const auto wire = to_bytes("d86407");
+
+        for (std::size_t split = 0; split <= wire.size(); ++split) {
+            CAPTURE(split);
+            std::list<std::span<const std::byte>> input{std::span{wire}.first(split)};
+            choice                                decoded{42};
+            auto                                  decoder   = ct::make_resumable_decoder<marker_test::optional_hook>(input);
+            auto                                  operation = decoder(decoded);
+
+            if (split != wire.size()) {
+                REQUIRE_FALSE(operation.done());
+                input.emplace_back(std::span{wire}.subspan(split));
+                operation.resume();
+            }
+
+            REQUIRE(operation.done());
+            REQUIRE(operation.result());
+            CHECK(*operation.result() == wire.size());
+            CHECK(decoded == choice{record{7}});
+        }
+    }
+
     TEST_CASE("a direct codec takes priority over automatic class tagging inside wrappers") {
         using record = marker_test::class_record;
         using choice = std::variant<record, int>;
@@ -355,6 +418,14 @@ TEST_SUITE("cbor_wire/resumable") {
 
         using wrapped = std::variant<std::optional<record>, int>;
         check_marker_splits<wrapped, marker_test::record_header_codec>("d86507", std::optional{record{7}}, 42);
+    }
+
+    TEST_CASE("an incomplete codec candidate cannot delay a complete tag alternative") {
+        using record = marker_test::reading;
+        using other  = ct::static_tag<102>;
+        using choice = std::variant<record, other>;
+        check_marker_splits<choice, marker_test::late_check>("d866", other{});
+        check_marker_splits<choice, marker_test::late_check>("d86407", record{7});
     }
 
     TEST_CASE("a remapping tag codec can decline a later alternative without consuming its tag") {
