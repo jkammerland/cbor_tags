@@ -796,83 +796,75 @@ CDDL maps enums to their underlying `bool`, `uint` or `int` type. To emit [named
 For C++20, configure with `-DCBOR_TAGS_USE_MAGIC_ENUM_NAMES=ON`, or define `CBOR_TAGS_USE_MAGIC_ENUM_NAMES=1` before including `cbor_tags/extensions/cbor_visualization.h`. The CMake option requires a `magic_enum` package config that exports `magic_enum::magic_enum`. Installed packages export the compile definition and dependency only when built with this option.
 
 ## 🏷️ Annotating CBOR Buffers
-You can use `buffer_annotate` and `buffer_diagnostic` from `cbor_tags/extensions/cbor_visualization.h` to inspect and visualize CBOR data:
 
-See code examples here:
+Use `buffer_annotate` to see the bytes of each CBOR item and
+`buffer_diagnostic` to see its value in diagnostic notation. Both functions
+append to an output buffer.
+
+In this example, tag 24 wraps a byte string containing the encoded array
+`[1, 2]`. The program prints a plain hex view, then the diagnostic notation
+for the tagged item and its payload separately. The outer brackets on each
+diagnostic line enclose the sequence of top-level items.
+
 ```cpp
-// Data vector of a CWT token
-std::vector<std::byte> data =
-    to_bytes("d28443a10126a104524173796d6d657472696345434453413235365850a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b770"
-                "37818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b7158405427c1ff28d23fbad1f2"
-                "9c4c7c6a555e601d6fa29f9179bc3d7438bacaca5acd08c8d4d4f96131680c429a01f85951ecee743a52b9b63632c57209120e1c9e30");
+#include <cbor_tags/extensions/cbor_visualization.h>
 
-// Annotate the data vector
-fmt::memory_buffer buffer;
-buffer_annotate(data, buffer, {.mode = AnnotationMode::no_annotation}); // Request only hex view
-fmt::format_to(std::back_inserter(buffer), "\n --- \n");
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <span>
+#include <string>
 
-// Diagnostic notation of the data vector
-buffer_diagnostic(data, buffer, {});
-fmt::format_to(std::back_inserter(buffer), "\n --- \n");
+namespace ct = cbor::tags;
 
-// Take the payload map (unwrapping the 3rd bstr element) and make it into diagnostic notation too
-data = to_bytes("a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c696768742e6578616d706c652e6"
-                "36f6d041a5612aeb0051a5610d9f0061a5610d9f007420b71");
+int main() {
+    constexpr std::array<std::uint8_t, 6> data{0xd8, 0x18, 0x43, 0x82, 0x01, 0x02};
 
-buffer_diagnostic(data, buffer, {});
-fmt::print("\n{}\n", fmt::to_string(buffer));
-```
-Should output:
-```
-d2
-   84
-      43
-         a10126
-      a1
-         04
-         52
-            4173796d6d65747269634543445341323536
-      58 50
-         a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b71
-      58 40
-         5427c1ff28d23fbad1f29c4c7c6a555e601d6fa29f9179bc3d7438bacaca5acd08c8d4d4f96131680c429a01f85951ecee743a52b9b63632c57209120e1c9e30
+    std::string output;
+    ct::buffer_annotate(data, output, {.mode = ct::AnnotationMode::no_annotation});
 
- --- 
-[
-18([
-  h'a10126',
-  {
-    4: h'4173796d6d65747269634543445341323536'
-  },
-  h'a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b71',
-  h'5427c1ff28d23fbad1f29c4c7c6a555e601d6fa29f9179bc3d7438bacaca5acd08c8d4d4f96131680c429a01f85951ecee743a52b9b63632c57209120e1c9e30'
-])
-]
- --- 
-[
-{
-  1: "coap://as.example.com",
-  2: "erikw",
-  3: "coap://light.example.com",
-  4: 1444064944,
-  5: 1443944944,
-  6: 1443944944,
-  7: h'0b71'
+    const ct::DiagnosticOptions compact{.row_options = {.format_by_rows = false}};
+    ct::buffer_diagnostic(data, output, compact);
+    output += '\n';
+
+    // In this example the last three bytes are the byte string's payload.
+    ct::buffer_diagnostic(std::span{data}.last<3>(), output, compact);
+    std::cout << output << '\n';
 }
-]
 ```
 
-Smart annotation is the default and adds a semantic right-hand column:
+```text
+d8 18
+   43
+      820102
+[24(h'820102')]
+[[1, 2]]
+```
+
+By default, `buffer_annotate` uses smart mode to add a column describing
+each value. This example starts the comments at column 13 for a small
+indefinite-length map.
+
 ```cpp
-std::vector<std::byte> data = to_bytes("bf6346756ef563416d7421ff");
+#include <cbor_tags/extensions/cbor_visualization.h>
 
-fmt::memory_buffer annotation;
-buffer_annotate(data, annotation, {
-    .annotation_column = 13
-});
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <string>
+
+int main() {
+    constexpr std::array<std::uint8_t, 12> data{
+        0xbf, 0x63, 0x46, 0x75, 0x6e, 0xf5, 0x63, 0x41, 0x6d, 0x74, 0x21, 0xff
+    };
+
+    std::string annotation;
+    cbor::tags::buffer_annotate(data, annotation, {.annotation_column = 13});
+    std::cout << annotation;
+}
 ```
-Output:
-```
+
+```text
 bf           # map(*)
    63        #   text(3)
       46756e #     "Fun"
@@ -882,6 +874,7 @@ bf           # map(*)
    21        #   negative(-2)
    ff        #   break
 ```
+
 In smart mode, headers are padded to `annotation_column`. Text and byte string
 payload bytes wrap before that column so the annotation stays aligned. Malformed
 CBOR, excessive nesting, configured input/output size limits, and layouts too
