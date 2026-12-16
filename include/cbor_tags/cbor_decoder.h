@@ -2163,16 +2163,6 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
-    // A mixin that only observes tags can still use the shared tag path.
-    // Preserve header dispatch when a codec handles the optional or its child.
-    template <typename T> static consteval bool variant_codec_applies() {
-        using customization = detail::codec_payload_mixin_customization<self_t>;
-        using detail::payload_decode_context;
-        return customization::template starts_on_first_byte<T>() ||
-               customization::template selects_codec<T, payload_decode_context::header>() ||
-               customization::template selects_codec<T, payload_decode_context::tag>();
-    }
-
     // The tag belongs to the whole variant, including alternatives inside an
     // optional. Keep the same argument when trying the next alternative.
     template <bool FirstByteCodecs, typename T>
@@ -2198,8 +2188,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         } else {
             if constexpr (IsOptional<T> && detail::matches_major_dispatch<T>(major_type::Tag)) {
                 if (major == major_type::Tag) {
-                    if constexpr (detail::is_optional_v<T> && !variant_codec_applies<T>() &&
-                                  !variant_codec_applies<typename T::value_type>()) {
+                    using customization = detail::codec_payload_mixin_customization<self_t>;
+                    if constexpr (customization::template optional_uses_variant_tag<T>()) {
                         auto       child  = detail::make_decode_value_for_optional<typename T::value_type>(value);
                         const auto status = decode_variant_alternative<FirstByteCodecs>(child, major, info, tag, hard_error);
                         if (status == status_code::success)
