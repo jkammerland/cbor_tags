@@ -131,6 +131,20 @@ struct codec_payload_mixin_customization<decoder<Buffer, Options, Codecs...>> {
 
     template <typename T> static consteval bool starts_on_first_byte() { return selects_codec<T, payload_decode_context::direct>(); }
 
+    template <typename T> static consteval bool variant_codec_applies() {
+        return starts_on_first_byte<T>() || selects_codec<T, payload_decode_context::header>() ||
+               selects_codec<T, payload_decode_context::tag>();
+    }
+
+    // A tagged alternative can pass the tag through a std::optional unless
+    // a codec needs the original header for the optional or its child.
+    template <typename T> static consteval bool optional_uses_variant_tag() {
+        if constexpr (is_optional_v<T>)
+            return !variant_codec_applies<T>() && !variant_codec_applies<typename T::value_type>();
+        else
+            return false;
+    }
+
     // Only check the header or tag form if a codec can start at the first byte.
     template <typename T, payload_decode_context Read> static consteval bool wants_first_byte() {
         if constexpr (starts_on_first_byte<T>())
