@@ -244,9 +244,13 @@ struct CDDLContext {
     return lhs * rhs;
 }
 
+template <typename OutputBuffer>
+concept ChecksVisualizationCapacity =
+    requires(const OutputBuffer &output, std::size_t additional) { output.check_visualization_append(additional); };
+
 template <typename OutputBuffer> void ensure_visualization_capacity(const OutputBuffer &output_buffer, std::size_t additional) {
     // Bounded sinks can reject padding before an intermediate string is allocated.
-    if constexpr (requires { output_buffer.check_visualization_append(additional); }) {
+    if constexpr (ChecksVisualizationCapacity<OutputBuffer>) {
         output_buffer.check_visualization_append(additional);
     }
 }
@@ -1263,13 +1267,16 @@ template <typename T> std::string ensure_cddl_definition(CDDLContext &context, c
     }
 }
 
+template <typename T>
+concept HasCDDLWireType = requires { typename cddl::wire_type_t<T>; };
+
 template <typename T> consteval bool cddl_has_wire_type_alternative() {
-    return has_matching_alternative<T, []<typename U>() { return requires { typename cddl::wire_type_t<U>; }; }>();
+    return has_matching_alternative<T, []<typename U>() { return HasCDDLWireType<U>; }>();
 }
 
 template <typename T> std::string cddl_type_expr(CDDLContext &context, cddl::options options) {
     using value_type = std::remove_cvref_t<T>;
-    if constexpr (requires { typename cddl::wire_type_t<value_type>; }) {
+    if constexpr (HasCDDLWireType<value_type>) {
         using wire_type = cddl::wire_type_t<value_type>;
         static_assert(!std::same_as<std::remove_cvref_t<wire_type>, value_type>, "CDDL wire type must differ from its wrapper");
         static_assert(!IsAnyHeader<wire_type> && !is_static_tag_t<wire_type>::value && !is_dynamic_tag_t<wire_type>,
@@ -1467,11 +1474,11 @@ auto cddl_schema_to_impl(OutputBuffer &output_buffer, cddl::options options, Con
     auto &cddl_context = cddl_context_ref(context);
     debug::println("cddl::schema_to: {}", detail::short_type_name<T>());
 
-    const auto     emit_root_expression = [&] { cddl_schema_root_expr_to<value_type, OutputBuffer>(output_buffer, cddl_context, options); };
-    constexpr bool has_wire_type        = requires { typename cddl::wire_type_t<value_type>; };
+    const auto emit_root_expression = [&] { cddl_schema_root_expr_to<value_type, OutputBuffer>(output_buffer, cddl_context, options); };
+
     // Wire types must override the reflected root categories before the common fallback.
     // NOLINTNEXTLINE(bugprone-branch-clone)
-    if constexpr (has_wire_type) {
+    if constexpr (HasCDDLWireType<value_type>) {
         emit_root_expression();
     } else if constexpr (IsNamedMapWrapper<value_type>) {
         using named_value_type = named_map_value_t<value_type>;

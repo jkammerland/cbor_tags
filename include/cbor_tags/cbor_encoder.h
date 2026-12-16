@@ -149,8 +149,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         encode_major_and_size(value.size(), static_cast<byte_type>(get_major_3_bit_tag<T>()));
         if constexpr (IsBinaryString<T> && std::ranges::borrowed_range<std::remove_cvref_t<T>> &&
                       std::ranges::contiguous_range<const std::remove_cvref_t<T>> &&
-                      std::ranges::sized_range<const std::remove_cvref_t<T>> &&
-                      requires { appender_.append_borrowed(data_, detail::as_byte_span(value)); }) {
+                      std::ranges::sized_range<const std::remove_cvref_t<T>> && detail::CanBorrowByteRange<self_t, decltype(value)>) {
             appender_.append_borrowed(data_, detail::as_byte_span(value));
         } else {
             detail::append_byte_range(appender_, data_, value);
