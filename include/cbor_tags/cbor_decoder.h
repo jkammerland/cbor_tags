@@ -179,7 +179,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     /**
      * Decodes arguments in order, leaving trailing input unread. Use separate storage for mutable destinations.
-     * The built-in codecs append to growable sequences and insert into maps.
+     * The built-in codecs append to growable sequences. Map decoding uses `insert_or_assign`
+     * when available for the entry and `insert` otherwise.
      *
      * By default, returns `expected<void, status_code>`. Options can request the number of bytes consumed
      * or a borrowed view of those bytes on success. Discard the decoder after any failure, including
