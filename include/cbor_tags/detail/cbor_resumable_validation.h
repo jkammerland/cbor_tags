@@ -10,7 +10,8 @@ namespace cbor::tags::detail {
 
 // Reuse the ordinary traversal token decoder, including strict simple encodings.
 struct resumable_walk_token {
-    catch_all_variant                                       value;
+    catch_all_variant value;
+
     template <typename Decoder> expected<void, status_code> decode(Decoder &decoder) {
         const auto status = read_walk_token(decoder, value, true);
         if (status != status_code::success)
@@ -52,6 +53,7 @@ template <bool Map = false> struct resumable_scalar_batch {
             if (value_pending)
                 return;
         }
+
         if (!indefinite)
             --remaining;
     }
@@ -70,6 +72,7 @@ template <bool Map = false> struct resumable_scalar_batch {
                 break;
             complete_item();
         }
+
         return {};
     }
 };
@@ -207,6 +210,7 @@ template <typename Source> class resumable_validation_context : public resumable
             co_return status;
         co_return co_await start_item(token.value, depth, options);
     }
+
     resumable<status_code> start_item(const catch_all_variant &token, std::size_t depth, validation_options options) {
         return std::visit(
             [&](const auto &item) -> resumable<status_code> {
@@ -229,6 +233,7 @@ template <typename Source> class resumable_validation_context : public resumable
             },
             token);
     }
+
     template <bool Text> resumable<status_code> string_payload(std::uint64_t length) {
         if (length == 0)
             return status_code::success;
@@ -243,9 +248,11 @@ template <typename Source> class resumable_validation_context : public resumable
             if constexpr (Text) {
                 valid = is_valid_utf8(window_.first(count));
             }
+
             advance_window(count);
             return valid ? status_code::success : status_code::invalid_utf8_sequence;
         }
+
         return await_string_payload<Text>(length);
     }
 
@@ -280,6 +287,7 @@ template <typename Source> class resumable_validation_context : public resumable
                 if constexpr (Text) {
                     valid = consume_utf8_window(utf8, window_.first(count)) && valid;
                 }
+
                 advance_window(count);
                 length -= count;
             } else {
@@ -287,12 +295,15 @@ template <typename Source> class resumable_validation_context : public resumable
                 if constexpr (Text) {
                     valid = utf8.consume(utf8_byte(value)) && valid;
                 }
+
                 --length;
                 this->commit();
             }
         }
+
         co_return Text && (!valid || !utf8.complete()) ? status_code::invalid_utf8_sequence : status_code::success;
     }
+
     template <typename Header> resumable<status_code> sequence(Header header, std::size_t depth, validation_options options) {
         resumable_scalar_batch<IsMapHeader<Header>> batch{.remaining = header.size, .indefinite = header.indefinite};
         while (!batch.finished()) {
@@ -312,16 +323,19 @@ template <typename Source> class resumable_validation_context : public resumable
             if (std::holds_alternative<indefinite_break>(batch.token.value)) {
                 co_return header.indefinite && !batch.value_pending ? status_code::success : status_code::malformed_structure;
             }
+
             if constexpr (IsTextHeader<Header> || IsBinaryHeader<Header>) {
                 const auto *chunk = std::get_if<Header>(&batch.token.value);
                 if (!chunk || chunk->indefinite)
                     co_return status_code::malformed_structure;
             }
+
             status = co_await start_item(batch.token.value, depth + 1, options);
             if (status != status_code::success)
                 co_return status;
             batch.complete_item();
         }
+
         co_return status_code::success;
     }
 };
