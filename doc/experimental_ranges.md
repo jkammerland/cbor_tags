@@ -130,8 +130,8 @@ auto bytes = source | std::views::transform([](unsigned char value) {
 enc(as_bstr_range(bytes)); // 45 00 01 02 03 04
 ```
 
-`as_tstr_range` accepts character ranges. It does not validate UTF-8; it only
-selects CBOR text string encoding.
+Use `as_tstr_range` for character ranges containing UTF-8. The caller supplies
+valid text. The encoder does not validate or transcode the input.
 
 ```cpp
 std::string name{"Ada"};
@@ -169,22 +169,25 @@ auto evens = values | std::views::filter([](int value) {
 enc(as_array_range(evens)); // 9f ... ff
 ```
 
-Text and byte strings behave similarly, but CBOR requires indefinite strings to
-be split into definite chunks. For non-sized text or byte ranges, the wrapper
-collects up to `chunk_size` bytes at a time, writes that chunk, and then
-continues.
+Sized text and byte ranges produce one definite string. For non-sized ranges,
+both the ordinary and resumable encoders make a single pass and write an
+indefinite string as a sequence of definite chunks. The `chunk_size` argument
+defaults to `4096` bytes and must be greater than zero.
+
+- `as_bstr_range` writes up to `chunk_size` bytes per chunk.
+- `as_tstr_range` ends a chunk early if the next UTF-8 code point would cross
+  the boundary. A code point larger than `chunk_size` gets its own chunk of
+  up to four bytes.
+
+For example, the two bytes of `é` stay together even when only one byte
+remains in the first chunk.
 
 ```cpp
-std::string name{"Ada"};
+std::string text{"A\xc3\xa9"}; // Aé
+auto chars = text | std::views::filter([](char) { return true; });
 
-auto every_char = name | std::views::filter([](char) {
-    return true;
-});
-
-enc(as_tstr_range(every_char, 2)); // 7f 62 41 64 61 61 ff
+enc(as_tstr_range(chars, 2)); // 7f 61 41 62 c3 a9 ff
 ```
-
-`chunk_size` defaults to `4096` and must be greater than zero.
 
 Explicit range wrappers can be combined with `bounded_size` when the protocol
 has a known element or byte limit and the wrapped range is a sized range. The
