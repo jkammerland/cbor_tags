@@ -7,9 +7,11 @@
 
 namespace cbor::tags {
 
-// A declaration covers the complete encode or decode call, including nested calls
-// and external effects. Codec is void for member/ADL customizations; mixins use
-// the Codec<Transcoder> specialization that performs the retried call.
+/**
+ * Opts an ordinary customization into whole-call retries, including nested calls and external effects.
+ * Use Codec = void for member and ADL hooks, or the concrete mixin specialization for a codec.
+ * Only the cursor is restored between attempts. The caller must make side effects safe to repeat.
+ */
 template <typename T, typename Codec = void> struct resumable_retry_traits {
     static constexpr bool encode = false;
     static constexpr bool decode = false;
@@ -29,19 +31,17 @@ concept RetryEncodeObserver =
 
 template <typename Traits>
 concept HasEncodeRetryFlag = requires { Traits::encode; };
+
 template <typename Traits>
 concept HasDecodeRetryFlag = requires { Traits::decode; };
 
-// What a declaration says for one direction, a flag it leaves out is false.
-// Only the flag that was asked for gets looked at.
+// An omitted flag defaults to false. Instantiate only the requested direction.
 template <typename T, typename Codec, bool Encode> consteval bool resumable_retry_declared() {
     using traits = resumable_retry_traits<std::remove_cvref_t<T>, Codec>;
 
 #if defined(__clang__)
-    // A declaration for a file-local type that only ever goes one way makes
-    // Clang warn about the flag nobody named, so name both here. Not for the
-    // others: naming a flag can be enough to have it worked out, GCC 12 does
-    // that, and the flag for the other way may not have an answer
+    // Mention both flags to avoid Clang's unused-constant warning for local types.
+    // GCC 12 may instantiate the unused direction when checking for a flag.
     [[maybe_unused]] constexpr bool named = HasEncodeRetryFlag<traits> || HasDecodeRetryFlag<traits>;
 #endif
 
@@ -78,6 +78,7 @@ consteval bool resumable_codec_decode_retry_allowed() {
 
 // The decoder a resumable one is made of, without the installed codecs
 template <typename Transcoder> struct decoder_without_codecs;
+
 template <typename Buffer, typename Options, template <typename> typename... Mixins>
 struct decoder_without_codecs<decoder<Buffer, Options, Mixins...>> {
     using type = decoder<Buffer, Options, cbor_header_decoder, cbor_indefinite_decoder>;
@@ -127,6 +128,7 @@ consteval bool resumable_decode_retry_allowed() {
                                ...);
         }
     }
+
     return allowed;
 }
 
@@ -141,6 +143,7 @@ template <typename Transcoder, typename Argument, typename Codec> consteval bool
 
 // The encoder a resumable one is made of, without the installed codecs
 template <typename Transcoder> struct encoder_without_codecs;
+
 template <typename Buffer, typename Options, template <typename> typename... Mixins>
 struct encoder_without_codecs<encoder<Buffer, Options, Mixins...>> {
     using type = encoder<Buffer, Options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder, cbor_variant_encoder>;
@@ -189,6 +192,7 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
             if constexpr (!resumable_rvalue_encode_retry_allowed<Transcoder, as_array, Codecs...>())
                 return false;
         }
+
         return fields<Tuple, Parents...>();
     }
 
@@ -209,6 +213,7 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
         using visit                  = std::pair<T, std::bool_constant<CoreOnly>>;
         constexpr bool member_or_adl = IsClassWithEncodingOverload<Transcoder, std::remove_reference_t<T>>;
         constexpr bool custom        = !CoreOnly && (member_or_adl || (encoder_selects_codec<Transcoder, argument_type, Codecs>() || ...));
+
         // Distinct dispatch boundaries intentionally share the same retry verdict.
         // NOLINTNEXTLINE(bugprone-branch-clone)
         if constexpr ((std::same_as<visit, Parents> || ...)) {

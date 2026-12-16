@@ -24,6 +24,7 @@ template <typename T> consteval std::size_t resumable_leaf_encode_size() {
 
 template <typename T> consteval std::size_t resumable_leaf_decode_size() {
     static_assert(resumable_builtin_leaf<T>);
+
     // Narrow integers also accept eight-byte arguments; core conversion policy
     // decides whether their values fit. Floats accept only their matching width.
     if constexpr (IsBool<T> || IsFloat32<T> || IsFloat64<T>)

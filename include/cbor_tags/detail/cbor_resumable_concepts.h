@@ -20,14 +20,17 @@ template <typename Codec> struct resumable_hook_name_probe : Codec, resumable_ho
 
 template <typename Codec>
 concept NamesResumableEncode = !requires { &resumable_hook_name_probe<Codec>::resumable_encode; };
+
 template <typename Codec>
 concept NamesResumableDecode = !requires { &resumable_hook_name_probe<Codec>::resumable_decode; };
+
 template <typename Codec>
 concept NamesResumableTranscode = !requires { &resumable_hook_name_probe<Codec>::resumable_transcode; };
 
 template <typename Codec, bool = NamesResumableEncode<Codec>> struct resumable_encode_mixin : Codec {
     void resumable_encode() = delete;
 };
+
 template <typename Codec> struct resumable_encode_mixin<Codec, true> : Codec {
     using Codec::resumable_encode;
 };
@@ -35,6 +38,7 @@ template <typename Codec> struct resumable_encode_mixin<Codec, true> : Codec {
 template <typename Codec, bool = NamesResumableDecode<Codec>> struct resumable_decode_mixin : resumable_encode_mixin<Codec> {
     void resumable_decode() = delete;
 };
+
 template <typename Codec> struct resumable_decode_mixin<Codec, true> : resumable_encode_mixin<Codec> {
     using Codec::resumable_decode;
 };
@@ -42,6 +46,7 @@ template <typename Codec> struct resumable_decode_mixin<Codec, true> : resumable
 template <typename Codec, bool = NamesResumableTranscode<Codec>> struct resumable_codec_mixin : resumable_decode_mixin<Codec> {
     void resumable_transcode() = delete;
 };
+
 template <typename Codec> struct resumable_codec_mixin<Codec, true> : resumable_decode_mixin<Codec> {
     using Codec::resumable_transcode;
 };
@@ -66,7 +71,9 @@ concept HasResumableTranscodeMethod = requires(Context &context, T &value) {
 // It beats a conversion that could bind a suspended hook to a temporary.
 namespace adl_probe {
 template <typename Context, typename T> void resumable_encode(Context &, const volatile T &);
+
 template <typename Context, typename T> void resumable_decode(Context &, const volatile T &);
+
 template <typename Context, typename T> void resumable_transcode(Context &, const volatile T &);
 
 template <typename Context, typename T>
@@ -95,7 +102,9 @@ struct conversion {
 };
 
 template <typename Context> void resumable_encode(Context &, conversion);
+
 template <typename Context> void resumable_decode(Context &, conversion);
+
 template <typename Context> void resumable_transcode(Context &, conversion);
 
 template <typename Context, typename T>
@@ -154,16 +163,19 @@ struct builtin_resumable_overload {};
 
 template <typename Codec> struct resumable_encode_overload_probe : Codec {
     using Codec::resumable_encode;
+
     template <typename T> builtin_resumable_overload resumable_encode(const volatile T &);
 };
 
 template <typename Codec> struct resumable_decode_overload_probe : Codec {
     using Codec::resumable_decode;
+
     template <typename T> builtin_resumable_overload resumable_decode(const volatile T &);
 };
 
 template <typename Codec> struct resumable_transcode_overload_probe : Codec {
     using Codec::resumable_transcode;
+
     template <typename T> builtin_resumable_overload resumable_transcode(const volatile T &);
 };
 
