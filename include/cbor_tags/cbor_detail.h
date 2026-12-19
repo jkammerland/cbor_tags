@@ -336,17 +336,13 @@ template <typename T, bool IsContiguous = IsContiguous<T>>
     requires CborInputBuffer<T>
 struct reader;
 
-template <typename T, bool HasNestedSize = HasSizeType<std::remove_cvref_t<T>>,
-          bool IsSizedRange = std::ranges::sized_range<const std::remove_cvref_t<T>>>
-struct reader_size_type {
+// A nested size_type alone says nothing about an unsized range's extent.
+// Only a range with a size operation supplies the type for the cursor count.
+template <typename T, bool IsSizedRange = std::ranges::sized_range<const std::remove_cvref_t<T>>> struct reader_size_type {
     using type = std::size_t;
 };
 
-template <typename T, bool IsSizedRange> struct reader_size_type<T, true, IsSizedRange> {
-    using type = typename std::remove_cvref_t<T>::size_type;
-};
-
-template <typename T> struct reader_size_type<T, false, true> {
+template <typename T> struct reader_size_type<T, true> {
     using type = std::ranges::range_size_t<const std::remove_cvref_t<T>>;
 };
 

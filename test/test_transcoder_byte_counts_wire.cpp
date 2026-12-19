@@ -3,6 +3,7 @@
 #include <array>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_message.h>
 #include <cbor_tags/cbor_segments.h>
 #include <cbor_tags/codec/typed_array.h>
 #include <cstddef>
@@ -630,6 +631,149 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK_EQ(input.increments, 3U);
     }
 
+    TEST_CASE("a narrow range size preserves progress through the sink scratch buffer") {
+        struct narrow_range : counted_unsized_input {
+            using size_type = std::size_t;
+            std::uint8_t size() const noexcept { return static_cast<std::uint8_t>(bytes.size()); }
+        };
+        static_assert(std::ranges::sized_range<const narrow_range>);
+        static_assert(std::same_as<narrow_range::size_type, std::size_t>);
+
+        const auto             bytes = to_bytes("4161");
+        narrow_range           input{{bytes}};
+        auto                   decoder = make_decoder(input);
+        std::vector<std::byte> received;
+        const auto             result = decoder(as_bstr_sink([&](std::span<const std::byte> piece) {
+            // Fail on zero progress instead of looping if the scratch size narrows.
+            if (piece.empty())
+                return status_code::error;
+            received.insert(received.end(), piece.begin(), piece.end());
+            return status_code::success;
+        }));
+
+        REQUIRE(result);
+        CHECK_EQ(received, to_bytes("61"));
+        CHECK_EQ(decoder.byte_offset(), 2U);
+        CHECK_EQ(input.increments, 2U);
+    }
+
+    TEST_CASE("unsized input offsets can exceed the nested size type") {
+        struct narrow_input : counted_unsized_input {
+            using size_type = std::uint8_t;
+        };
+        static_assert(!std::ranges::sized_range<const narrow_input>);
+        static_assert(std::numeric_limits<narrow_input::size_type>::digits == 8);
+
+        // A two-byte string header and its payload consume exactly 256 bytes.
+        auto bytes = to_bytes("78fe");
+        bytes.insert(bytes.end(), 254, std::byte{'a'});
+        bytes.push_back(std::byte{1});
+
+        narrow_input input{{bytes}};
+        const auto   prefix = decode_prefix<std::string>(input);
+        REQUIRE(prefix);
+        CHECK_EQ(prefix->value, std::string(254, 'a'));
+        CHECK_EQ(prefix->bytes_consumed, 256U);
+        CHECK_EQ(input.increments, 256U);
+
+        narrow_input other{{bytes}};
+        const auto   exact = decode_exact<std::string>(other);
+        REQUIRE_FALSE(exact);
+        CHECK_EQ(exact.error().code, status_code::trailing_input);
+        CHECK_EQ(exact.error().byte_offset, 256U);
+        CHECK_EQ(other.increments, 256U);
+    }
+
+    TEST_CASE("exact messages reject untouched trailing input and prefixes count only the requested value") {
+        const auto            bytes = to_bytes("62616207");
+        counted_unsized_input input{bytes};
+        const auto            exact = decode_exact<std::string>(input);
+        REQUIRE_FALSE(exact);
+        CHECK_EQ(exact.error().code, status_code::trailing_input);
+        CHECK_EQ(exact.error().byte_offset, 3U);
+        CHECK_EQ(input.increments, 3U);
+
+        counted_unsized_input other{bytes};
+        const auto            prefix = decode_prefix<std::string>(other);
+        REQUIRE(prefix);
+        CHECK_EQ(prefix->value, "ab");
+        CHECK_EQ(prefix->bytes_consumed, 3U);
+        CHECK_EQ(other.increments, 3U);
+
+        // The extra byte need not itself start a valid CBOR item.
+        const auto malformed_tail = to_bytes("6261621c");
+        const auto rejected       = decode_exact<std::string>(malformed_tail);
+        REQUIRE_FALSE(rejected);
+        CHECK_EQ(rejected.error().code, status_code::trailing_input);
+        CHECK_EQ(rejected.error().byte_offset, 3U);
+    }
+
+    TEST_CASE("exactness checks typed consumption independently of complete item validation") {
+        // The entire supplied range is a header. An array destination also needs its children.
+        const auto bytes  = to_bytes("82");
+        const auto header = decode_exact<as_array_any>(bytes);
+        REQUIRE(header);
+        CHECK_EQ(header->size, 2U);
+
+        const auto items = decode_exact<std::vector<unsigned>>(bytes);
+        REQUIRE_FALSE(items);
+        CHECK_EQ(items.error().code, status_code::incomplete);
+        CHECK_EQ(items.error().byte_offset, 1U);
+    }
+
+    TEST_CASE("a zero-byte group leaves the cursor at the start of the supplied range") {
+        struct empty_group {};
+        const auto bytes  = to_bytes("01");
+        const auto prefix = decode_prefix<empty_group>(bytes);
+        REQUIRE(prefix);
+        CHECK_EQ(prefix->bytes_consumed, 0U);
+
+        const auto exact = decode_exact<empty_group>(bytes);
+        REQUIRE_FALSE(exact);
+        CHECK_EQ(exact.error().code, status_code::trailing_input);
+        CHECK_EQ(exact.error().byte_offset, 0U);
+
+        const std::vector<std::byte> empty;
+        REQUIRE(decode_exact<empty_group>(empty));
+        const auto missing = decode_exact<unsigned>(empty);
+        REQUIRE_FALSE(missing);
+        CHECK_EQ(missing.error().code, status_code::incomplete);
+        CHECK_EQ(missing.error().byte_offset, 0U);
+    }
+
+    TEST_CASE("failed message decoding preserves the status and cursor before checking for trailing input") {
+        const auto bytes      = to_bytes("636162");
+        const auto short_text = decode_exact<std::string>(bytes);
+        REQUIRE_FALSE(short_text);
+        CHECK_EQ(short_text.error().code, status_code::incomplete);
+        CHECK_EQ(short_text.error().byte_offset, 1U);
+
+        counted_unsized_input input{bytes};
+        const auto            prefix = decode_prefix<std::string>(input);
+        REQUIRE_FALSE(prefix);
+        CHECK_EQ(prefix.error().code, status_code::incomplete);
+        CHECK_EQ(prefix.error().byte_offset, 3U);
+        CHECK_EQ(input.increments, 3U);
+
+        const auto nested = to_bytes("82016178");
+        const auto wrong  = decode_exact<std::vector<unsigned>>(nested);
+        REQUIRE_FALSE(wrong);
+        CHECK_EQ(wrong.error().code, status_code::no_match_for_uint_on_buffer);
+        CHECK_EQ(wrong.error().byte_offset, 3U);
+    }
+
+    TEST_CASE("message helpers propagate application errors after partial writes and reads") {
+        const auto encoded = encode_to_bytes(failing_value{});
+        REQUIRE_FALSE(encoded);
+        CHECK_EQ(encoded.error(), status_code::size_limit_exceeded);
+
+        const auto bytes   = to_bytes("0102");
+        const auto decoded = decode_exact<failing_value>(bytes);
+        REQUIRE_FALSE(decoded);
+        CHECK_EQ(decoded.error().code, status_code::size_limit_exceeded);
+        CHECK_EQ(decoded.error().byte_offset, 1U);
+    }
+
     TEST_CASE("unsized non-contiguous byte counts add no input traversal") {
         const auto            bytes = to_bytes("011818d84e48010000000200000007");
         counted_unsized_input input{bytes};
@@ -661,6 +805,30 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK_EQ(failure.error(), status_code::incomplete);
         CHECK_EQ(values, (std::vector<std::int32_t>{1}));
         CHECK_EQ(truncated.increments, truncated_bytes.size());
+    }
+
+    TEST_CASE("message options can report status without a boolean conversion") {
+        struct result_without_bool : status_result {
+            using status_result::status_result;
+            explicit operator bool() const = delete;
+        };
+        struct options : status_options {
+            using return_type = result_without_bool;
+        };
+        static_assert(detail::CodecStatusResult<options::return_type>);
+
+        const auto bytes = encode_to_bytes(24U, options{});
+        REQUIRE(bytes);
+        CHECK_EQ(to_hex(*bytes), "1818");
+
+        const auto decoded = decode_exact<unsigned>(*bytes, options{});
+        REQUIRE(decoded);
+        CHECK_EQ(*decoded, 24U);
+
+        const auto truncated = to_bytes("18");
+        const auto result    = decode_prefix<unsigned>(truncated, options{});
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error().code, status_code::incomplete);
     }
 
     TEST_CASE("status-only results do not measure output size") {

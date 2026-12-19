@@ -103,6 +103,7 @@ input ownership and destination behavior.
 
 | Status | Meaning |
 | --- | --- |
+| `trailing_input` | [`decode_exact<T>`](options.md#message-helpers) found unread bytes after the requested value. |
 | `input_output_aliasing` | Detected overlap between input and a mutable text- or byte-string destination. Use separate storage. |
 | `unsupported_operation` | The requested operation is unsupported for the selected type, such as `as_indefinite` on an integer. |
 | `size_limit_exceeded` | An item exceeds a size or depth limit for the requested operation. |

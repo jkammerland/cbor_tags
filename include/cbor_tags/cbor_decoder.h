@@ -1729,7 +1729,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             // Reuse a bounded scratch buffer across callbacks for non-contiguous input.
             std::array<byte, 256> piece{};
             for (auto remaining = payload_size; remaining != 0;) {
-                const auto count = static_cast<std::size_t>(std::min<size_type>(remaining, piece.size()));
+                // A short range may use an 8-bit extent. Keep the full scratch capacity.
+                using count_type = std::common_type_t<size_type, std::size_t>;
+                const auto count = static_cast<std::size_t>(std::min<count_type>(remaining, piece.size()));
                 for (std::size_t index = 0; index != count; ++index) {
                     if constexpr (!std::ranges::sized_range<const InputBuffer>) {
                         if (reader_.empty(data_)) {
