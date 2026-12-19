@@ -280,6 +280,10 @@ int main() {
   endif()
 endif()
 
+# Keep the producer and installed package on the same minimum versions.
+set(CBOR_TAGS_FMT_MIN_VERSION 11.0.2)
+set(CBOR_TAGS_NAMEOF_MIN_VERSION 0.10.4)
+
 # Only the debug printing in the shared config header and the build-time
 # reflection generator use fmt outside the visualization extension.
 if(NOT CBOR_TAGS_STL_ONLY AND (NOT CBOR_TAGS_CORE_ONLY OR CBOR_TAGS_DEBUG OR CBOR_TAGS_BUILD_TOOLS))
@@ -307,8 +311,8 @@ if(NOT CBOR_TAGS_STL_ONLY AND (NOT CBOR_TAGS_CORE_ONLY OR CBOR_TAGS_DEBUG OR CBO
   if(NOT TARGET fmt::fmt)
     message(FATAL_ERROR "cbor_tags requires a fmt CMake config that exports fmt::fmt.")
   endif()
-  if(DEFINED fmt_VERSION AND fmt_VERSION VERSION_LESS 11.0.2)
-    message(FATAL_ERROR "cbor_tags requires fmt 11.0.2 or newer.")
+  if(DEFINED fmt_VERSION AND fmt_VERSION VERSION_LESS ${CBOR_TAGS_FMT_MIN_VERSION})
+    message(FATAL_ERROR "cbor_tags requires fmt ${CBOR_TAGS_FMT_MIN_VERSION} or newer.")
   endif()
   if(CBOR_TAGS_DEBUG)
     target_link_libraries(cbor_tags_core INTERFACE fmt::fmt)
@@ -318,8 +322,8 @@ if(NOT CBOR_TAGS_STL_ONLY AND (NOT CBOR_TAGS_CORE_ONLY OR CBOR_TAGS_DEBUG OR CBO
     if(NOT TARGET nameof::nameof)
       message(FATAL_ERROR "cbor_tags requires a nameof CMake config that exports nameof::nameof.")
     endif()
-    if(DEFINED nameof_VERSION AND nameof_VERSION VERSION_LESS 0.10.4)
-      message(FATAL_ERROR "cbor_tags requires nameof 0.10.4 or newer.")
+    if(DEFINED nameof_VERSION AND nameof_VERSION VERSION_LESS ${CBOR_TAGS_NAMEOF_MIN_VERSION})
+      message(FATAL_ERROR "cbor_tags requires nameof ${CBOR_TAGS_NAMEOF_MIN_VERSION} or newer.")
     endif()
     target_link_libraries(cbor_tags INTERFACE fmt::fmt nameof::nameof)
   endif()

@@ -22,3 +22,4 @@ cmake -S "$source_dir/test_package" -B "$work/consumer" \
     -DCMAKE_CXX_STANDARD=20 -DCMAKE_PREFIX_PATH="$work/prefix"
 cmake --build "$work/consumer"
 "$work/consumer/test_package"
+bash "$source_dir/test/package_components_test.sh" "$work/prefix"
