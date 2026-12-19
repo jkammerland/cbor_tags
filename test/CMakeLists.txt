@@ -1256,6 +1256,19 @@ add_test(NAME resumable_zero_input_compile_fails COMMAND ${CMAKE_COMMAND}
   -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 set_tests_properties(resumable_zero_input_compile_fails PROPERTIES LABELS "compile-fail")
 
+# Neither a direct empty group nor a record containing it can advance a sequence.
+foreach(CASE 1 2)
+  set(TEST_NAME "resumable_empty_generator_${CASE}_compile_fails")
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL test_resumable_compile.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_RESUMABLE_EMPTY_GENERATOR=${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=Generator values must consume input"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+
 # Retry declarations authorize the selected customization and direction only.
 add_executable(resumable_retry_compile resumable_retry_compile.cc)
 target_link_libraries(resumable_retry_compile PRIVATE cbor::tags)
@@ -1291,9 +1304,15 @@ add_resumable_retry_failure(BASE_CLASS_OBSERVED_ENCODE "retrying an encode custo
 add_resumable_retry_failure(BASE_CLASS_OBSERVED_DECODE "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_BASE_CLASS_DECODE CBOR_RETRY_DECLARED_OBSERVER)
 
 # Built-in delegation cannot authorize a nested custom encoder.
-foreach(CASE MUTABLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE)
+foreach(CASE MUTABLE_ENCODE BOUNDED_ENCODE TAGGED_TUPLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE ENUM_TEMPORARY_ENCODE)
   add_resumable_retry_failure(${CASE} "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
 endforeach()
+
+# The ordinary encoder can dispatch an implicit array header through a mixin.
+foreach(CASE RECORD TUPLE TAGGED_TUPLE TAGGED_RECORD INACTIVE CONVERTING)
+  add_resumable_retry_failure(GROUP_${CASE}_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_GROUP_${CASE})
+endforeach()
+
 set(NESTED_RETRY_CASES RANGE OPTIONAL VARIANT TUPLE RECORD MAP_KEY MAP_VALUE)
 set(NESTED_RETRY_INDEX 0)
 foreach(CASE IN LISTS NESTED_RETRY_CASES)

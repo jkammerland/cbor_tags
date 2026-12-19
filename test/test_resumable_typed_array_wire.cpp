@@ -1,3 +1,4 @@
+#include "resumable_typed_array_fixture.h"
 #include "test_util.h"
 
 #include <algorithm>
@@ -71,15 +72,6 @@ template <typename T> struct capped_allocator {
     friend bool operator==(const capped_allocator &, const capped_allocator &) = default;
 };
 
-// Typed arrays have no ==, so compare what they hold
-template <typename Storage> const auto &stored_values(const Storage &storage) {
-    if constexpr (requires { storage.values(); }) {
-        return storage.values();
-    } else {
-        return storage;
-    }
-}
-
 // Rejects at every split with the ordinary status, before committing input or
 // touching the destination. make_value wraps a fresh copy of initial.
 template <typename Storage, typename MakeValue>
@@ -107,7 +99,7 @@ void check_rejected_destination(std::span<const std::byte> bytes, const Storage 
         REQUIRE_FALSE(operation.result());
         CHECK(operation.result().error() == expected);
         CHECK(source.committed_position().offset() == 0);
-        CHECK(std::ranges::equal(stored_values(storage), stored_values(initial)));
+        CHECK(std::ranges::equal(resumable_test::stored_values(storage), resumable_test::stored_values(initial)));
     }
 }
 

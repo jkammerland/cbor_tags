@@ -100,6 +100,9 @@ template <typename T, ResumableInputSource Source, typename Options = default_op
 class resumable_generator {
     using context_type   = detail::resumable_decode_context<Source, Options, Codecs...>;
     using operation_type = detail::resume_operation<context_type>;
+    // A sequence has no count bound. A zero-byte result would repeat forever.
+    static_assert(!detail::resumable_context_access::consumes_zero_bytes<context_type, T>(), "Generator values must consume input");
+
     Source                       &source_;
     T                             value_{};
     std::optional<operation_type> operation_;

@@ -107,6 +107,10 @@ struct resumable_access {
 
 // Hooks only call the context and retry(value). Library code gets the rest here
 struct resumable_context_access {
+    template <typename Context, typename T> static consteval bool consumes_zero_bytes() {
+        return Context::template consumes_zero_bytes<T>();
+    }
+
     template <typename Context> static auto       &source(Context &context) noexcept { return context.source(); }
     template <typename Context> static auto       &decoder(Context &context) noexcept { return context.decoder(); }
     template <typename Context> static std::size_t offset(const Context &context) { return context.offset(); }
@@ -178,13 +182,15 @@ template <typename Context> class [[nodiscard]] resume_operation {
         if (auto handle = std::exchange(s.control.leaf, {}))
             handle.resume();
         if (s.work.done()) {
-            status_code status;
+            // Reading an output position's offset can throw after the codec
+            // has finished. Complete the waiter through the same error path.
             try {
-                status = s.work.result();
-            } catch (...) { status = resumable_exception_status(); }
-            s.result   = status == status_code::success
-                             ? expected<std::size_t, status_code>{resumable_context_access::offset(s.context) - s.start}
-                             : expected<std::size_t, status_code>{unexpected<status_code>{status}};
+                const auto status = s.work.result();
+                if (status == status_code::success)
+                    s.result = expected<std::size_t, status_code>{resumable_context_access::offset(s.context) - s.start};
+                else
+                    s.result = unexpected<status_code>{status};
+            } catch (...) { s.result = unexpected<status_code>{resumable_exception_status()}; }
             s.finished = true;
         } else if (stalled(s)) {
             end(s, status_code::capacity_exceeded);

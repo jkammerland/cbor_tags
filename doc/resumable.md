@@ -421,8 +421,14 @@ from a running codec is unsupported.
 
 `make_resumable_generator<T>(source)` retains a current value and operation.
 Call `next()` before driving, copy `value()` before requesting the next item,
-and keep one outstanding request. See the
-[generator example](../examples/44_resumable_generator.cpp).
+and keep one outstanding request. Each successful request must consume input.
+The generator rejects built-in groups that consume zero bytes, such as an
+empty untagged record. A custom decoder must read an item on success.
+
+A call to `generator.resume()` returns `done` for the request it just completed.
+Its waiter may already have called `next()` inline and be waiting for another
+item. The [generator example](../examples/44_resumable_generator.cpp) checks
+the consumer to see when the whole sequence has finished.
 
 `make_resumable_validator(source)` checks one item without constructing values;
 a numeric second argument selects a fixed item count. The third argument accepts
@@ -595,30 +601,36 @@ automatic metadata-tag convention; mixin hooks own their complete wire shape.
 Define a free hook for the value it processes or a base class it can bind to
 directly. A converting overload can be bypassed in favor of structural encoding.
 
-A resumable mixin hook runs for the type it names.
-A mixin's hook for a type goes before that type's own member or ADL hook, the
-same order that `make_encoder` and `make_decoder` use for installed codecs. A
-mixin with only `encode` or `decode` cannot override a type that has its own
-resumable hook: the two modes would select different customizations. Give the mixin a `resumable_encode` or
-`resumable_decode` for that type too.
+A mixin's resumable hook takes precedence over the type's member or ADL hook.
+This matches the order that `make_encoder` and `make_decoder` use for installed
+codecs. To override a type that has its own resumable hook, give the mixin a
+matching `resumable_encode` or `resumable_decode` as well as the ordinary
+overload. Otherwise the two modes would select different customizations.
 
 Overloads from all installed mixins participate in normal C++ overload
 resolution, independently of installation order. A matching `resumable_encode`
 or `resumable_decode` takes precedence over `resumable_transcode`. Keep the
 overload signatures and constraints consistent with the ordinary codecs so
-both modes select the same behavior. For example, an ordinary `encode(point&)`
-can handle a mutable top-level point. To handle points inside records and
-ordinary containers as well, provide `encode(const point&)`. Explicit range
-adapters preserve mutable element references. A generated array element such
-as a value from `std::views::iota` cannot bind to a mutable reference.
+both modes select the same behavior.
+
+For example, an ordinary `encode(point&)` handles a mutable top-level point.
+Use `encode(const point&)` for points in records and ordinary containers.
+Explicit array ranges preserve mutable element references. The temporary in
+`encoder(point{1, 2})` and generated elements from `std::views::iota` can
+select an ordinary rvalue overload. A resumable hook always sees an lvalue.
+
+Reflected records write tag metadata directly and notify tag observers.
+The first element of a tagged tuple goes through `encode` like an explicit
+tag argument. When `wrap_groups` is enabled, records and tuples with multiple
+payload fields pass an `as_array` temporary to `encode`. The explicit
+`wrap_as_array` adapter writes its own header directly.
 
 Derive a mixin that defines `encode` or `decode` from
 `codec::encoder_base<Self>`, `codec::decoder_base<Self>`, or
-`codec::base<Self>`, as [codec extensions](codec_extensions.md) describes. One
-without the base doesn't compile when an ordinary encoder or decoder would give
-it a value that the resumable side resumes structurally, such as a string,
-container, optional, variant, tuple, or reflected record: the resumable side
-would never call it.
+`codec::base<Self>`, as [codec extensions](codec_extensions.md) describes.
+The library rejects a mixin without the base when structural processing
+would bypass its ordinary overload, for example on a string, container,
+optional, variant, tuple, or reflected record.
 
 The decoder's [entry points](codec_extensions.md#decoder-entry-points)
 also determine which decode form runs when a resumable decoder retries a codec.
@@ -714,13 +726,17 @@ conversion, needs the declaration for the type that is encoded or decoded.
 When a value relies on conversion-based mixin overloads, the check can establish
 that a viable codec declares retry support. If several overloads are viable,
 ensure the codec selected by the ordinary call has its own declaration.
-Tag-observer mixins also need a declaration for calls being retried:
-a complete tag can be observed before the rest of a tagged header suspends.
+Tag observers also need a declaration because they can see a complete tag
+before the rest of the item arrives.
 Calling `retry(value)` from a hook uses the same declaration checks.
-Built-in encoding also checks customizations reached through enums, container
-elements, variant alternatives, and record fields. A declared customization
-owns its whole call; the library does not inspect its body or independently
-authorize the calls it makes.
+
+Built-in encoding checks the overloads reached through enums, container
+elements, variant alternatives, record fields, and implicit array headers.
+For example, a mixin that handles `encode(as_array&&)` needs an encode
+declaration for `as_array` when retrying a wrapped pair. An rvalue overload
+must leave its argument usable for another attempt after incomplete output.
+A declared customization owns its whole call, including any calls it makes
+internally.
 
 A retry runs the call again from the start, including the members it
 already read. A `decode` that reads straight into a string or container member

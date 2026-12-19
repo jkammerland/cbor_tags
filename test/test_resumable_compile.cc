@@ -324,7 +324,20 @@ static_assert(!detail::HasMismatchedResumableDecodeHook<context, int>);
 } // namespace hook_contract
 
 int main() {
-#ifdef CBOR_RESUMABLE_UNBOUNDED_ZERO_INPUT
+#if defined(CBOR_RESUMABLE_EMPTY_GENERATOR)
+    struct empty {};
+    struct packet {
+        empty payload;
+    };
+    input_storage storage;
+    auto          source = make_input_source(storage);
+#if CBOR_RESUMABLE_EMPTY_GENERATOR == 1
+    auto generator = make_resumable_generator<empty>(source);
+#else
+    auto generator = make_resumable_generator<packet>(source);
+#endif
+    return generator.next().done() ? 0 : 1;
+#elif defined(CBOR_RESUMABLE_UNBOUNDED_ZERO_INPUT)
     struct empty {};
     input_storage      storage;
     auto               source = make_input_source(storage);

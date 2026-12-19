@@ -9,6 +9,7 @@
 #include <functional>
 #include <iterator>
 #include <list>
+#include <new>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -164,6 +165,36 @@ class throwing_position_input {
 };
 
 static_assert(ResumableInputSource<throwing_position_input>);
+
+// Retrieving a committed position is nonthrowing. Reading its offset can fail.
+struct throwing_offset_output : output_buffer<output_chunks> {
+    using base = output_buffer<output_chunks>;
+    using base::base;
+
+    struct position_type {
+        base::position_type cursor;
+        std::exception_ptr  failure;
+
+        std::size_t offset() const {
+            if (failure)
+                std::rethrow_exception(failure);
+            return cursor.offset();
+        }
+    };
+
+    position_type position() const { return {base::position(), {}}; }
+    position_type committed_position() const noexcept { return {base::committed_position(), failure}; }
+    void          restore(const position_type &position) noexcept { base::restore(position.cursor); }
+    void          release() noexcept {
+        base::release();
+        ++releases;
+    }
+
+    std::exception_ptr failure;
+    unsigned           releases{};
+};
+
+static_assert(ResumableOutputBuffer<throwing_offset_output>);
 
 template <typename Context> resumable<status_code> resumable_decode(Context &context, hook_lifetime &value) {
     struct frame_guard {
@@ -442,6 +473,46 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         CHECK(*next.result() == bytes.size() - first_bytes.size());
         CHECK(second == second_expected);
         CHECK(source.committed_position().offset() == bytes.size());
+    }
+
+    TEST_CASE("a throwing output offset completes the operation and wakes its waiter once") {
+        std::vector<std::byte> bytes(1);
+        output_chunks          chunks;
+        throwing_offset_output output(chunks);
+        unsigned               notifications{};
+
+        {
+            auto operation = make_resumable_encoder(output)(7);
+            REQUIRE_FALSE(operation.done());
+            std::optional<operation_result> result;
+            auto                            waiter = await_result(operation, result, [&] { ++notifications; });
+
+            // Arm only the final byte count, after the operation acquired its starting offset.
+            auto expected_status = status_code::error;
+            SUBCASE("adapter error") { output.failure = std::make_exception_ptr(std::runtime_error("offset failed")); }
+            SUBCASE("allocation failure") {
+                output.failure  = std::make_exception_ptr(std::bad_alloc{});
+                expected_status = status_code::out_of_memory;
+            }
+            chunks.emplace_back(bytes);
+            REQUIRE(operation.resume() == resume_state::done);
+            output.failure = {};
+
+            REQUIRE(waiter.done());
+            REQUIRE_NOTHROW(waiter.rethrow());
+            REQUIRE(result);
+            REQUIRE_FALSE(*result);
+            CHECK(result->error() == expected_status);
+            REQUIRE_FALSE(operation.result());
+            CHECK(operation.result().error() == expected_status);
+            CHECK(operation.committed_bytes() == bytes.size());
+
+            CHECK_NOTHROW(operation.cancel());
+            CHECK(operation.resume() == resume_state::done);
+            CHECK(notifications == 1);
+            CHECK(output.releases == 0);
+        }
+        CHECK(output.releases == 1);
     }
 
     TEST_CASE("ready resumable results do not allocate a coroutine frame") {

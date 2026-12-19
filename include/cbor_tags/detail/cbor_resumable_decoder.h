@@ -674,12 +674,14 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             co_return co_await resumable_transcode(*this, value);
         }
     }
+
+    // Keep private hook lookups in class scope when the progress check instantiates this trait on Clang 17 and 18.
+    template <typename T> struct has_decode_hook : std::bool_constant<has_explicit_hook<T>() || has_mixin<T>()> {};
+
     template <typename T> static consteval bool consumes_zero_bytes() {
-        if constexpr (has_explicit_hook<T>() || has_mixin<T>())
-            return false;
-        else
-            return builtin_decode_consumes_zero_bytes<decoder_type, T>();
+        return builtin_decode_consumes_zero_bytes<decoder_type, T, has_decode_hook>();
     }
+
     template <typename T> static consteval void check_progress() {
         if constexpr (IsMap<T>) {
             static_assert(!consumes_zero_bytes<typename T::key_type>() || !consumes_zero_bytes<typename T::mapped_type>(),
@@ -1047,9 +1049,15 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         as_tag_any                 tag{};
         std::optional<std::size_t> tag_end;
         if (major == major_type::Tag) {
-            status = co_await peek(tag, tag_end);
-            if (status != status_code::success)
-                co_return status;
+            // Like ordinary dispatch, reject an impossible major before
+            // waiting for its argument or notifying tag observers.
+            if constexpr (!matches_major_dispatch<T>(major_type::Tag)) {
+                co_return status_code::no_match_in_variant_on_buffer;
+            } else {
+                status = co_await peek(tag, tag_end);
+                if (status != status_code::success)
+                    co_return status;
+            }
         }
 
         // The peek told the tag observers. The alternative reads the tag once

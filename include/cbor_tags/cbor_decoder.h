@@ -2206,6 +2206,62 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
+    // A mixin that only observes tags can still use the shared tag path.
+    // Preserve header dispatch when a codec handles the optional or its child.
+    template <typename T> static consteval bool variant_codec_applies() {
+        using customization = detail::codec_payload_mixin_customization<self_t>;
+        using detail::payload_decode_context;
+        return customization::template starts_on_first_byte<T>() ||
+               (customization::template codec_overload_selected<T, payload_decode_context::header, Decoders<self_t>>() || ...) ||
+               (customization::template codec_overload_selected<T, payload_decode_context::tag, Decoders<self_t>>() || ...);
+    }
+
+    // The tag belongs to the whole variant, including alternatives inside an
+    // optional. Keep the same argument when trying the next alternative.
+    template <bool FirstByteCodecs, typename T>
+    constexpr status_code decode_variant_alternative(T &value, major_type major, byte info, std::optional<std::uint64_t> &tag,
+                                                     status_code &hard_error) {
+        if constexpr (IsVariant<T>) {
+            return decode_variant<FirstByteCodecs>(value, major, info, tag);
+        } else if constexpr (IsTag<T>) {
+            if (!tag) {
+                std::uint64_t number{};
+                hard_error = decode_tag_argument(info, number);
+                if (hard_error != status_code::success)
+                    return hard_error;
+                tag = number;
+            }
+
+            if constexpr (FirstByteCodecs)
+                return decode_after_tag(value, *tag, info);
+            else
+                return decode(value, *tag);
+        } else if constexpr (!FirstByteCodecs) {
+            return decode(value, major, info);
+        } else {
+            if constexpr (IsOptional<T> && detail::matches_major_dispatch<T>(major_type::Tag)) {
+                if (major == major_type::Tag) {
+                    if constexpr (detail::is_optional_v<T> && !variant_codec_applies<T>() &&
+                                  !variant_codec_applies<typename T::value_type>()) {
+                        auto       child  = detail::make_decode_value_for_optional<typename T::value_type>(value);
+                        const auto status = decode_variant_alternative<FirstByteCodecs>(child, major, info, tag, hard_error);
+                        if (status == status_code::success)
+                            value = std::move(child);
+                        return status;
+                    } else if (tag) {
+                        // A codec can own the optional or its child. Give it
+                        // the original header position and observe this tag only once.
+                        [[maybe_unused]] const auto observed = observe_tag_once(current_offset());
+                        reader_.seek(-static_cast<std::ptrdiff_t>(tag_number_bytes(info)));
+                        return decode_after_header(value, major, info);
+                    }
+                }
+            }
+
+            return decode_after_header(value, major, info);
+        }
+    }
+
     // Keep std::variant on the original pack-based fast path; generic trait-backed variant dispatch is slower here.
     // FirstByteCodecs is off for walk_item and validate_item, see decode_wire_token
     template <bool FirstByteCodecs = true, typename... T>
@@ -2261,33 +2317,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 static_cast<void>(start);
             }
 
-            raw_type    decoded_value;
-            status_code result;
-            if constexpr (IsVariant<raw_type>) {
-                result = this->template decode_variant<FirstByteCodecs>(decoded_value, major, additionalInfo, tag);
-            } else if constexpr (IsTag<raw_type>) {
-                if (!tag) {
-                    std::uint64_t decoded_tag{};
-                    const auto    tag_status = decode_tag_argument(additionalInfo, decoded_tag);
-                    if (tag_status != status_code::success) {
-                        hard_error = tag_status;
-                        return false;
-                    }
-                    tag = decoded_tag;
-                }
-                if constexpr (FirstByteCodecs) {
-                    result = this->decode_after_tag(decoded_value, *tag, additionalInfo);
-                } else {
-                    result = this->decode(decoded_value, *tag);
-                }
-            } else {
-                if constexpr (FirstByteCodecs) {
-                    result = this->decode_after_header(decoded_value, major, additionalInfo);
-                } else {
-                    result = this->decode(decoded_value, major, additionalInfo);
-                }
-            }
-
+            raw_type   decoded_value;
+            const auto result =
+                this->template decode_variant_alternative<FirstByteCodecs>(decoded_value, major, additionalInfo, tag, hard_error);
             if (result == status_code::success) {
                 value = std::move(decoded_value);
                 return true;
@@ -2381,33 +2413,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 static_cast<void>(start);
             }
 
-            raw_type    decoded_value;
-            status_code result;
-            if constexpr (IsVariant<raw_type>) {
-                result = this->template decode_variant<FirstByteCodecs>(decoded_value, major, additionalInfo, tag);
-            } else if constexpr (IsTag<raw_type>) {
-                if (!tag) {
-                    std::uint64_t decoded_tag{};
-                    const auto    tag_status = decode_tag_argument(additionalInfo, decoded_tag);
-                    if (tag_status != status_code::success) {
-                        hard_error = tag_status;
-                        return false;
-                    }
-                    tag = decoded_tag;
-                }
-                if constexpr (FirstByteCodecs) {
-                    result = this->decode_after_tag(decoded_value, *tag, additionalInfo);
-                } else {
-                    result = this->decode(decoded_value, *tag);
-                }
-            } else {
-                if constexpr (FirstByteCodecs) {
-                    result = this->decode_after_header(decoded_value, major, additionalInfo);
-                } else {
-                    result = this->decode(decoded_value, major, additionalInfo);
-                }
-            }
-
+            raw_type   decoded_value;
+            const auto result =
+                this->template decode_variant_alternative<FirstByteCodecs>(decoded_value, major, additionalInfo, tag, hard_error);
             if (result == status_code::success) {
                 detail::variant_assign<I>(value, std::move(decoded_value));
                 return true;
