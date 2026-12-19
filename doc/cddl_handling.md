@@ -138,7 +138,7 @@ Generates CDDL schema for the given type into output buffer
 - `row_options.format_by_rows`: Format multi-field aggregate payload arrays across multiple lines
 - `always_inline`: Inline nested aggregate definitions when possible; recursive references stay named
 - `root_name`: Override the generated root rule name; non-aggregate roots default to `root`
-- `enum_mode`: Keep enums as underlying `uint`/`int` shapes by default, or emit named CDDL enumeration choices with `cddl::enum_mode::named_values` when C++26 static reflection or `CBOR_TAGS_USE_MAGIC_ENUM_NAMES=ON` is available
+- `enum_mode` selects the underlying `bool`, `uint` or `int` type by default. See [Enum Names](#enum-names) for named choices.
 - `label_array_fields`: Label aggregate array fields when named reflection is available; single-field aggregates use the field name as a rule alias and reject alias collisions, including CDDL prelude names
 
 Generated schemas mirror the default encoder shape plus explicitly documented
@@ -434,8 +434,9 @@ types directly as `null / #6.28(T) / #6.29(uint)`.
 
 ### Enum Names
 
-By default, C++ enum types render as their CBOR integer shape because the
-decoder accepts any value representable by the enum's underlying type:
+By default, an enum uses the CDDL type of its underlying C++ type. For
+example, `enum class Flag : bool { off, on };` maps to `bool`. An unsigned
+integer maps to `uint` and a signed integer maps to `int`.
 
 ```cpp
 namespace cddl = cbor::tags::cddl;
@@ -461,10 +462,10 @@ cddl::schema_to<Color>(
 // Color = &(red: 1, green: 2, blue: 4)
 ```
 
-This schema is stricter than the default decoder policy: unnamed but
-underlying-representable enum values still decode, while the generated named
-CDDL choice only accepts the declared enumerators reported by native reflection
-or magic_enum.
+For `Flag`, named mode emits `Flag = &(off: false, on: true)`. The choice
+contains only the enumerators reported by native reflection or magic_enum.
+The decoder accepts any value representable by the underlying type, including
+unnamed values. If names are unavailable, the schema uses the underlying type.
 
 With `magic_enum`, declared enumerators are discovered from its configured scan
 range. The default range is `[-128, 127]`; values outside that range are not

@@ -28,6 +28,8 @@ template <bool CatchAllPass, typename U> constexpr bool matches_simple_dispatch(
             const auto info = additional_info;
             return (matches_simple_dispatch<CatchAllPass, Ts>(info) || ...);
         });
+    } else if constexpr (IsEnum<type>) {
+        return matches_simple_dispatch<CatchAllPass, std::underlying_type_t<type>>(additional_info);
     } else if constexpr (std::is_same_v<type, simple>) {
         const auto value = std::to_integer<std::uint8_t>(additional_info);
         return CatchAllPass && value <= static_cast<std::uint8_t>(SimpleType::Simple);

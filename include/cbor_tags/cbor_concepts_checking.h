@@ -265,14 +265,20 @@ constexpr void getMatchCount(std::array<uint64_t, detail::MaxBucketsForVariantCh
         getMatchCount<wrapped_type>(result, tags, simples);
         return;
     }
+
+    // Enum codecs use the underlying type, including bool for simple values.
+    if constexpr (IsEnum<T>) {
+        getMatchCount<std::underlying_type_t<T>>(result, tags, simples);
+        return;
+    }
     // if constexpr (IsExpected<T>) { /* ... */}
     /* ----------- */
 
-    if constexpr (IsUnsignedOrEnum<T> || IsSignedOrEnum<T>) {
+    if constexpr (IsUnsigned<T> || IsSigned<T>) {
         unmatched = false;
         result[MajorIndex::Unsigned]++;
     }
-    if constexpr (IsNegative<T> || IsSignedOrEnum<T>) {
+    if constexpr (IsNegative<T> || IsSigned<T>) {
         unmatched = false;
         result[MajorIndex::Negative]++; // Helper to check if type exists in options
     }
