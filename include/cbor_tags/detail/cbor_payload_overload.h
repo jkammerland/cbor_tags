@@ -2,6 +2,9 @@
 
 #include "cbor_tags/cbor.h"
 
+#include <string>
+#include <string_view>
+
 namespace cbor::tags::detail {
 
 struct core_payload_overload {};
@@ -42,6 +45,18 @@ template <typename Self, typename Codec> struct payload_decoder_overload_probe :
 
     template <typename T> forwarding_payload_overload decode(T &);
     template <typename T> core_payload_overload       decode(T &, major_type, std::byte);
+
+    // Winning built-in overloads must not inherit a hidden codec's retry policy.
+    core_payload_overload                             decode(std::string &, major_type, std::byte);
+    core_payload_overload                             decode(std::string_view &, major_type, std::byte);
+    template <typename Traits> core_payload_overload  decode(std::basic_string_view<std::byte, Traits> &, major_type, std::byte);
+    template <IsTextString T> core_payload_overload   decode(T &, major_type, std::byte);
+    template <IsBinaryString T> core_payload_overload decode(T &, major_type, std::byte);
+    template <IsUnsigned T> core_payload_overload     decode(T &, major_type, std::byte);
+    template <IsSigned T>
+        requires(!std::is_same_v<T, integer>)
+    core_payload_overload decode(T &, major_type, std::byte);
+
     // Raw views scan a complete item directly. A header-only codec applies
     // when decoding a payload whose initial byte was already consumed.
     template <IsEncodedItemView T> core_payload_overload decode(T &);
