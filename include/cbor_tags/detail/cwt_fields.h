@@ -2,16 +2,30 @@
 
 #include "cbor_tags/cbor_detail.h"
 #include "cbor_tags/cwt/fields.h"
+#include "cbor_tags/detail/cbor_item_shape.h"
 #include "cbor_tags/detail/cwt_codec.h"
 
 #include <array>
 
 namespace cbor::tags::cwt::detail {
 
+// Optional bindings control label presence. A present field dispatches its
+// underlying value directly, including any codec selected for that value.
+template <typename Self, typename Value> consteval bool field_encodes_one_item() {
+    if constexpr (field_optional<Value>) {
+        return tags::detail::codec_payload_encodes_one_item<Self, typename Value::value_type>();
+    } else {
+        return tags::detail::codec_payload_encodes_one_item<Self, Value>();
+    }
+}
+
 template <typename Encoder, typename Map> void encode_fields(Encoder &enc, const Map &map) {
     std::uint64_t size{};
     for_each_field(map, [&](const auto &binding) {
-        if constexpr (field_optional<std::remove_cvref_t<decltype(*binding.value)>>) {
+        using Value = std::remove_cvref_t<decltype(*binding.value)>;
+        static_assert(field_encodes_one_item<Encoder, Value>(), "CWT field value must encode exactly one CBOR item");
+
+        if constexpr (field_optional<Value>) {
             size += binding.value->has_value();
         } else {
             ++size;
@@ -94,8 +108,10 @@ status_code decode_fields(Decoder &dec, field_map<Bindings...> &map, major_type 
         auto        result = status_code::success;
         std::size_t index{};
         for_each_field(map, [&](auto &binding) {
-            using Binding             = std::remove_cvref_t<decltype(binding)>;
-            using Value               = std::remove_cvref_t<decltype(*binding.value)>;
+            using Binding = std::remove_cvref_t<decltype(binding)>;
+            using Value   = std::remove_cvref_t<decltype(*binding.value)>;
+            static_assert(field_encodes_one_item<Decoder, Value>(), "CWT field value must decode exactly one CBOR item");
+
             const auto expected_label = Binding::label_value();
             bool       same{};
             if constexpr (std::same_as<std::remove_cv_t<decltype(expected_label)>, integer>) {

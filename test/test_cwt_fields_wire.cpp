@@ -8,6 +8,31 @@
 using namespace cbor::tags;
 
 TEST_SUITE("cbor_wire/cwt") {
+    TEST_CASE("custom fields encode a wrapped pair as one complete map value") {
+        struct pair {
+            int left;
+            int right;
+        };
+        const pair             source{10, 11};
+        const auto             fields = cwt::fields(cwt::field<1>(source));
+        std::vector<std::byte> buffer;
+        REQUIRE(make_encoder<codec::cwt>(buffer)(fields));
+
+        // Check the map boundary independently of the field decoder.
+        auto                                reader = make_decoder(buffer);
+        decltype(reader)::encoded_item_view item;
+        REQUIRE(reader(item));
+        CHECK(reader.tell() == buffer.end());
+
+        pair received{};
+        auto destination = cwt::fields(cwt::field<1>(received));
+        auto decoder     = make_decoder<codec::cwt>(buffer);
+        REQUIRE(decoder(destination));
+        CHECK(decoder.tell() == buffer.end());
+        CHECK(received.left == source.left);
+        CHECK(received.right == source.right);
+    }
+
     TEST_CASE("custom field direct dispatch returns incomplete for truncated values") {
         std::vector<std::byte> input{std::byte{0xa1}, std::byte{0x01}, std::byte{0x19}, std::byte{0x00}};
         unsigned               value{};

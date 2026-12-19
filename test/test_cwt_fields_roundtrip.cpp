@@ -29,10 +29,18 @@ template <typename Decoder> auto decode(Decoder &dec, text &&value) { return dec
 struct number {
     int value{};
 };
+struct marker {};
 
 template <typename Self> struct codec : cbor::tags::codec::base<Self> {
     using cbor::tags::codec::base<Self>::encode;
     using cbor::tags::codec::base<Self>::decode;
+
+    void        encode(const marker &) { static_cast<Self &>(*this).encode(true); }
+    status_code decode(marker &) {
+        bool       present{};
+        const auto status = static_cast<Self &>(*this).decode(present);
+        return status == status_code::success && !present ? status_code::error : status;
+    }
 
     void        encode(const number &value) { static_cast<Self &>(*this).encode(value.value); }
     status_code decode(number &value) { return static_cast<Self &>(*this).decode(value.value); }
@@ -67,6 +75,23 @@ struct remainder_equal {
 } // namespace
 
 TEST_SUITE("roundtrip/cwt") {
+    TEST_CASE("custom fields allow an empty type with a single item codec") {
+        using marker = custom_field_test::marker;
+        const marker                required;
+        const std::optional<marker> optional{std::in_place};
+        const auto                  source = cwt::fields(cwt::field<1>(required), cwt::field<2>(optional));
+        std::vector<std::byte>      buffer;
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::codec>(buffer)(source));
+
+        marker                first;
+        std::optional<marker> second;
+        auto                  destination = cwt::fields(cwt::field<1>(first), cwt::field<2>(second));
+        auto                  decoder     = make_decoder<codec::cwt, custom_field_test::codec>(buffer);
+        REQUIRE(decoder(destination));
+        CHECK(second.has_value());
+        CHECK(decoder.tell() == buffer.end());
+    }
+
     TEST_CASE("custom fields retain the active codec pack") {
         custom_field_test::number source{12};
         auto                      source_fields = cwt::fields(cwt::field<1>(source));
