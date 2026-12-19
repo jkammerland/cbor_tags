@@ -35,12 +35,15 @@ template <std::uint64_t Tag, std::size_t ElementSize, typename Destination = voi
             if (argument_status != status_code::success) {
                 return argument_status;
             }
+
             if (byte_count > std::numeric_limits<std::size_t>::max() || !within_bounds()) {
                 return status_code::size_limit_exceeded;
             }
+
             if (byte_count % ElementSize != 0U) {
                 return status_code::unexpected_group_size;
             }
+
             if constexpr (std::is_void_v<Destination>) {
                 return status_code::success;
             } else {
@@ -50,6 +53,7 @@ template <std::uint64_t Tag, std::size_t ElementSize, typename Destination = voi
         if (status != status_code::success) {
             return unexpected<status_code>{status};
         }
+
         return {};
     }
 
@@ -59,6 +63,7 @@ template <std::uint64_t Tag, std::size_t ElementSize, typename Destination = voi
         if (min_count > max_elements || byte_count < min_count * ElementSize) {
             return false;
         }
+
         return max_count > max_elements || byte_count <= max_count * ElementSize;
     }
 
@@ -114,8 +119,10 @@ template <typename R> class typed_array_writer {
             for (std::size_t index = 0; index != count; ++index) {
                 push(convert(bytes.subspan(index * sizeof(value_type), sizeof(value_type))));
             }
+
             return;
         }
+
         written_ += count;
     }
 
@@ -130,6 +137,7 @@ template <typename R> class typed_array_writer {
             *cursor_ = std::move(value);
             ++cursor_;
         }
+
         ++written_;
     }
 
@@ -167,6 +175,7 @@ resumable<status_code> resumable_decode_typed_array(Context &context, R &range, 
     if constexpr (CheckDestination) {
         header.destination = &range;
     }
+
     const auto header_status = co_await context.retry(header);
     if (header_status != status_code::success) {
         co_return header_status;
@@ -182,6 +191,7 @@ resumable<status_code> resumable_decode_typed_array(Context &context, R &range, 
     std::size_t                         boundary_size{};
     while (values.size() != element_count) {
         const auto available = resumable_source_access::borrow_window(source, reader.position_);
+
         // An empty window only says this run ended, the next byte may sit in the next one
         const bool window = available && !available->empty();
         if (!window && resumable_context_access::empty(context)) {
@@ -217,6 +227,7 @@ resumable<status_code> resumable_decode_typed_array(Context &context, R &range, 
             resumable_context_access::commit(context);
         }
     }
+
     co_return status_code::success;
 }
 
@@ -239,6 +250,7 @@ template <typename Context> std::span<const std::byte> write_typed_array_element
             return bytes;
         bytes = bytes.subspan(count);
     }
+
     resumable_context_access::commit(context);
     return {};
 }
@@ -249,6 +261,7 @@ template <typename Context> resumable<status_code> await_typed_array_element(Con
         co_await resumable_context_access::wait(context);
         remaining = write_typed_array_element(context, remaining);
     }
+
     co_return status_code::success;
 }
 
@@ -270,6 +283,7 @@ resumable<status_code> resumable_encode_typed_array(Context &context, Range &val
     if (count > std::numeric_limits<std::uint64_t>::max() / element_size) {
         co_return status_code::size_limit_exceeded;
     }
+
     resumable_typed_array_header<Tag, element_size> header{count * element_size};
     const auto                                      header_status = co_await context.retry(header);
     if (header_status != status_code::success) {
@@ -298,6 +312,7 @@ resumable<status_code> resumable_encode_typed_array(Context &context, Range &val
             if (status != status_code::success) {
                 co_return status;
             }
+
             remaining = remaining.subspan(1);
         }
     } else {
@@ -310,6 +325,7 @@ resumable<status_code> resumable_encode_typed_array(Context &context, Range &val
             }
         }
     }
+
     co_return status_code::success;
 }
 

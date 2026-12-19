@@ -9,9 +9,10 @@
 
 namespace cbor::tags {
 
-// Positions describe stream progress independently of the current allocation.
-// An adapter must preserve positions at and after its committed boundary across
-// refresh(), including a working position beyond that boundary.
+/**
+ * A logical stream position. The adapter must preserve positions at and after the
+ * committed boundary across refresh(), including any tentative working position.
+ */
 template <typename Position>
 concept ResumablePosition = std::copyable<Position> && requires(const Position &position) {
     { position.offset() } -> std::same_as<std::size_t>;
@@ -27,6 +28,10 @@ template <typename Source>
 concept ResumableRangeSize =
     (!std::ranges::sized_range<const Source>) || std::same_as<std::ranges::range_size_t<const Source>, std::size_t>;
 
+/**
+ * An operation acquires the adapter exclusively and releases it on destruction.
+ * refresh() exposes new storage without invalidating the working position.
+ */
 template <typename Source>
 concept ResumableSource = ResumableSizeType<Source> && requires(Source &source, const Source &constant) {
     typename Source::position_type;
@@ -37,9 +42,10 @@ concept ResumableSource = ResumableSizeType<Source> && requires(Source &source, 
     { source.release() } noexcept -> std::same_as<void>;
 };
 
-// Sources expose logical byte iterators rather than a contiguous-range identity.
-// Sized sources provide remaining_size(position); optional window hooks provide
-// bulk access without requiring every source to expose contiguous storage.
+/**
+ * An input adapter with logical byte iterators and an explicit commit boundary.
+ * Sized adapters report remaining_size(position). Optional windows provide contiguous access.
+ */
 template <typename Source>
 concept ResumableInputSource =
     ResumableSource<Source> && CborInputBuffer<Source> && ResumableRangeSize<Source> && (!std::ranges::contiguous_range<Source>) &&
@@ -51,9 +57,11 @@ concept ResumableInputSource =
         { constant.remaining(position) } -> std::ranges::range;
     };
 
-// write() advances the working position by its returned count. A short write
-// means temporary exhaustion; ordinary codec adaptation is library-owned.
-// Optional borrow_window()/consume_window(n) expose writable constructed bytes.
+/**
+ * An output adapter with tentative writes and an explicit commit boundary.
+ * write(bytes) advances the working position by the number of bytes it returns.
+ * A short write indicates temporary exhaustion. restore() discards tentative progress.
+ */
 template <typename Source>
 concept ResumableOutputBuffer =
     ResumableSource<Source> && std::ranges::forward_range<const Source> &&

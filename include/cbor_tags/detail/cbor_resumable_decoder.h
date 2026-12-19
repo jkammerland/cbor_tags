@@ -14,9 +14,8 @@
 
 namespace cbor::tags::detail {
 
-// The decoder's private way to not tell tag observers twice
+// Suppress duplicate notifications when a selected alternative reads a tag seen during lookahead.
 struct observed_tag_access {
-    // The offset the decoder compares a tag's end with
     template <typename Decoder> static std::size_t offset(const Decoder &decoder) noexcept { return decoder.current_offset(); }
 
     template <typename Decoder> static auto once(Decoder &decoder, const std::optional<std::size_t> &tag_end) noexcept {
@@ -25,6 +24,7 @@ struct observed_tag_access {
 };
 
 template <typename T> inline constexpr bool resumable_wrap_array_has_destinations = false;
+
 template <typename... T>
 inline constexpr bool resumable_wrap_array_has_destinations<wrap_as_array<T...>> = wrap_as_array_has_destinations<T...>;
 
@@ -41,7 +41,8 @@ concept TagObserverRetryAllowed = !RetryDecodeObserver<Codec> || resumable_retry
 // Preserve the normal entrypoint selected by optional/variant/indefinite dispatch.
 // The enclosing ordinary call still owns the complete retry boundary.
 template <typename T, payload_decode_context Context> struct resume_context_value {
-    T                                                      &value;
+    T &value;
+
     template <typename Decoder> expected<void, status_code> decode(Decoder &decoder) {
         const auto [major, info] = decoder.read_initial_byte();
         status_code status;
@@ -69,7 +70,8 @@ template <typename Object> consteval std::size_t named_longest_fixed_key() {
 #endif
 
 struct resume_group_header {
-    std::uint64_t                                           size;
+    std::uint64_t size;
+
     template <typename Decoder> expected<void, status_code> decode(Decoder &decoder) {
         const auto [major, info] = decoder.read_initial_byte();
         const auto status        = decoder.decode_wrapped_group_header(major, info, size);
@@ -80,7 +82,8 @@ struct resume_group_header {
 };
 
 template <typename T> struct resume_tag_wrapper {
-    T                                                      &tag;
+    T &tag;
+
     template <typename Decoder> expected<void, status_code> decode(Decoder &decoder) {
         const auto status = [&] {
             if constexpr (CanDecodeRvalue<Decoder, T>)
@@ -127,16 +130,17 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         committed_offset_                = decoder_.reader_.current_offset_;
     }
 
-    // Hooks compose values through operator() or retry a complete codec call.
+    /** Composes complete items in order. Await the result before continuing the hook. */
     template <typename... T> resumable<status_code> operator()(T &&...value) {
         return arguments(std::tuple<T...>{std::forward<T>(value)...});
     }
 
-    // A complete normal call is the sole retry boundary, including its nested calls.
+    /**
+     * Retries an ordinary decode call when more input arrives.
+     * Only the cursor rolls back. The destination and external effects must tolerate repeated calls.
+     */
     template <typename T> resumable<status_code> retry(T &value) {
-        // A retry decodes the value again on top of what the last try left, so
-        // a vector would get its elements twice. Tags are fine, the decoder
-        // reads a tagged struct's tag with this too
+        // Replaying a structural decode could append the same elements twice.
         using U = std::remove_cvref_t<T>;
         static_assert(ordinary_route<U, payload_decode_context::direct>() == decode_route::whole,
                       "retry(value) only takes values the decoder reads in one piece, decode strings, containers, "
@@ -146,22 +150,30 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if constexpr (!codec_decodes<U, payload_decode_context::direct>() && !IsClassWithDecodingOverload<decoder_type, U>)
                 return encoded_view(value);
         }
+
         return attempt(value);
     }
 
   protected:
     // The validator derives from this, other library code uses resumable_context_access
-    Source       &source() noexcept { return source_; }
-    std::size_t   offset() const noexcept { return committed_offset_; }
-    auto          remaining_input() const { return source_.remaining(source_.committed_position()); }
+    Source &source() noexcept { return source_; }
+
+    std::size_t offset() const noexcept { return committed_offset_; }
+
+    auto remaining_input() const { return source_.remaining(source_.committed_position()); }
+
     decoder_type &decoder() noexcept { return decoder_; }
-    auto          wait() noexcept { return control_.wait(); }
-    bool          empty() const { return decoder_.reader_.empty(source_); }
-    void          commit() {
+
+    auto wait() noexcept { return control_.wait(); }
+
+    bool empty() const { return decoder_.reader_.empty(source_); }
+
+    void commit() {
         // The source owns the checkpoint; retain only its scalar progress here.
         source_.commit(decoder_.reader_.position_);
         committed_offset_ = decoder_.reader_.current_offset_;
     }
+
     void rollback() {
         decoder_.reader_.position_       = source_.committed_position();
         decoder_.reader_.current_offset_ = committed_offset_;
@@ -361,8 +373,10 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 append(value, static_cast<typename T::value_type>(decoder_.reader_.read(source_)));
                 --length;
             }
+
             commit();
         }
+
         return status_code::success;
     }
 
@@ -374,6 +388,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if (status != status_code::success)
                 co_return status;
         }
+
         co_return status_code::success;
     }
 
@@ -398,6 +413,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 commit_marker();
                 co_return status_code::success;
             }
+
             if ((initial & std::byte{0xe0}) != chunk_major || (initial & std::byte{0x1f}) == std::byte{31})
                 co_return status_code::malformed_structure;
 
@@ -425,6 +441,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if (status != status_code::success)
                 co_return status;
         }
+
         co_return status_code::success;
     }
 
@@ -452,14 +469,17 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                     while (count != requested && !empty())
                         bytes[count++] = static_cast<std::byte>(decoder_.reader_.read(source_));
                 }
+
                 assert(count != 0);
                 const auto status = sink.deliver(std::span<const std::byte>{bytes}.first(count));
                 if (status != status_code::success)
                     return status;
                 length -= count;
             }
+
             commit();
         }
+
         return status_code::success;
     }
 
@@ -491,6 +511,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if (status != status_code::success)
                 co_return status;
         }
+
         co_return status_code::success;
     }
 
@@ -528,6 +549,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 if (static_cast<std::byte>(*decoder_.reader_.position_) == std::byte{0xff})
                     co_return status_code::malformed_structure;
             }
+
             mapped_type mapped{};
             status = header.indefinite ? co_await header_item(mapped) : co_await item(mapped);
             if (status != status_code::success)
@@ -537,10 +559,12 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if (status != status_code::success)
                 co_return status;
         }
+
         co_return status_code::success;
     }
 
-    template <typename Tuple> resumable<status_code>                    arguments(Tuple values) { co_return co_await arguments_at(values); }
+    template <typename Tuple> resumable<status_code> arguments(Tuple values) { co_return co_await arguments_at(values); }
+
     template <std::size_t I = 0, typename Tuple> resumable<status_code> arguments_at(Tuple &values) {
         if constexpr (I < std::tuple_size_v<Tuple>) {
             auto current = item(std::get<I>(values));
@@ -553,6 +577,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         } else
             return status_code::success;
     }
+
     // Already complete primitive fields do not allocate sequencing frames.
     template <std::size_t I, typename Tuple> resumable<status_code> await_arguments(Tuple &values, resumable<status_code> current) {
         const auto status = co_await std::move(current);
@@ -635,9 +660,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             return ordinary_route<U, Context>();
     }
 
-    // The type's own hook would run, and an installed codec has an ordinary
-    // decode for the type in one of these forms. Only looks at the codecs when
-    // it has to, a hook must not make their ordinary overloads instantiate.
+    // Reject a type hook that would bypass an ordinary codec. Check the hook
+    // first so unused codec bodies with deduced return types remain uninstantiated.
     template <typename T, payload_decode_context... Forms> static consteval bool own_hook_beats_codec() {
         if constexpr (has_mixin<T>() || !has_explicit_hook<T>())
             return false;
@@ -677,9 +701,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                       "this type has a resumable decode hook that is never called, every hook takes the value as T & and "
                       "returns resumable<status_code>");
 
-        // Installed codecs first, like the ordinary decoder. One that only has an
-        // ordinary decode for the type would lose to the type's own hook here
-        // and win there, so the same bytes would give different values.
+        // Both modes must agree on whether a mixin or the type owns this item.
         static_assert(!(own_hook_beats_codec<U, payload_decode_context::direct, payload_decode_context::header>()),
                       "an installed codec defines decode for this type and has no resumable hook, so the type's own hook "
                       "would run here and the codec in an ordinary decoder, give the codec a resumable_decode too");
@@ -721,8 +743,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             static_assert(resumable_wrap_array_has_destinations<U>,
                           "decoding wrap_as_array requires lvalues or bounds adapters that borrow lvalues");
 
-            // The places themselves. Handing on the tuple a wrapper spreads
-            // would decode into a copy of it
+            // Keep references to the original destinations across suspension.
             return group(detail::tuple_references(value.values_), true);
         }
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
@@ -800,6 +821,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             static_assert(!consumes_zero_bytes<typename T::value_type>(), "Zero-byte container entries require an explicit count bound");
         }
     }
+
     template <typename T> resumable<status_code> bounded_container(T &value, std::uint64_t minimum, std::uint64_t maximum) {
         if constexpr (IsIndefiniteWrapper<T>)
             return container(value.value_, minimum, maximum, true);
@@ -841,6 +863,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if (status != status_code::success)
                 co_return status;
         }
+
         co_return co_await arguments(std::move(values));
     }
 
@@ -940,10 +963,12 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                     break;
                 }
             }
+
             status = co_await named_map_entry(object, seen);
             if (status != status_code::success)
                 co_return status;
         }
+
         co_return validate_required_named_members(object, seen) ? status_code::success : status_code::unexpected_group_size;
     }
 
@@ -1004,6 +1029,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 status = status_code::unexpected_group_size;
                 return true;
             }
+
             seen.add(name);
             value.emplace(named_field(field));
             return true;
@@ -1063,6 +1089,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 else
                     value.emplace(named_extension_value(field.value_, std::move(extension_key)));
             }
+
             return true;
         } else
             return false;
@@ -1188,8 +1215,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             }
         }
 
-        // The peek told the tag observers. The alternative reads the tag once
-        // more, and again after every wait, which is not news to them
+        // Suppress repeated notifications while the selected alternative replays this tag.
         [[maybe_unused]] const auto observed = observed_tag_access::once(decoder_, tag_end);
 
         const auto start = offset();
@@ -1211,8 +1237,10 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             rollback();
             status = co_await variant_alternative<true>(value, major, info, tag);
         }
+
         co_return status;
     }
+
     template <bool CatchAll, typename T, std::size_t I = 0>
     resumable<status_code> variant_alternative(T &value, major_type major, std::byte info, tag_selection &tag) {
         if constexpr (I == variant_size_v<T>)
@@ -1227,8 +1255,10 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                     if (major == major_type::Tag)
                         return try_tag_alternative<I>(value, info, tag);
                 }
+
                 return selected_alternative<I>(value);
             }
+
             return variant_alternative<CatchAll, T, I + 1>(value, major, info, tag);
         }
     }
@@ -1380,6 +1410,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
 #endif
     status_code segmented_leaf_elements(T &value, appender<T> &append, std::uint64_t &remaining) {
         auto completed = decoder_.reader_;
+
         // Standard arithmetic vectors have identical copy/move semantics. A
         // const scalar keeps the simple push_back path in this segmented loop.
         auto append_element = [&append](T &output, typename T::value_type &&element) {
@@ -1388,6 +1419,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             else
                 append(output, std::move(element));
         };
+
         const auto status = attempt_decode(
             [&] { return decode_array_elements(decoder_, value, append_element, remaining, [&] { completed = decoder_.reader_; }); });
 
@@ -1451,6 +1483,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                     return status;
             }
         }
+
         return status_code::success;
     }
 
@@ -1479,10 +1512,12 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 });
                 decoder_.reader_     = completed;
             }
+
             commit();
             if (status != status_code::success)
                 return status;
         }
+
         return status_code::success;
     }
 
@@ -1512,10 +1547,12 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 });
                 decoder_.reader_     = completed;
             }
+
             commit();
             if (status != status_code::success)
                 return status;
         }
+
         return status_code::success;
     }
 
@@ -1531,6 +1568,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 co_return status;
             co_await wait();
         }
+
         co_return status_code::success;
     }
 
@@ -1550,18 +1588,21 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                                                  : IsMap<T>          ? major_type::Map
                                                                      : major_type::Array);
         }
+
         if (!header.indefinite && (header.size < minimum || header.size > maximum))
             co_return status_code::size_limit_exceeded;
         if constexpr (IsFixedArray<T>) {
             if (header.indefinite || header.size != value.size())
                 co_return status_code::unexpected_group_size;
         }
+
         if constexpr (IsString<T>) {
             if (destination_is_input(value))
                 co_return status_code::input_output_aliasing;
         }
 
         appender<T> append;
+
         // The caller owns allocation limits. Appenders opt into element-count
         // reservation; some containers reserve descriptors rather than elements.
         if constexpr (AppendReservable<T> && HasAppendReservation<appender<T>, T>) {
@@ -1573,12 +1614,14 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if (!header.indefinite)
                 co_return co_await payload(value, header.size, append);
         }
+
         if constexpr (builtin_leaf_map<T>()) {
             if (header.indefinite)
                 co_return co_await leaf_map<true>(value, append, minimum, maximum);
             else
                 co_return co_await leaf_map<false>(value, append, 0, header.size);
         }
+
         if constexpr (builtin_leaf_array<T>()) {
             if (!header.indefinite) {
                 auto remaining = header.size;
@@ -1588,6 +1631,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                         co_return status;
                     co_await wait();
                 }
+
                 co_return status_code::success;
             } else {
                 std::uint64_t count{};
@@ -1598,6 +1642,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                         co_return status;
                     co_await wait();
                 }
+
                 co_return status_code::success;
             }
         }
@@ -1609,10 +1654,12 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 if (status != status_code::success)
                     co_return status;
             }
+
             if (header.indefinite && static_cast<std::byte>(*decoder_.reader_.position_) == std::byte{0xff}) {
                 commit_marker();
                 co_return count < minimum ? status_code::size_limit_exceeded : status_code::success;
             }
+
             if constexpr (IsString<T>) {
                 const auto initial        = static_cast<std::byte>(*decoder_.reader_.position_);
                 const auto expected_major = IsTextString<T> ? std::byte{0x60} : std::byte{0x40};
@@ -1633,6 +1680,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                         append.template reserve_for_append<true>(value, chunk.size);
                     }
                 }
+
                 status = co_await payload(value, chunk.size, append);
                 count += chunk.size;
             } else {
@@ -1651,6 +1699,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                         if (static_cast<std::byte>(*decoder_.reader_.position_) == std::byte{0xff})
                             co_return status_code::malformed_structure;
                     }
+
                     status = header.indefinite ? co_await header_item(mapped) : co_await item(mapped);
                     if (status == status_code::success)
                         append(value, std::pair{std::move(key), std::move(mapped)});
@@ -1660,11 +1709,14 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                     if (status == status_code::success)
                         append(value, std::move(decoded));
                 }
+
                 ++count;
             }
+
             if (status != status_code::success)
                 co_return status;
         }
+
         co_return status_code::success;
     }
 };

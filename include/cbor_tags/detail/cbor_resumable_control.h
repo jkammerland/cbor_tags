@@ -16,7 +16,10 @@ namespace detail {
 struct resumable_access;
 }
 
-// Ready results return inline. Only a suspended computation owns a frame.
+/**
+ * Move-only result returned by resumable codec hooks. A ready value is stored inline.
+ * Await a coroutine result once to transfer control to the child and consume its value.
+ */
 template <typename T> class [[nodiscard]] resumable {
   public:
     struct promise_type;
@@ -27,20 +30,29 @@ template <typename T> class [[nodiscard]] resumable {
         std::exception_ptr      error;
         std::coroutine_handle<> continuation{std::noop_coroutine()};
 
-        resumable           get_return_object() noexcept { return resumable{handle_type::from_promise(*this)}; }
+        resumable get_return_object() noexcept { return resumable{handle_type::from_promise(*this)}; }
+
         std::suspend_always initial_suspend() const noexcept { return {}; }
+
         struct final_awaiter {
-            bool                    await_ready() const noexcept { return false; }
+            bool await_ready() const noexcept { return false; }
+
             std::coroutine_handle<> await_suspend(handle_type handle) const noexcept { return handle.promise().continuation; }
-            void                    await_resume() const noexcept {}
+
+            void await_resume() const noexcept {}
         };
+
         final_awaiter final_suspend() const noexcept { return {}; }
-        void          return_value(T result) { value.emplace(std::move(result)); }
-        void          unhandled_exception() noexcept { error = std::current_exception(); }
+
+        void return_value(T result) { value.emplace(std::move(result)); }
+
+        void unhandled_exception() noexcept { error = std::current_exception(); }
     };
 
     resumable(T value) : ready_(std::move(value)) {}
+
     resumable(resumable &&other) noexcept : ready_(std::move(other.ready_)), handle_(std::exchange(other.handle_, {})) {}
+
     resumable &operator=(resumable &&other) noexcept {
         if (this != &other) {
             if (handle_)
@@ -48,56 +60,73 @@ template <typename T> class [[nodiscard]] resumable {
             ready_  = std::move(other.ready_);
             handle_ = std::exchange(other.handle_, {});
         }
+
         return *this;
     }
+
     resumable(const resumable &) = delete;
+
     ~resumable() {
         if (handle_)
             handle_.destroy();
     }
 
+    /** Returns true when result() can be called without waiting. */
     bool done() const noexcept { return ready_.has_value() || (handle_ && handle_.done()); }
-    T    result() {
+
+    /**
+     * Moves out the result or rethrows the stored exception.
+     * Throws std::logic_error if the result is unavailable.
+     */
+    T result() {
         if (!done())
             throw std::logic_error("resumable result is not ready");
+
         if (ready_)
             return std::move(*ready_);
+
         auto &promise = handle_.promise();
         if (promise.error)
             std::rethrow_exception(promise.error);
+
         assert(promise.value.has_value());
         return std::move(*promise.value);
     }
+
     struct awaiter {
         resumable value;
-        bool      await_ready() const noexcept {
+
+        bool await_ready() const noexcept {
             if (value.done())
                 return true;
 
-            // Run the child right here, before the parent is suspended. If it
-            // ends without waiting the parent just carries on, and the stack is
-            // back where it was. Handing over with a jump is only a jump where
-            // the compiler makes it one: GCC below -O2 calls instead, a frame
-            // deeper for every element
+            // Finish ready children before suspending the parent. This bounds
+            // stack use on compilers that lower coroutine transfers to calls.
             value.handle_.resume();
             return value.handle_.done();
         }
+
         void await_suspend(std::coroutine_handle<> parent) const noexcept {
-            // The child waits for bytes. Whoever resumes it later ends up in the parent
+            // A suspended child transfers control back to its parent on completion.
             value.handle_.promise().continuation = parent;
         }
+
         T await_resume() { return value.result(); }
     };
+
     awaiter operator co_await() && noexcept { return {std::move(*this)}; }
 
   private:
     // Only the driver resumes the frame. Hooks co_await it
     friend struct detail::resumable_access;
+
     explicit resumable(handle_type handle) noexcept : handle_(handle) {}
+
     std::optional<T> ready_;
     handle_type      handle_{};
 };
 
+/** Indicates whether the operation needs more input, more output space, or has finished. */
 enum class resume_state { need_input, need_output, done };
 
 namespace detail {
@@ -111,15 +140,24 @@ struct resumable_context_access {
         return Context::template consumes_zero_bytes<T>();
     }
 
-    template <typename Context> static auto       &source(Context &context) noexcept { return context.source(); }
-    template <typename Context> static auto       &decoder(Context &context) noexcept { return context.decoder(); }
+    template <typename Context> static auto &source(Context &context) noexcept { return context.source(); }
+
+    template <typename Context> static auto &decoder(Context &context) noexcept { return context.decoder(); }
+
     template <typename Context> static std::size_t offset(const Context &context) { return context.offset(); }
-    template <typename Context> static auto        remaining_input(const Context &context) { return context.remaining_input(); }
-    template <typename Context> static auto        remaining_output(const Context &context) { return context.remaining_output(); }
-    template <typename Context> static auto        wait(Context &context) noexcept { return context.wait(); }
-    template <typename Context> static bool        empty(const Context &context) { return context.empty(); }
-    template <typename Context> static void        commit(Context &context) { context.commit(); }
-    template <typename Context> static void        rollback(Context &context) { context.rollback(); }
+
+    template <typename Context> static auto remaining_input(const Context &context) { return context.remaining_input(); }
+
+    template <typename Context> static auto remaining_output(const Context &context) { return context.remaining_output(); }
+
+    template <typename Context> static auto wait(Context &context) noexcept { return context.wait(); }
+
+    template <typename Context> static bool empty(const Context &context) { return context.empty(); }
+
+    template <typename Context> static void commit(Context &context) { context.commit(); }
+
+    template <typename Context> static void rollback(Context &context) { context.rollback(); }
+
     template <typename Context, typename... Args> static auto payload(Context &context, Args &&...args) {
         return context.payload(std::forward<Args>(args)...);
     }
@@ -129,6 +167,7 @@ struct resumable_context_access {
 // being ignored
 template <typename Source>
 concept NamesCapacityReport = requires(Source &source) { source.at_capacity(); };
+
 template <typename Source>
 concept HasCapacityReport = requires(const Source &source) {
     { source.at_capacity() } noexcept -> std::same_as<bool>;
@@ -141,10 +180,14 @@ struct resume_control {
 
     struct wait_awaiter {
         resume_control &control;
-        bool            await_ready() const noexcept { return false; }
-        void            await_suspend(std::coroutine_handle<> handle) const noexcept { control.leaf = handle; }
-        void            await_resume() const noexcept {}
+
+        bool await_ready() const noexcept { return false; }
+
+        void await_suspend(std::coroutine_handle<> handle) const noexcept { control.leaf = handle; }
+
+        void await_resume() const noexcept {}
     };
+
     wait_awaiter wait() noexcept { return {*this}; }
 };
 
@@ -156,6 +199,11 @@ inline status_code resumable_exception_status() noexcept {
     } catch (...) { return status_code::error; }
 }
 
+/**
+ * A move-only operation that drives a codec and borrows its adapter exclusively until destruction.
+ * Serialize access to the operation, adapter and storage. Destruction cancels pending work.
+ * Completion and cancellation can resume one registered waiter inline.
+ */
 template <typename Context> class [[nodiscard]] resume_operation {
     struct operation_state {
         resume_control                     control;
@@ -172,15 +220,17 @@ template <typename Context> class [[nodiscard]] resume_operation {
             control.leaf = resumable_access::handle(work);
         }
     };
+
     std::unique_ptr<operation_state> state_;
 
-    // Publish completion before waking user code. The waiter may destroy this operation.
     static resume_state drive(operation_state &s) {
         if (s.finished || s.control.driving)
             return s.finished ? resume_state::done : Context::waiting_state;
+
         s.control.driving = true;
         if (auto handle = std::exchange(s.control.leaf, {}))
             handle.resume();
+
         if (s.work.done()) {
             // Reading an output position's offset can throw after the codec
             // has finished. Complete the waiter through the same error path.
@@ -191,15 +241,21 @@ template <typename Context> class [[nodiscard]] resume_operation {
                 else
                     s.result = unexpected<status_code>{status};
             } catch (...) { s.result = unexpected<status_code>{resumable_exception_status()}; }
+
             s.finished = true;
         } else if (stalled(s)) {
             end(s, status_code::capacity_exceeded);
         }
-        s.control.driving   = false;
+
+        s.control.driving = false;
+
         auto       waiter   = s.finished ? std::exchange(s.control.waiter, {}) : std::coroutine_handle<>{};
         const auto progress = s.finished ? resume_state::done : Context::waiting_state;
+
+        // The waiter may destroy the operation. Only use locals after resuming it.
         if (waiter)
             waiter.resume();
+
         return progress;
     }
 
@@ -218,6 +274,7 @@ template <typename Context> class [[nodiscard]] resume_operation {
             throw;
         }
     }
+
     resume_operation(resume_operation &&) noexcept = default;
     resume_operation &operator=(resume_operation &&other) noexcept {
         if (this == &other)
@@ -229,9 +286,16 @@ template <typename Context> class [[nodiscard]] resume_operation {
         state_ = std::move(other.state_);
         return *this;
     }
+
     resume_operation(const resume_operation &) = delete;
+
     ~resume_operation() { release(); }
 
+    /**
+     * Refreshes the adapter and drives the codec until completion or the next wait.
+     * Throws std::logic_error for a moved-from or running operation. If refresh() throws,
+     * the exception propagates and the pending operation retains its waiter.
+     */
     resume_state resume() {
         auto &s = checked_state();
         if (s.finished)
@@ -242,10 +306,15 @@ template <typename Context> class [[nodiscard]] resume_operation {
         resumable_context_access::source(s.context).refresh();
         return drive(s);
     }
+
+    /**
+     * Cancels pending work and resumes the waiter inline. Committed progress is retained.
+     * Throws std::logic_error if called while the codec is running.
+     */
     void cancel() {
-        // Nothing to cancel in a moved-from operation, same as a finished one
         if (!state_)
             return;
+
         auto &s = *state_;
         if (s.finished)
             return;
@@ -256,21 +325,34 @@ template <typename Context> class [[nodiscard]] resume_operation {
         if (auto waiter = stop(s))
             waiter.resume();
     }
-    bool                               done() const noexcept { return state_ && state_->finished; }
+
+    /** Returns true after success, failure or cancellation. A moved-from operation returns false. */
+    bool done() const noexcept { return state_ && state_->finished; }
+
+    /**
+     * Returns the final byte count or codec error.
+     * Throws std::logic_error if the operation is pending or moved from.
+     */
     expected<std::size_t, status_code> result() const {
-        // incomplete would look like truncated input, so a pending result is a caller bug
         const auto &s = checked_state();
+
         if (!s.finished)
             throw std::logic_error("resumable operation has not finished");
+
         return s.result;
     }
+
+    /** Returns the byte count committed by this operation, or zero after a move. */
     std::size_t committed_bytes() const { return state_ ? resumable_context_access::offset(state_->context) - state_->start : 0; }
-    auto        remaining_input() const
+
+    /** Borrows the input following the committed boundary. The adapter must remain alive. */
+    auto remaining_input() const
         requires(Context::waiting_state == resume_state::need_input)
     {
         return resumable_context_access::remaining_input(checked_state().context);
     }
 
+    /** Borrows the unused output storage. The adapter must remain alive. */
     auto remaining_output() const
         requires(Context::waiting_state == resume_state::need_output)
     {
@@ -280,8 +362,10 @@ template <typename Context> class [[nodiscard]] resume_operation {
     struct awaiter {
         operation_state        *owner;
         std::coroutine_handle<> registered{};
-        bool                    await_ready() const noexcept { return owner && owner->finished; }
-        void                    await_suspend(std::coroutine_handle<> handle) {
+
+        bool await_ready() const noexcept { return owner && owner->finished; }
+
+        void await_suspend(std::coroutine_handle<> handle) {
             if (!owner)
                 throw std::logic_error("resumable operation was moved from");
             if (owner->control.waiter)
@@ -289,15 +373,19 @@ template <typename Context> class [[nodiscard]] resume_operation {
             registered            = handle;
             owner->control.waiter = handle;
         }
+
         expected<std::size_t, status_code> await_resume() {
             registered = {};
             return owner->result;
         }
+
         ~awaiter() {
             if (registered && owner->control.waiter == registered)
                 owner->control.waiter = {};
         }
     };
+
+    /** Waits for completion without driving the codec. A second pending waiter throws std::logic_error. */
     awaiter operator co_await() & noexcept { return {state_.get()}; }
 
   private:
@@ -326,8 +414,7 @@ template <typename Context> class [[nodiscard]] resume_operation {
         return std::exchange(s.control.waiter, {});
     }
 
-    // The source says reclaiming can't give the waiting codec more, so it would
-    // wait forever
+    // A full adapter that cannot reclaim storage cannot satisfy another wait.
     static bool stalled(operation_state &s) noexcept {
         using source_type = typename Context::source_type;
         if constexpr (NamesCapacityReport<source_type>) {
@@ -347,6 +434,7 @@ template <typename Context> class [[nodiscard]] resume_operation {
             }
 
             auto &source = resumable_context_access::source(state_->context);
+
             // Abandoned partial output must not become part of the next item.
             // Destroy suspended frames before restoring their retry boundary.
             state_->work = resumable<status_code>{status_code::cancelled};
