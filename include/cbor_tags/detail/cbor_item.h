@@ -10,6 +10,7 @@
 #include <limits>
 #include <optional>
 #include <ranges>
+#include <type_traits>
 
 namespace cbor::tags::detail {
 
@@ -132,6 +133,13 @@ template <std::size_t MaxDepth, typename Iterator> class cbor_item_walker {
     [[nodiscard]] constexpr bool        failed() const noexcept { return status_ != status_code::success; }
     [[nodiscard]] constexpr bool        done() const noexcept { return done_; }
     [[nodiscard]] constexpr std::size_t stack_depth() const noexcept { return stack_size_; }
+
+    // Called after next_tag when the payload scan has validated the item
+    // and reported no more tags inside it.
+    constexpr void finish_tag(Iterator payload_end) {
+        cursor_ = payload_end;
+        stack_pop_back();
+    }
 
     constexpr bool next_tag(cbor_tag_event<Iterator> &event) {
         if (done_) {
@@ -368,7 +376,8 @@ template <std::size_t MaxDepth = 256> class cbor_item_skipper {
 
     // Only incomplete scans may resume. The caller retains the working cursor
     // and supplies a fresh end after more input becomes available.
-    template <typename Iterator> bool resume(Iterator &cursor, Iterator end, status_code &status, std::size_t initial_depth = 0) {
+    template <typename Iterator, typename TagObserver = std::nullptr_t>
+    bool resume(Iterator &cursor, Iterator end, status_code &status, std::size_t initial_depth = 0, TagObserver observe_tag = nullptr) {
         if (initial_depth > MaxDepth) {
             status = status_code::size_limit_exceeded;
             return false;
@@ -407,7 +416,7 @@ template <std::size_t MaxDepth = 256> class cbor_item_skipper {
                 --argument_left_;
             }
 
-            if (!finish_header(initial_depth, status))
+            if (!finish_header(initial_depth, status, observe_tag))
                 return false;
         }
     }
@@ -460,7 +469,7 @@ template <std::size_t MaxDepth = 256> class cbor_item_skipper {
         return true;
     }
 
-    bool finish_header(std::size_t initial_depth, status_code &status) {
+    template <typename TagObserver> bool finish_header(std::size_t initial_depth, status_code &status, TagObserver &observe_tag) {
         const bool indefinite = header_.additional_info == 31U;
         auto       count      = header_.argument;
         switch (header_.major) {
@@ -482,7 +491,12 @@ template <std::size_t MaxDepth = 256> class cbor_item_skipper {
             }
             count *= 2U;
             break;
-        case major_type::Tag: count = 1; break;
+        case major_type::Tag:
+            if constexpr (!std::is_same_v<TagObserver, std::nullptr_t>) {
+                observe_tag(depth_);
+            }
+            count = 1;
+            break;
         }
 
         if (!indefinite && count == 0)

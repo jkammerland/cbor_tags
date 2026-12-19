@@ -154,29 +154,59 @@ template <CborInputBuffer Buffer, typename Predicate> class tag_view : public st
 
             detail::cbor_tag_event<iterator_t> event{};
             while (walker_.next_tag(event)) {
-                if (!std::invoke(view_->predicate_, event.tag)) {
+                // Filter each tag in traversal order, including those in a
+                // chain whose endpoint has already been validated.
+                const bool rejected = !std::invoke(view_->predicate_, event.tag);
+                if (remaining_chain_tags_ != 0) {
+                    --remaining_chain_tags_;
+                } else if (rejected) {
                     continue;
-                }
-
-                auto        payload_end = event.payload_begin;
-                status_code status      = status_code::success;
-                if (!detail::cbor_item_skipper<max_stack_depth>::skip_item(payload_end, walker_.end(), status, walker_.stack_depth())) {
-                    fail(status);
+                } else if (!scan_payload(event.payload_begin)) {
                     return;
                 }
 
-                current_ = match_type{event.tag, event.payload_begin, payload_end};
-                return;
+                if (remaining_chain_tags_ == 0 && !has_tags_in_containers_) {
+                    walker_.finish_tag(chain_end_);
+                }
+                if (!rejected) {
+                    current_ = match_type{event.tag, event.payload_begin, chain_end_};
+                    return;
+                }
             }
 
             view_->status_ = walker_.status();
             done_          = true;
         }
 
+        bool scan_payload(iterator_t cursor) {
+            // Only a leading chain of tag headers shares this payload end.
+            // Any other tag has an array or map between it and the chain.
+            has_tags_in_containers_ = false;
+            auto observe_tag        = [this](std::size_t depth) {
+                if (depth == remaining_chain_tags_) {
+                    ++remaining_chain_tags_;
+                } else {
+                    has_tags_in_containers_ = true;
+                }
+            };
+
+            detail::cbor_item_skipper<max_stack_depth> scan;
+            auto                                       status = status_code::success;
+            if (!scan.resume(cursor, walker_.end(), status, walker_.stack_depth(), observe_tag)) {
+                fail(status);
+                return false;
+            }
+            chain_end_ = cursor;
+            return true;
+        }
+
         static constexpr std::size_t                          max_stack_depth = 256;
         tag_view                                             *view_{};
         detail::cbor_item_walker<max_stack_depth, iterator_t> walker_{};
         match_type                                            current_{};
+        iterator_t                                            chain_end_{};
+        std::size_t                                           remaining_chain_tags_{};
+        bool                                                  has_tags_in_containers_{};
         bool                                                  done_{};
     };
 
