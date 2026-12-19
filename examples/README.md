@@ -65,7 +65,7 @@ example is standalone and uses standard-library storage.
 | [43_resumable_coroutine.cpp](43_resumable_coroutine.cpp) | Await an operation from a coroutine | A serialized codec resume completes the waiting consumer inline. |
 | [44_resumable_generator.cpp](44_resumable_generator.cpp) | Consume a sequence of top-level items | Copy each yielded value before requesting the next; cancel the wait when the transport ends and check that no item was cut off. |
 | [45_resumable_custom_hook.cpp](45_resumable_custom_hook.cpp) | Customize resumable encoding and decoding | ADL hooks retain progress while choosing an application-specific wire layout. |
-| [46_resumable_ring.cpp](46_resumable_ring.cpp) | Reuse bounded storage through a custom source and output buffer | Absolute positions survive wraparound; reclaim only committed bytes after releasing external borrows; a sink hashes a byte string larger than the ring. |
+| [46_resumable_ring.cpp](46_resumable_ring.cpp) | Stream an image through [fixed rings](../doc/resumable.md#reuse-fixed-storage-with-rings) | Handle short writes with `output_ring` and `input_ring`. After cancellation, the committed prefix can end inside a message and the application must resynchronize. |
 | [47_resumable_typed_array.cpp](47_resumable_typed_array.cpp) | Resume typed arrays | Decode into reused, bounded storage as bytes arrive, one whole element at a time; a bound fails on the header, before the payload; a view waits for the whole array, then outlives its operation. |
 | [48_resumable_retry.cpp](48_resumable_retry.cpp) | Delegate from a resumable hook | Retry ordinary double decoding across input deliveries, then reject non-finite values. |
 
