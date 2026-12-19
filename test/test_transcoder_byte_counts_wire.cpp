@@ -631,6 +631,25 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK_EQ(input.increments, 3U);
     }
 
+    TEST_CASE("consumed views accept an input with an eight-bit size and a wider iterator difference") {
+        struct narrow_input : std::array<unsigned char, 1> {
+            constexpr std::uint8_t size() const { return 1; }
+        };
+
+        narrow_input input{{1}};
+        unsigned     value{};
+        auto         dec      = make_decoder_with_options<consumed_bytes_decoder_options>(input);
+        const auto   consumed = dec(value);
+        REQUIRE(consumed);
+        CHECK_EQ(value, 1U);
+        CHECK_EQ(consumed->size(), 1U);
+        CHECK_EQ(dec.byte_offset(), 1U);
+
+        const auto exact = decode_exact<unsigned>(input, consumed_bytes_decoder_options{});
+        REQUIRE(exact);
+        CHECK_EQ(*exact, 1U);
+    }
+
     TEST_CASE("a narrow range size preserves progress through the sink scratch buffer") {
         struct narrow_range : counted_unsized_input {
             using size_type = std::size_t;

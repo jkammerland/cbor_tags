@@ -36,6 +36,18 @@ template <typename Self> struct centi_degrees : codec::decoder_base<Self> {
     }
 };
 
+template <typename Self> struct header_offset_ids : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    status_code decode(std::uint64_t &id, major_type major, std::byte info) {
+        if (major != major_type::UnsignedInteger)
+            return status_code::no_match_for_uint_on_buffer;
+
+        id = static_cast<Self &>(*this).decode_unsigned(info) + 1000;
+        return status_code::success;
+    }
+};
+
 // Ids are 1000 lower on the wire
 template <typename Self> struct offset_ids : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
@@ -574,6 +586,22 @@ TEST_SUITE("cbor_wire/traversal") {
         positive remaining{};
         REQUIRE(dec(remaining));
         CHECK_EQ(remaining, 2);
+    }
+
+    TEST_CASE("walking bypasses an integer codec that starts after the header") {
+        const auto input = to_bytes("07");
+        positive   decoded{};
+        REQUIRE(make_decoder<header_offset_ids>(input)(decoded));
+        CHECK_EQ(decoded, 1007U);
+
+        auto                  dec = make_decoder<header_offset_ids>(input);
+        std::vector<positive> values;
+        const auto            result = walk_item(dec, [&](const auto &value, const auto &) {
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, positive>)
+                values.push_back(value);
+        });
+        REQUIRE(result);
+        CHECK(values == std::vector<positive>{7});
     }
 
     TEST_CASE("validation and walking read the wire, not what a decode(T &) codec makes of a value") {
