@@ -198,22 +198,6 @@ template <typename Decoder, UniquePointer Pointer>
     return decode_transparent_value(dec, *value, major, additional_info);
 }
 
-template <typename Decoder, UniquePointer Pointer>
-[[nodiscard]] status_code decode_unique_pointer_tag(Decoder &dec, Pointer &value, std::uint64_t tag) {
-    using element_type = pointer_element_t<Pointer>;
-    static_assert(!known_null_wire_v<element_type, Decoder>, "unique pointer cannot decode a pointee that also has a CBOR null state");
-
-    if constexpr (IsTag<element_type>) {
-        reset_pointer_to_new(value);
-        return dec.decode(*value, tag);
-    } else {
-        (void)dec;
-        (void)value;
-        (void)tag;
-        return status_code::no_match_for_tag;
-    }
-}
-
 template <typename Decoder, typename T> consteval bool unique_variant_alternative_supported() {
     using type = std::remove_cvref_t<T>;
 
@@ -254,6 +238,9 @@ template <typename Decoder, bool CatchAllPass, typename T>
     } else if constexpr (IsVariant<type>) {
         return cbor::tags::detail::with_variant_alternatives<type>(
             [&]<typename... Ts>() { return (unique_variant_matches<Decoder, CatchAllPass, Ts>(major, additional_info, tag) || ...); });
+    } else if constexpr (TransparentPointerGroup<type>) {
+        // The child's header also identifies its enclosing one-member group.
+        return unique_variant_matches<Decoder, CatchAllPass, pointer_group_member_t<type>>(major, additional_info, tag);
     } else if (major == major_type::Tag) {
         if (!tag.has_value()) {
             return false;
@@ -266,16 +253,7 @@ template <typename Decoder, bool CatchAllPass, typename T>
             return false;
         }
     } else if constexpr ((IsAggregate<type> || IsUntaggedTuple<type>) && !IsTag<type>) {
-        using tuple_type          = pointer_tuple_t<type>;
-        constexpr auto item_count = std::tuple_size_v<std::remove_cvref_t<tuple_type>>;
-        if constexpr (item_count > 1U && Decoder::options::wrap_groups) {
-            return major == major_type::Array;
-        } else if constexpr (item_count == 1U) {
-            return unique_variant_matches<Decoder, CatchAllPass, std::tuple_element_t<0U, std::remove_cvref_t<tuple_type>>>(
-                major, additional_info, tag);
-        } else {
-            return false;
-        }
+        return std::tuple_size_v<pointer_tuple_t<type>> > 1U && Decoder::options::wrap_groups && major == major_type::Array;
     } else {
         if (!cbor::tags::detail::matches_major_dispatch<type>(major)) {
             return false;
@@ -293,11 +271,17 @@ template <typename Decoder, typename T>
     using type = std::remove_cvref_t<T>;
     if constexpr (UniquePointer<type>) {
         if (major == major_type::Tag) {
-            return decode_unique_pointer_tag(dec, value, *tag);
+            // Variant selection already consumed the tag. Pass it through to
+            // the matching child without reading or observing it again.
+            reset_pointer_to_new(value);
+            return decode_unique_variant_alternative(dec, *value, major, additional_info, tag);
         }
         return decode_unique_pointer(dec, value, major, additional_info);
     } else if constexpr (IsVariant<type>) {
         return dec.decode_unique_pointer_variant_impl(value, major, additional_info, tag);
+    } else if constexpr (TransparentPointerGroup<type>) {
+        auto &&members = pointer_group_members(value);
+        return decode_unique_variant_alternative(dec, std::get<0>(members), major, additional_info, tag);
     } else if constexpr (IsTag<type>) {
         return dec.decode(value, *tag);
     } else {

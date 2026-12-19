@@ -883,6 +883,51 @@ TEST_CASE("unique pointer variant matches an array-wrapped aggregate pointee") {
     CHECK_EQ(pointer->second, "Ada");
 }
 
+TEST_CASE("unique pointer variants dispatch a tagged child through one-member groups") {
+    struct wrapper {
+        smart_ptr_test::tagged_record child;
+    };
+    using choice      = std::variant<int, std::unique_ptr<wrapper>>;
+    const choice sent = std::make_unique<wrapper>(wrapper{{{}, 73}});
+
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::unique_ptr>(bytes)(sent, 19));
+
+    choice received{0};
+    auto   decoder = make_decoder<codec::unique_ptr>(bytes);
+    REQUIRE(decoder(received));
+    REQUIRE(received.index() == 1U);
+    const auto &pointer = std::get<1>(received);
+    REQUIRE(pointer);
+    CHECK(pointer->child.value == 73);
+
+    int following{};
+    REQUIRE(decoder(following));
+    CHECK(following == 19);
+    CHECK(decoder.tell() == bytes.end());
+}
+
+TEST_CASE("unique pointer variants select the matching tag inside nested tuples") {
+    using child  = std::tuple<std::tuple<smart_ptr_test::tagged_record>>;
+    using choice = std::variant<std::unique_ptr<child>, smart_ptr_test::ordinary_shareable>;
+
+    auto sent                             = std::make_unique<child>();
+    std::get<0>(std::get<0>(*sent)).value = 84;
+    const smart_ptr_test::ordinary_shareable other{{}, 9};
+    std::vector<std::byte>                   bytes;
+    REQUIRE(make_encoder<codec::unique_ptr>(bytes)(other, sent));
+
+    choice first;
+    choice second;
+    REQUIRE(make_decoder<codec::unique_ptr>(bytes)(first, second));
+    REQUIRE(first.index() == 1U);
+    CHECK(std::get<1>(first).value == other.value);
+    REQUIRE(second.index() == 0U);
+    const auto &pointer = std::get<0>(second);
+    REQUIRE(pointer);
+    CHECK(std::get<0>(std::get<0>(*pointer)).value == 84);
+}
+
 TEST_CASE("unique pointer codec supports nested variants") {
     using nested = std::variant<std::unique_ptr<std::uint64_t>, std::string>;
     using choice = std::variant<nested, bool>;
