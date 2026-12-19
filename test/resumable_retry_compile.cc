@@ -174,7 +174,16 @@ template <typename Self> struct hidden_enum_codec : codec::base<Self> {
 template <typename Self> struct unsafe_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
-    status_code decode(std::uint32_t &value, major_type major, std::byte info) {
+#if defined(CBOR_RETRY_ENUM_MUTABLE_HEADER)
+    // The enum path passes its local header fields as mutable lvalues.
+    using major_argument = major_type &;
+    using info_argument  = std::byte &;
+#else
+    using major_argument = major_type;
+    using info_argument  = std::byte;
+#endif
+
+    status_code decode(std::uint32_t &value, major_argument major, info_argument info) {
         std::uint64_t next{};
         const auto    status = static_cast<Self &>(*this).decode(next, major, info);
         value += static_cast<std::uint32_t>(next);
@@ -422,7 +431,7 @@ int main() {
     retry_level value{};
     auto        factory   = make_resumable_decoder<unsafe_integer_codec>(bytes);
     auto        operation = factory(value);
-#elif defined(CBOR_RETRY_ENUM_HEADER)
+#elif defined(CBOR_RETRY_ENUM_HEADER) || defined(CBOR_RETRY_ENUM_MUTABLE_HEADER)
     std::optional<retry_level> value;
     auto                       factory   = make_resumable_decoder<unsafe_codec>(bytes);
     auto                       operation = factory(value);

@@ -64,9 +64,10 @@ concept CanDecodeRvalue = requires(Codec &codec, T &value) { codec.decode(std::m
 template <typename Codec, typename T>
 concept CanDecodeDirect = requires(Codec &codec, T &value) { codec.decode(value); };
 template <typename Codec, typename T>
-concept CanDecodeHeader = requires(Codec &codec, T &value) { codec.decode(value, major_type{}, std::byte{}); };
+concept CanDecodeHeader =
+    requires(Codec &codec, T &value, const major_type major, const std::byte info) { codec.decode(value, major, info); };
 template <typename Codec, typename T>
-concept CanDecodeTag = requires(Codec &codec, T &value) { codec.decode(value, std::uint64_t{}); };
+concept CanDecodeTag = requires(Codec &codec, T &value, std::uint64_t tag) { codec.decode(value, tag); };
 
 template <typename Codec, typename T>
 concept CanDecodeDirectOrHeader = CanDecodeDirect<Codec, T> || CanDecodeHeader<Codec, T>;
