@@ -147,6 +147,10 @@ owning types such as `std::string` and `std::vector<std::byte>` instead.
 Borrowed views point into the input buffer. Destroying, mutating, or reallocating
 that buffer invalidates the decoded views.
 
+For a writable span such as `std::span<int>`, supply storage for exactly the
+encoded element count. The decoder writes into that storage and returns
+`status_code::unexpected_group_size` if the counts differ.
+
 ## Segmented Encoding
 
 `codec::custom_1` has to know the byte-string payload length before it can write

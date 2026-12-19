@@ -572,6 +572,38 @@ TEST_CASE("custom_codec_1 decodes dynamic mutable byte spans into existing stora
     CHECK(std::ranges::equal(storage, source));
 }
 
+TEST_CASE("custom_codec_1 decodes dynamic numeric spans into existing storage") {
+    const std::array       values{7, 8};
+    std::span<const int>   source{values};
+    std::vector<std::byte> encoded;
+    REQUIRE(make_encoder<codec::custom_1>(encoded)(as_ref(static_tag<42>{}, source)));
+
+    std::array<int, 2> storage{};
+    std::span<int>     decoded{storage};
+    REQUIRE(make_decoder<codec::custom_1>(encoded)(as_ref(static_tag<42>{}, decoded)));
+    CHECK(decoded.data() == storage.data());
+    CHECK(decoded.size() == storage.size());
+    CHECK(storage == values);
+}
+
+TEST_CASE("custom_codec_1 rejects dynamic numeric span size mismatches before writing") {
+    const std::vector<int> values{7, 8};
+    std::vector<std::byte> encoded;
+    REQUIRE(make_encoder<codec::custom_1>(encoded)(as_ref(static_tag<42>{}, values)));
+
+    for (const auto size : {1U, 3U}) {
+        std::array<int, 3> storage{};
+        std::span<int>     decoded{storage.data(), size};
+        const auto         result = make_decoder<codec::custom_1>(encoded)(as_ref(static_tag<42>{}, decoded));
+
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == status_code::unexpected_group_size);
+        CHECK(decoded.data() == storage.data());
+        CHECK(decoded.size() == size);
+        CHECK(storage == std::array<int, 3>{});
+    }
+}
+
 TEST_CASE("custom_codec_1 rejects mutable byte span size mismatches") {
 
     const auto source = std::vector{std::byte{0xAA}, std::byte{0xBB}};
