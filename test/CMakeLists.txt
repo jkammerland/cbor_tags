@@ -1371,7 +1371,7 @@ endfunction()
 add_executable(resumable_conversion_retry resumable_conversion_retry.cc)
 target_link_libraries(resumable_conversion_retry PRIVATE cbor::tags)
 add_test(NAME resumable_conversion_retry COMMAND resumable_conversion_retry)
-foreach(CASE WEAK_ENCODE CORE_CONVERSION)
+foreach(CASE WEAK_ENCODE WEAK_TEMPORARY CORE_CONVERSION)
   add_resumable_retry_failure_from(resumable_conversion_retry.cc ${CASE}
     "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
 endforeach()
