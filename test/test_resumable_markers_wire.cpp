@@ -173,6 +173,21 @@ template <typename Self> struct late_check : ct::codec::decoder_base<Self> {
     }
 };
 
+// A hook can ask an ordinary decoder to retry the tentative item. Starting
+// the hook itself again would repeat effects outside the declared retry.
+std::size_t hook_starts{};
+
+template <typename Self> struct delegated_late_check : late_check<Self> {
+    ct::resumable<ct::status_code> resumable_decode(reading &record) {
+        ++hook_starts;
+        co_return co_await static_cast<Self &>(*this).retry(record);
+    }
+
+    ct::resumable<ct::status_code> resumable_decode(second_reading &record) {
+        co_return co_await static_cast<Self &>(*this)(ct::static_tag<101>{}, record.value);
+    }
+};
+
 struct tagged_field {
     ct::static_tag<100> cbor_tag;
     int                 value{};
@@ -227,6 +242,10 @@ template <typename T, typename Self> struct resumable_retry_traits<T, marker_tes
 };
 
 template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::late_check<Self>> {
+    static constexpr bool decode = true;
+};
+
+template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::delegated_late_check<Self>> {
     static constexpr bool decode = true;
 };
 
@@ -492,6 +511,47 @@ TEST_SUITE("cbor_wire/resumable") {
         using choice = std::variant<record, other>;
         check_marker_splits<choice, marker_test::late_check>("d866", other{});
         check_marker_splits<choice, marker_test::late_check>("d86407", record{7});
+    }
+
+    TEST_CASE("an incomplete retry delegated by a hook leaves a complete variant alternative available") {
+        using namespace marker_test;
+        using other  = ct::static_tag<102>;
+        using choice = std::variant<reading, other>;
+
+        check_marker_splits<choice, delegated_late_check>("d866", other{});
+        check_marker_splits<std::variant<std::optional<reading>, other>, delegated_late_check>("d866", other{});
+        check_marker_splits<std::variant<nested_reading, other>, delegated_late_check>("d866", other{});
+        check_marker_splits<choice, delegated_late_check>("d86407", reading{7});
+    }
+
+    TEST_CASE("a variant resumes the same hook unless a later hook commits the tag") {
+        using namespace marker_test;
+        using choice = std::variant<reading, second_reading, int>;
+
+        for (bool later : {false, true}) {
+            CAPTURE(later);
+            hook_starts = 0;
+
+            auto   bytes = to_bytes(later ? "d865" : "d864");
+            choice actual{42};
+            auto   decoder   = ct::make_resumable_decoder<delegated_late_check>(bytes);
+            auto   operation = decoder(actual);
+            REQUIRE_FALSE(operation.done());
+            CHECK(operation.committed_bytes() == (later ? 2 : 0));
+            CHECK(actual == choice{42});
+
+            for (auto byte : to_bytes("1903e8")) {
+                REQUIRE_FALSE(operation.done());
+                bytes.push_back(byte);
+                operation.resume();
+            }
+
+            REQUIRE(operation.done());
+            REQUIRE(operation.result());
+            CHECK(operation.committed_bytes() == 5);
+            CHECK(actual == (later ? choice{second_reading{1000}} : choice{reading{1000}}));
+            CHECK(hook_starts == 1);
+        }
     }
 
     TEST_CASE("optional and nested variants defer a speculative wait to the outer choice") {
