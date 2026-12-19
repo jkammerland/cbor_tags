@@ -25,10 +25,6 @@ template <typename Codec, typename T>
 concept RetryDecodeHeader = requires(Codec &codec, T &value) { codec.decode(value, major_type{}, std::byte{}); };
 template <typename Codec, typename T>
 concept RetryDecodeTag = requires(Codec &codec, T &value) { codec.decode(value, std::uint64_t{}); };
-template <typename Codec, typename T>
-concept RetryEncodeRvalue = requires(Codec &codec, T &value) { codec.encode(std::move(value)); };
-template <typename Codec, typename T>
-concept RetryEncodeDirect = requires(Codec &codec, T &value) { codec.encode(value); };
 
 template <typename Codec>
 concept RetryDecodeObserver = requires(Codec &codec) { codec.observe_decoded_cbor_tag(std::uint64_t{}); };
@@ -136,46 +132,13 @@ consteval bool resumable_decode_retry_allowed() {
     return allowed;
 }
 
-// Derived codecs provide the encode name even if the core overload wins.
-// Check plain mixins first so the probe can safely import that name.
-template <typename Transcoder, typename T, typename Codec>
-concept CanProbeRvalueEncoder = std::is_base_of_v<codec::encoder_base<Transcoder>, Codec> || RetryEncodeRvalue<Codec, T>;
-
-template <typename Transcoder, typename T, typename Codec> consteval bool resumable_codec_encodes_rvalue() {
-    if constexpr (!CanProbeRvalueEncoder<Transcoder, T, Codec>) {
-        return false;
-    } else {
-        // A core overload can beat a conversion into a plain mixin's parameter.
-        using probe = payload_encoder_overload_probe<Transcoder, Codec>;
-        if constexpr (RetryEncodeRvalue<probe, T>)
-            return !std::same_as<decltype(std::declval<probe &>().encode(std::declval<T &&>())), core_payload_overload>;
-        else
-            return false;
-    }
-}
-
 template <typename Transcoder, typename T, typename... Codecs> consteval bool resumable_rvalue_encode_retry_allowed() {
-    return ((!resumable_codec_encodes_rvalue<Transcoder, T, Codecs>() || resumable_retry_declared<T, Codecs, true>()) && ...);
+    return ((!encoder_selects_codec<Transcoder, T &&, Codecs>() || resumable_retry_declared<T, Codecs, true>()) && ...);
 }
 
-// retry(value) passes an lvalue. Only built-in calls that generate or forward
-// temporaries use T&&. A viable but unselected overload cannot own the call.
-template <typename Codec, typename T>
-concept RetryEncodeArgument = (std::is_rvalue_reference_v<T> && RetryEncodeRvalue<Codec, std::remove_reference_t<T>>) ||
-                              (!std::is_rvalue_reference_v<T> && RetryEncodeDirect<Codec, T>);
-
-template <typename Transcoder, typename T, typename Codec> consteval bool resumable_codec_encode_customized() {
-    if constexpr (std::is_rvalue_reference_v<T>)
-        return resumable_codec_encodes_rvalue<Transcoder, std::remove_reference_t<T>, Codec>();
-    else if constexpr (std::is_base_of_v<codec::encoder_base<Transcoder>, Codec> || RetryEncodeDirect<Codec, T>)
-        return codec_payload_mixin_customization<Transcoder>::template codec_overload_selected<T &, Codec>();
-    else
-        return false;
-}
-
-template <typename Transcoder, typename T, typename Codec> consteval bool resumable_codec_encode_retry_allowed() {
-    return (!resumable_codec_encode_customized<Transcoder, T, Codec>() && !RetryEncodeObserver<Codec>) ||
-           resumable_retry_declared<T, Codec, true>();
+template <typename Transcoder, typename Argument, typename Codec> consteval bool resumable_codec_encode_retry_allowed() {
+    return (!encoder_selects_codec<Transcoder, Argument, Codec>() && !RetryEncodeObserver<Codec>) ||
+           resumable_retry_declared<Argument, Codec, true>();
 }
 
 template <typename T> inline constexpr bool    resumable_retry_wrap_array                      = false;
@@ -245,15 +208,17 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
     }
 
     template <typename T, bool CoreOnly = false, typename... Parents> static consteval bool allowed() {
+        // retry(value) passes an lvalue. Only generated or forwarded temporaries carry T&&.
+        using argument_type          = std::conditional_t<std::is_rvalue_reference_v<T>, T, T &>;
         using U                      = std::remove_cvref_t<T>;
         using visit                  = std::pair<T, std::bool_constant<CoreOnly>>;
         constexpr bool member_or_adl = IsClassWithEncodingOverload<Transcoder, std::remove_reference_t<T>>;
-        constexpr bool custom        = !CoreOnly && (member_or_adl || (resumable_codec_encode_customized<Transcoder, T, Codecs>() || ...));
+        constexpr bool custom        = !CoreOnly && (member_or_adl || (encoder_selects_codec<Transcoder, argument_type, Codecs>() || ...));
         // Distinct dispatch boundaries intentionally share the same retry verdict.
         // NOLINTNEXTLINE(bugprone-branch-clone)
         if constexpr ((std::same_as<visit, Parents> || ...)) {
             return true;
-        } else if constexpr (!CoreOnly && ((!resumable_codec_encode_retry_allowed<Transcoder, T, Codecs>() || ...) ||
+        } else if constexpr (!CoreOnly && ((!resumable_codec_encode_retry_allowed<Transcoder, argument_type, Codecs>() || ...) ||
                                            (member_or_adl && !resumable_retry_declared<T, void, true>()))) {
             return false;
         } else if constexpr (custom) {
@@ -316,7 +281,7 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
             return true;
         } else {
             // Match the declaration to a codec that can receive the value.
-            return ((RetryEncodeArgument<Codecs, T> && resumable_retry_declared<T, Codecs, true>()) || ...);
+            return ((CanEncodeArgument<Codecs, argument_type> && resumable_retry_declared<T, Codecs, true>()) || ...);
         }
     }
 };

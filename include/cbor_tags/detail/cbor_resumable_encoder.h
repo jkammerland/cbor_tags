@@ -285,10 +285,6 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         });
     }
 
-    template <typename T> static consteval bool has_rvalue_codec() {
-        return (resumable_codec_encodes_rvalue<encoder_type, T, Codecs<encoder_type>>() || ...);
-    }
-
     // The calling frame owns this argument across each retry. A declared
     // rvalue overload is responsible for preserving it on incomplete output.
     template <typename T> resumable<status_code> retry_temporary(T &value) {
@@ -419,39 +415,22 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         if constexpr (has_mixin<T>() || explicit_hook_kind<T>() == explicit_hook_type::none)
             return false;
         else if constexpr (Temporary)
-            return has_rvalue_codec<T>();
+            return has_codec<T &&>();
         else if constexpr (std::is_const_v<T>)
-            return codec_encodes<const U>();
+            return has_codec<const U &>();
         else
-            return codec_encodes<const U>() || codec_encodes<U>();
+            return has_codec<const U &>() || has_codec<U &>();
     }
 
-    // V is the value the way an encode would get it, const U or U
-    template <typename V> static consteval bool codec_encodes() {
-        return codec_payload_mixin_customization<encoder_type>::template accepts<V &>() || any_plain_codec_encodes<V>();
+    template <typename Argument> static consteval bool has_codec() {
+        return (encoder_selects_codec<encoder_type, Argument, Codecs<encoder_type>>() || ...);
     }
 
-    template <typename V> static consteval bool any_plain_codec_encodes() {
-        return (plain_codec_encodes<V, Codecs<encoder_type>>() || ...);
-    }
-
-    // A mixin without the codec base. accepts() skips those, and an ordinary
-    // encoder calls their encode all the same. One with the base isn't asked
-    // anything here, asking it directly can be an error inside its encode.
-    template <typename V, typename Codec> static consteval bool plain_codec_encodes() {
-        if constexpr (std::is_base_of_v<cbor::tags::codec::encoder_base<encoder_type>, Codec>)
-            return false;
-        else
-            return codec_encode_selected<V, Codec>();
-    }
-
-    // The probe pulls encode in by name, so first see that the mixin has one
-    // for this value.
-    template <typename V, typename Codec> static consteval bool codec_encode_selected() {
-        if constexpr (RetryEncodeDirect<Codec, V>)
-            return codec_payload_mixin_customization<encoder_type>::template codec_overload_selected<V &, Codec>();
-        else
-            return false;
+    // Structural encoding can bypass an ordinary overload in a plain mixin.
+    template <typename Argument> static consteval bool has_plain_codec() {
+        return ((!std::is_base_of_v<codec::encoder_base<encoder_type>, Codecs<encoder_type>> &&
+                 encoder_selects_codec<encoder_type, Argument, Codecs<encoder_type>>()) ||
+                ...);
     }
 
     // item() gives these to the ordinary encoder whole and writes everything
@@ -486,13 +465,11 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             if constexpr (written_in_one_piece<ordinary_argument>())
                 return false;
             else if constexpr (Temporary)
-                return ((!std::is_base_of_v<codec::encoder_base<encoder_type>, Codecs<encoder_type>> &&
-                         resumable_codec_encodes_rvalue<encoder_type, T, Codecs<encoder_type>>()) ||
-                        ...);
+                return has_plain_codec<T &&>();
             else if constexpr (std::is_const_v<T>)
-                return any_plain_codec_encodes<const U>();
+                return has_plain_codec<const U &>();
             else
-                return any_plain_codec_encodes<const U>() || any_plain_codec_encodes<U>();
+                return has_plain_codec<const U &>() || has_plain_codec<U &>();
         }
     }
 
@@ -521,7 +498,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return mixin(value);
         else if constexpr (hook != explicit_hook_type::none)
             return explicit_hook<hook>(value);
-        else if constexpr (Temporary && has_rvalue_codec<T>())
+        else if constexpr (Temporary && has_codec<T &&>())
             return retry_temporary(value);
         else if constexpr (written_in_one_piece<ordinary_argument>())
             return retry(static_cast<ordinary_argument &>(value));
@@ -572,7 +549,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             // Implicit groups encode an as_array temporary. The explicit
             // wrap_as_array adapter writes the header directly.
             status_code status;
-            if constexpr (!Force && has_rvalue_codec<as_array>()) {
+            if constexpr (!Force && has_codec<as_array &&>()) {
                 as_array opening{count};
                 status = co_await retry_temporary(opening);
             } else {
@@ -776,12 +753,6 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         co_return co_await payload(bytes);
     }
 
-    // One codec at a time. With the pack expanded in the requires' own parameter
-    // list MSVC makes an error of a codec that has no encode for the element
-    template <typename Codec, typename Element> static consteval bool codec_encodes() {
-        return requires(Codec &codec, Element &item) { codec.encode(item); };
-    }
-
     template <typename Reference, typename Value> static consteval bool builtin_leaf_reference() {
         using reference = Reference;
         using element   = std::remove_reference_t<reference>;
@@ -797,7 +768,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             } else {
                 // Include mutable-only codec overloads, even though the ordinary
                 // array loop itself binds every source element as const.
-                constexpr bool codec_override = (codec_encodes<Codecs<encoder_type>, element>() || ...);
+                constexpr bool codec_override = (CanEncodeArgument<Codecs<encoder_type>, element &> || ...);
                 return !codec_override && !codec_payload_has_customization<encoder_type, value, payload_decode_context::direct>();
             }
         }

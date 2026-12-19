@@ -44,6 +44,14 @@ template <typename Self> struct reverse_point : ct::codec::encoder_base<Self> {
     void encode(point &p) { static_cast<Self &>(*this).encode(ct::wrap_as_array{p.y, p.x}); }
 };
 
+// Prefix each point with the selected overload so structural encoding cannot match.
+template <typename Self> struct point_overloads : ct::codec::encoder_base<Self> {
+    using ct::codec::encoder_base<Self>::encode;
+    void encode(point &p) { static_cast<Self &>(*this).encode(ct::wrap_as_array{1, p.x, p.y}); }
+    void encode(const point &p) { static_cast<Self &>(*this).encode(ct::wrap_as_array{2, p.x, p.y}); }
+    void encode(point &&p) { static_cast<Self &>(*this).encode(ct::wrap_as_array{3, p.x, p.y}); }
+};
+
 template <typename Self> struct temporary_codec : ct::codec::encoder_base<Self> {
     using ct::codec::encoder_base<Self>::encode;
     void encode(std::string_view &&key) { static_cast<Self &>(*this).encode(std::string{key == "value" ? "v" : "?"}); }
@@ -308,6 +316,9 @@ template <typename Self> struct resumable_retry_traits<std::vector<int>, reverse
 template <typename Self> struct resumable_retry_traits<point, reverse_point<Self>> {
     static constexpr bool encode = true;
 };
+template <typename Self> struct resumable_retry_traits<point, point_overloads<Self>> {
+    static constexpr bool encode = true;
+};
 
 template <typename Self> struct resumable_retry_traits<std::string_view, temporary_codec<Self>> {
     static constexpr bool encode = true;
@@ -350,6 +361,13 @@ TEST_SUITE("cbor_wire/resumable") {
         check_encoding_splits<reverse_point>([&]() -> const point & { return value; }, {0x82, 1, 2});
         check_encoding_splits<reverse_point>([] { return point{1, 2}; }, {0x82, 1, 2});
         check_encoding_splits<reverse_point>([] { return std::uint32_t{1}; }, {1});
+    }
+
+    TEST_CASE("one codec distinguishes mutable, const and temporary points at every output split") {
+        point value{4, 5};
+        check_encoding_splits<point_overloads>([&]() -> point & { return value; }, {0x83, 1, 4, 5});
+        check_encoding_splits<point_overloads>([&]() -> const point & { return value; }, {0x83, 2, 4, 5});
+        check_encoding_splits<point_overloads>([] { return point{4, 5}; }, {0x83, 3, 4, 5});
     }
 
     TEST_CASE("a temporary codec receives owned arguments and generated values as rvalues") {
