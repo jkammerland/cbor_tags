@@ -595,6 +595,14 @@ struct Access {
     }
 };
 
+// Clang 22/23 can assert when normalizing a concept-id that contains the codec's template-template pack.
+// Double negation makes that use one atomic constraint.
+#if defined(__clang__) && !defined(__apple_build_version__) && (__clang_major__ == 22 || __clang_major__ == 23)
+#define CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(...) (!!(__VA_ARGS__))
+#else
+#define CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(...) (__VA_ARGS__)
+#endif
+
 // Overload of coding functions, as member function
 template <typename T, typename Class>
 concept HasRawTranscodeMethod =

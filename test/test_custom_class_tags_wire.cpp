@@ -147,6 +147,15 @@ template <typename Tagged, typename Options> void check_qualified_numeric_metada
     }
 }
 
+// Derived codecs can use the public customization concepts unqualified.
+struct derived_encoder : decltype(make_encoder(std::declval<std::vector<std::byte> &>())) {
+    static_assert(IsClassWithEncodingOverload<self_t, member_static_tagged>);
+};
+
+struct derived_decoder : decltype(make_decoder(std::declval<const std::vector<std::byte> &>())) {
+    static_assert(IsClassWithDecodingOverload<self_t, member_static_tagged>);
+};
+
 static_assert(IsClassWithTagOverload<integral_tagged>);
 static_assert(IsClassWithTagOverload<mutable_conversion_tagged>);
 static_assert(IsClassWithTagOverload<rvalue_conversion_tagged>);
@@ -155,6 +164,37 @@ static_assert(!IsClassWithTagOverload<function_tagged>);
 } // namespace
 
 TEST_SUITE("cbor_wire/custom_class_tags") {
+
+    TEST_CASE("codec extensions preserve dispatch for custom classes, reflected groups and scalars") {
+        struct group {
+            unsigned first;
+            unsigned second;
+        };
+
+        // This aggregate's member customization emits a tag through the installed codec.
+        static_assert(IsAggregate<member_static_tagged>);
+        member_static_tagged tagged;
+        tagged.number = 7;
+
+        std::vector<std::byte> bytes;
+        auto                   enc = make_encoder<rvalue_tag_codec>(bytes);
+        REQUIRE(enc(tagged, group{2, 3}, 1.5));
+        CHECK_EQ(to_hex(bytes), "d86407820203fb3ff8000000000000");
+        CHECK_EQ(enc.rvalue_tag_encodes, 1U);
+
+        const auto           input = to_bytes("d86407820203fb3ff8000000000000");
+        auto                 dec   = make_decoder<rvalue_tag_codec>(input);
+        member_static_tagged decoded;
+        group                fields{};
+        double               scalar{};
+        REQUIRE(dec(decoded, fields, scalar));
+        CHECK_EQ(decoded.number, 7U);
+        CHECK_EQ(fields.first, 2U);
+        CHECK_EQ(fields.second, 3U);
+        CHECK_EQ(scalar, 1.5);
+        CHECK_EQ(dec.rvalue_tag_decodes, 1U);
+        CHECK(dec.tell() == input.cend());
+    }
 
     TEST_CASE_TEMPLATE("numeric metadata preserves admitted conversion qualifiers", Tagged, mutable_conversion_tagged,
                        rvalue_conversion_tagged) {
