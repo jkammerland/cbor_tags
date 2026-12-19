@@ -1377,6 +1377,32 @@ TEST_SUITE("cbor_wire/resumable") {
         }
     }
 
+    TEST_CASE("an optional pair requires a definite array header across suspension") {
+        for (const auto &[wire, error] :
+             {std::pair{"0102", status_code::no_match_for_array_on_buffer}, std::pair{"9f0102ff", status_code::unexpected_group_size}}) {
+            CAPTURE(wire);
+            const auto               bytes = to_bytes(wire);
+            std::optional<two_group> ordinary;
+            const auto               result = make_decoder(bytes)(ordinary);
+            REQUIRE_FALSE(result);
+            CHECK_EQ(result.error(), error);
+
+            input_chunks             storage;
+            auto                     source = make_input_source(storage);
+            std::optional<two_group> actual;
+            auto                     operation = make_resumable_decoder_with_options<Options<default_expected>>(source)(actual);
+            REQUIRE_FALSE(operation.done());
+
+            // The first byte is enough to reject either representation.
+            storage.emplace_back(std::span{bytes}.first(1));
+            operation.resume();
+            REQUIRE(operation.done());
+            REQUIRE_FALSE(operation.result());
+            CHECK_EQ(operation.result().error(), error);
+            CHECK_FALSE(actual);
+        }
+    }
+
     TEST_CASE("nonnull optional empty groups reject input without a zero-progress success") {
         const auto                 bytes = to_bytes("00");
         std::optional<empty_group> ordinary;

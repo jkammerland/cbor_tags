@@ -78,7 +78,7 @@ add_test(NAME codec_first_byte_wire COMMAND tests "--test-suite=cbor_wire/codec_
 set_tests_properties(codec_first_byte_wire PROPERTIES LABELS "cbor-wire")
 
 # Reject only unbounded zero-input iterations, including nested count loops.
-foreach(SHAPE ARRAY_EMPTY ARRAY_NESTED_EMPTY ARRAY_TUPLE_EMPTY ARRAY_UNWRAPPED_EMPTY MAP_EMPTY
+foreach(SHAPE ARRAY_EMPTY ARRAY_NESTED_EMPTY ARRAY_TUPLE_EMPTY ARRAY_NESTED_TUPLE_EMPTY MAP_EMPTY
     OPTIONAL_ARRAY_EMPTY VARIANT_ARRAY_EMPTY)
   string(TOLOWER "container_zero_input_${SHAPE}_compile_fails" TEST_NAME)
   add_executable(${TEST_NAME} EXCLUDE_FROM_ALL container_item_shape_compile_fail.cc)
@@ -181,7 +181,7 @@ if(CBOR_TAGS_TEST_HAS_STD_VALUE_WRAPPERS)
       "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
       "-DPASS_REGEX=${DIAGNOSTIC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
   endfunction()
-  foreach(SHAPE EMPTY TAG_HEADER UNWRAPPED_GROUP)
+  foreach(SHAPE EMPTY TAG_HEADER GROUP_EMPTY_MEMBER)
     foreach(OPERATION ENCODE DECODE)
       string(TOLOWER "std_indirect_${SHAPE}_${OPERATION}_compile_fails" TEST_NAME)
       add_value_wrapper_compile_fail(${TEST_NAME} ${SHAPE} ${OPERATION} "std::indirect payload must encode exactly one CBOR item")
@@ -226,7 +226,7 @@ if(CMAKE_CXX_STANDARD GREATER_EQUAL 23)
         "-DPASS_REGEX=std::expected value payload must encode exactly one CBOR item"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
     endforeach()
-    foreach(SHAPE EMPTY_VALUE EMPTY_ERROR OPTIONAL_EMPTY CONTAINER_EMPTY BOUNDED_EMPTY UNWRAPPED_GROUP TAG_HEADER CONVERTING_MIXIN GENERIC_MIXIN GENERIC_ARRAY_MIXIN MUTABLE_MIXIN CONST_MIXIN)
+    foreach(SHAPE EMPTY_VALUE EMPTY_ERROR OPTIONAL_EMPTY CONTAINER_EMPTY BOUNDED_EMPTY GROUP_EMPTY_MEMBER TAG_HEADER CONVERTING_MIXIN GENERIC_MIXIN GENERIC_ARRAY_MIXIN MUTABLE_MIXIN CONST_MIXIN)
       foreach(OPERATION ENCODE DECODE)
         if((SHAPE STREQUAL "MUTABLE_MIXIN" AND OPERATION STREQUAL "DECODE") OR
            (SHAPE STREQUAL "CONST_MIXIN" AND OPERATION STREQUAL "ENCODE"))
@@ -1058,16 +1058,16 @@ add_test(
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
 add_executable(
-  smart_ptr_unwrapped_multi_item_pointee_compile_fails
+  smart_ptr_group_empty_member_compile_fails
   EXCLUDE_FROM_ALL
-  smart_ptr_unwrapped_multi_item_pointee_compile_fail.cc)
-target_link_libraries(smart_ptr_unwrapped_multi_item_pointee_compile_fails PRIVATE cbor::tags)
+  smart_ptr_group_empty_member_compile_fail.cc)
+target_link_libraries(smart_ptr_group_empty_member_compile_fails PRIVATE cbor::tags)
 add_test(
-  NAME smart_ptr_unwrapped_multi_item_pointee_compile_fails
+  NAME smart_ptr_group_empty_member_compile_fails
   COMMAND
     ${CMAKE_COMMAND}
     "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
-    "-DTEST_TARGET=smart_ptr_unwrapped_multi_item_pointee_compile_fails"
+    "-DTEST_TARGET=smart_ptr_group_empty_member_compile_fails"
     "-DCONFIG=$<CONFIG>"
     "-DPASS_REGEX=smart pointer pointee must encode exactly one CBOR item"
     -P

@@ -14,7 +14,7 @@ Options are selected through `Options<...>` marker packs. The default option set
 is:
 
 ```cpp
-using default_options = Options<default_expected, default_wrapping>;
+using default_options = Options<default_expected>;
 ```
 
 ## Message helpers
@@ -159,8 +159,7 @@ This option includes the `assume_no_input_output_aliasing` marker:
 
 ```cpp
 using unchecked_aliasing_decoder_options =
-    Options<default_expected, default_wrapping,
-            assume_no_input_output_aliasing>;
+    Options<default_expected, assume_no_input_output_aliasing>;
 ```
 
 The option removes the runtime checks at compile time. Violating the caller
@@ -229,12 +228,12 @@ assert(consumed && *consumed == 3);
 assert(first == 1U && second == 24U);
 ```
 
-`byte_count_options` retains default group wrapping and integer decoding.
+`byte_count_options` uses the default integer decoding policy.
 Compose `return_byte_count` with other options when needed:
 
 ```cpp
 using strict_counts =
-    Options<return_byte_count, default_wrapping, strict_integer_decoding>;
+    Options<return_byte_count, strict_integer_decoding>;
 ```
 
 Counts include all arguments and their headers and tags. They apply to the
@@ -293,21 +292,22 @@ contiguous input. Direct decoding into an `encoded_item_view`,
 `encoded_array_view`, or `encoded_map_view` structurally scans one complete
 item to find its end; those views provide a `.bytes()` accessor.
 
-## Wrapping Groups
+## Groups and item sequences
 
-`default_wrapping` controls whether reflected aggregates and tuple-like grouped
-values are wrapped as CBOR arrays when they contain multiple payload items. It
-is part of `default_options`.
+A reflected record or tuple with two or more payload fields uses a
+definite-length array. A tag precedes the payload and does not count as a
+field. A one-field group uses the field's representation directly. An empty
+group contributes no bytes.
 
-```cpp
-using no_group_wrapping = Options<default_expected>;
-```
-
-Use `make_encoder_with_options<no_group_wrapping>(buffer)` to select encoder
-options. Codec extensions compose in the same way as decoder options:
+Pass separate arguments for a sequence of items. Use `wrap_as_array` to
+write an explicit array, including for zero or one element.
 
 ```cpp
-auto enc = make_encoder_with_options<no_group_wrapping, my_extension>(buffer);
+std::vector<std::byte> buffer;
+auto enc = make_encoder(buffer);
+if (!enc(std::tuple{1, 2})) return 1;   // [1, 2]
+if (!enc(1, 2)) return 1;               // 1 followed by 2
+if (!enc(wrap_as_array{1})) return 1;   // [1]
 ```
 
 ## Custom Option Sets
@@ -320,7 +320,6 @@ struct my_decoder_options {
     using return_type = expected<void, status_code>;
     using error_type  = status_code;
 
-    static constexpr bool wrap_groups = true;
     static constexpr bool check_input_output_aliasing = true;
 };
 ```

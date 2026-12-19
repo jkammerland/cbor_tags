@@ -231,9 +231,7 @@ TEST_CASE("Multi tag handling") {
 
         CBOR_TAGS_TEST_LOG("data: {}\n", to_hex(data));
 
-        if (decltype(enc)::options::wrap_groups) {
-            REQUIRE_EQ(to_hex(data), "d88c82d88e01d88d02");
-        }
+        REQUIRE_EQ(to_hex(data), "d88c82d88e01d88d02");
 
         auto     dec = make_decoder(data);
         MultiObj result;

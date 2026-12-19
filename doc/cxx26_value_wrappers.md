@@ -50,8 +50,8 @@ CDDL follows `cbor::tags::cddl::wire_type_t<T>`: the indirect extension
 maps to `T`, and the animal example maps to its explicit `animal_wire` variant.
 This customization supplies a schema; it does not register runtime conversions.
 Aliases must end at a supported schema type without cycles, and customized
-variant alternatives require an explicit wire variant. The animal example uses
-the default wrapped-group option so each tagged payload is one item.
+variant alternatives require an explicit wire variant. The animal example encodes
+each tagged record as an array of its payload fields.
 
 The extension needs `__cpp_lib_indirect >= 202502L`; the animal example also
 needs `__cpp_lib_polymorphic >= 202502L`.

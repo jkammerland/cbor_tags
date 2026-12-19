@@ -13,8 +13,7 @@ template <typename Self> struct unique_ptr : base<Self> {
         using element_type = smart_ptr::detail::pointer_element_t<Pointer>;
         static_assert(!smart_ptr::detail::known_null_wire_v<decltype(*value), Self>,
                       "unique pointer cannot encode a pointee that also has a CBOR null state");
-        static_assert(smart_ptr::detail::encodes_one_cbor_item<typename Self::options, element_type>(),
-                      "smart pointer pointee must encode exactly one CBOR item");
+        static_assert(smart_ptr::detail::encodes_one_cbor_item<element_type>(), "smart pointer pointee must encode exactly one CBOR item");
         auto &enc = static_cast<Self &>(*this);
         value ? enc.encode(*value) : enc.encode(nullptr);
     }

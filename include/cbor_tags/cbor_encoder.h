@@ -436,7 +436,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         std::apply(
             [this](const auto &...args) {
                 constexpr auto size_ = sizeof...(args);
-                if constexpr (detail::group_has_array_header<Options>(size_)) {
+                if constexpr (detail::group_has_array_header(size_)) {
                     this->encode(as_array{size_});
                 }
 

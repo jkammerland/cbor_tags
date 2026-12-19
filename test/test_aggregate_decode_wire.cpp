@@ -90,8 +90,8 @@ TEST_SUITE("cbor_wire/aggregate_decode") {
         }
     }
 
-    TEST_CASE("optional untagged aggregates decode wrapped and unwrapped groups") {
-        SUBCASE("default wrapped group") {
+    TEST_CASE("optional untagged aggregates require their array header") {
+        SUBCASE("definite array followed by another item") {
             const auto           input = to_bytes("82010207");
             std::optional<point> output;
             auto                 dec = make_decoder(input);
@@ -102,22 +102,21 @@ TEST_SUITE("cbor_wire/aggregate_decode") {
             REQUIRE(dec(following));
             CHECK_EQ(following, 7);
         }
-        SUBCASE("explicit unwrapped group sequence") {
+        SUBCASE("adjacent scalar items do not form a group") {
             const auto           input = to_bytes("010207");
             std::optional<point> output;
-            auto                 dec = make_decoder_with_options<Options<default_expected>>(input);
-            REQUIRE(dec(output));
-            REQUIRE(output.has_value());
-            CHECK_EQ(*output, (point{1, 2}));
-            int following{};
-            REQUIRE(dec(following));
-            CHECK_EQ(following, 7);
+            auto                 dec    = make_decoder_with_options<Options<default_expected>>(input);
+            const auto           result = dec(output);
+            REQUIRE_FALSE(result);
+            CHECK_EQ(result.error(), status_code::no_match_for_array_on_buffer);
+            CHECK_EQ(dec.byte_offset(), 1U);
         }
     }
 
     TEST_CASE("untagged aggregate containers reject malformed groups") {
         for (const auto &[hex, expected_status] : {
                  std::pair{"9fa0ff", status_code::no_match_for_array_on_buffer},
+                 std::pair{"9f9f0102ffff", status_code::unexpected_group_size},
                  std::pair{"9f8101ff", status_code::unexpected_group_size},
                  std::pair{"9f83010203ff", status_code::unexpected_group_size},
                  std::pair{"9f8201", status_code::incomplete},

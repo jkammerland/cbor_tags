@@ -32,12 +32,11 @@ enum class major_type : std::uint8_t {
     Simple          = 7
 };
 
-/** Options supplying the result type and group wrapping policy for an encoder or decoder. */
+/** Options supplying the result type for an encoder or decoder. */
 template <typename T>
 concept IsOptions = requires(T) {
     typename T::is_options;
     typename T::return_type;
-    { T::wrap_groups } -> std::convertible_to<bool>;
 };
 
 template <typename T>

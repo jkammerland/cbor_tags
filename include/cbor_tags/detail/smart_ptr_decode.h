@@ -128,7 +128,7 @@ template <typename Decoder, typename T, cbor::tags::detail::payload_decode_conte
 
 template <typename Decoder, typename T>
 [[nodiscard]] status_code decode_transparent_value(Decoder &dec, T &value, major_type major, std::byte additional_info) {
-    static_assert(encodes_one_cbor_item<typename Decoder::options, T>(), "smart pointer pointee must encode exactly one CBOR item");
+    static_assert(encodes_one_cbor_item<T>(), "smart pointer pointee must encode exactly one CBOR item");
 
     if constexpr (IsClassWithDecodingOverload<Decoder, T> || extension_decodes_with_major_v<T, Decoder>) {
         return dec.decode(value, major, additional_info);
@@ -145,26 +145,7 @@ template <typename Decoder, typename T>
         const auto    status = cbor::tags::detail::decode_tag_argument(dec, additional_info, tag);
         return status == status_code::success ? dec.decode(value, tag) : status;
     } else if constexpr (IsAggregate<T> || IsUntaggedTuple<T>) {
-        auto &&tuple                 = pointer_group_members(value);
-        using tuple_type             = std::remove_cvref_t<decltype(tuple)>;
-        constexpr auto element_count = std::tuple_size_v<tuple_type>;
-        constexpr bool wrapped_group = element_count > 1U && Decoder::options::wrap_groups;
-
-        auto result = status_code::success;
-        if constexpr (wrapped_group) {
-            std::uint64_t encoded_count{};
-            result = cbor::tags::detail::decode_definite_array_size(dec, major, additional_info, encoded_count);
-            if (result != status_code::success) {
-                return result;
-            }
-            if (encoded_count != element_count) {
-                return status_code::unexpected_group_size;
-            }
-            std::apply([&](auto &...members) { ((result == status_code::success ? result = dec.decode(members) : result), ...); }, tuple);
-        } else {
-            result = dec.decode_after_header(std::get<0>(tuple), major, additional_info);
-        }
-        return result;
+        return dec.decode_group_from_header(pointer_group_members(value), major, additional_info);
     } else {
         return dec.decode_after_header(value, major, additional_info);
     }
@@ -218,7 +199,7 @@ template <typename Decoder, typename T> consteval bool unique_variant_alternativ
         if constexpr (item_count == 0U) {
             return false;
         } else if constexpr (item_count > 1U) {
-            return Decoder::options::wrap_groups;
+            return true;
         } else {
             return unique_variant_alternative_supported<Decoder, std::tuple_element_t<0U, std::remove_cvref_t<tuple_type>>>();
         }
@@ -253,7 +234,7 @@ template <typename Decoder, bool CatchAllPass, typename T>
             return false;
         }
     } else if constexpr ((IsAggregate<type> || IsUntaggedTuple<type>) && !IsTag<type>) {
-        return std::tuple_size_v<pointer_tuple_t<type>> > 1U && Decoder::options::wrap_groups && major == major_type::Array;
+        return cbor::tags::detail::group_has_array_header(std::tuple_size_v<pointer_tuple_t<type>>) && major == major_type::Array;
     } else {
         if (!cbor::tags::detail::matches_major_dispatch<type>(major)) {
             return false;
@@ -298,7 +279,7 @@ template <typename Decoder, IsVariant Variant>
                       []<typename... Ts>() { return (unique_variant_alternative_supported<Decoder, Ts>() && ...); }),
                   "unique pointer variant alternatives must have codec-independent CBOR wire shapes; add an explicit codec for the "
                   "whole variant");
-    static_assert(pointer_variant_is_unambiguous<variant_type, typename Decoder::options>(),
+    static_assert(pointer_variant_is_unambiguous<variant_type>(),
                   "Pointer variant alternatives overlap on the CBOR wire; add an application tag or choose a different decode type");
     static_assert(cbor::tags::detail::with_variant_alternatives<variant_type>(
                       []<typename... Ts>() { return (std::default_initializable<Ts> && ...); }),

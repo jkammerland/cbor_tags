@@ -1942,7 +1942,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         using tuple_type      = std::decay_t<T>;
         constexpr auto size_  = std::tuple_size_v<tuple_type>;
         auto           status = status_code::success;
-        if constexpr (detail::group_has_array_header<Options>(size_)) {
+        if constexpr (detail::group_has_array_header(size_)) {
             status = this->decode(as_array{size_});
         }
         return status;
@@ -1951,6 +1951,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     constexpr status_code decode_wrapped_group_header(major_type major, byte additional_info, std::uint64_t size) {
         if (major != major_type::Array)
             return status_code::no_match_for_array_on_buffer;
+        if (additional_info == byte{31})
+            return status_code::unexpected_group_size;
         return decode_unsigned(additional_info) == size ? status_code::success : status_code::unexpected_group_size;
     }
 
@@ -1959,18 +1961,14 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         if constexpr (size == 0U) {
             // An empty group cannot account for an already-consumed item header.
             return status_code::unexpected_group_size;
-        } else if constexpr (detail::group_has_array_header<Options>(size)) {
+        } else if constexpr (detail::group_has_array_header(size)) {
             const auto status = decode_wrapped_group_header(major, additional_info, size);
             if (status != status_code::success)
                 return status;
             return std::apply([this](auto &&...args) { return this->applier(args...); }, tuple);
         } else {
-            // Without a group header, the initial byte belongs to the first field.
-            const auto status = decode_after_header(std::get<0>(tuple), major, additional_info);
-            if (status != status_code::success) {
-                return status;
-            }
-            return std::apply([this](auto &&...args) { return this->applier(args...); }, detail::tuple_tail(tuple));
+            // The lone field owns the already-read header.
+            return decode_after_header(std::get<0>(tuple), major, additional_info);
         }
     }
 

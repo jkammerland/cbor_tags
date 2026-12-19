@@ -16,7 +16,7 @@ using namespace cbor::tags;
 
 namespace {
 
-using count_options = Options<Option<expected<std::size_t, status_code>>, default_wrapping>;
+using count_options = Options<Option<expected<std::size_t, status_code>>>;
 
 struct scalar_customization {
     unsigned number{1};

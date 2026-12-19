@@ -203,7 +203,7 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
     // A wrapped multi-field group delegates its header to encode(as_array{...}).
     // Only the payload fields count towards that header.
     template <typename Tuple, typename... Parents> static consteval bool group() {
-        if constexpr (group_has_array_header<typename Transcoder::options>(std::tuple_size_v<Tuple>)) {
+        if constexpr (group_has_array_header(std::tuple_size_v<Tuple>)) {
             if constexpr (!resumable_rvalue_encode_retry_allowed<Transcoder, as_array, Codecs...>())
                 return false;
         }

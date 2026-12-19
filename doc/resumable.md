@@ -711,8 +711,8 @@ select an ordinary rvalue overload. A resumable hook always sees an lvalue.
 
 Reflected records write tag metadata directly and notify tag observers.
 The first element of a tagged tuple goes through `encode` like an explicit
-tag argument. When `wrap_groups` is enabled, records and tuples with multiple
-payload fields pass an `as_array` temporary to `encode`. The explicit
+tag argument. Records and tuples with multiple payload fields pass an
+`as_array` temporary to `encode`. The explicit
 `wrap_as_array` adapter writes its own header directly.
 
 Derive a mixin that defines `encode` or `decode` from

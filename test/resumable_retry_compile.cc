@@ -566,24 +566,22 @@ int main() {
     auto factory = make_resumable_decoder(bytes);
     factory(value);
 #else
-    // These routes do not generate an as_array argument, so they need no opt-in.
+    // A one-field record and an explicit item sequence do not generate an
+    // implicit array header, so the header codec needs no retry declaration.
     {
-        std::vector<std::byte> output;
-        auto                   buffer    = make_output_buffer(output);
-        auto                   wrapped   = make_resumable_encoder<implicit_header_encoder>(buffer);
-        auto                   unwrapped = make_resumable_encoder_with_options<Options<default_expected>, implicit_header_encoder>(buffer);
+        std::vector<std::byte>      output;
+        auto                        buffer  = make_output_buffer(output);
+        auto                        encoder = make_resumable_encoder<implicit_header_encoder>(buffer);
         const replay<tagged_record> single{{5}};
-        const replay<group_record>  pair{{7, 9}};
-        // Release each operation before acquiring the shared buffer again.
-        if (!wrapped(single).result())
+        if (!encoder(single).result())
             return 10;
-        if (!unwrapped(pair).result())
+        if (!encoder(7, 9).result())
             return 12;
 
         tagged_record first{};
         group_record  second{};
-        auto          decoder = make_decoder_with_options<Options<default_expected>>(output);
-        if (!decoder(first, second) || first.value != 5 || second.x != 7 || second.y != 9)
+        auto          decoder = make_decoder(output);
+        if (!decoder(first, second.x, second.y) || first.value != 5 || second.x != 7 || second.y != 9)
             return 11;
     }
 

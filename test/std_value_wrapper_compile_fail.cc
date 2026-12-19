@@ -13,15 +13,15 @@ using codec::std_indirect;
 
 struct empty {};
 struct group {
-    int first{};
-    int second{};
+    int   first{};
+    empty second{};
 };
 
 #if defined(CBOR_VALUE_EMPTY)
 using payload = std::indirect<empty>;
 #elif defined(CBOR_VALUE_TAG_HEADER)
 using payload = std::indirect<static_tag<42>>;
-#elif defined(CBOR_VALUE_UNWRAPPED_GROUP)
+#elif defined(CBOR_VALUE_GROUP_EMPTY_MEMBER)
 using payload = std::indirect<group>;
 #elif defined(CBOR_VALUE_VARIANT)
 using payload = std::variant<std::indirect<int>, int>;
@@ -35,17 +35,11 @@ using payload = std::variant<cbor_value_example::dog_wire, std::tuple<static_tag
 using payload = std::variant<std::polymorphic<cbor_value_example::animal>, int>;
 #endif
 
-#if defined(CBOR_VALUE_UNWRAPPED_GROUP)
-using payload_options = Options<default_expected>;
-#else
-using payload_options = default_options;
-#endif
-
 int main() {
     std::vector<std::byte> bytes{std::byte{0x01}};
     payload                value{};
 #if defined(CBOR_VALUE_ENCODE)
-    encoder<std::vector<std::byte>, payload_options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder,
+    encoder<std::vector<std::byte>, default_options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder,
             cbor_variant_encoder, codec::std_indirect, cbor_value_example::codec::animal>
         enc{bytes};
     return enc(value).has_value() ? 0 : 1;
@@ -53,7 +47,7 @@ int main() {
     fmt::memory_buffer schema;
     cddl::schema_to<payload>(schema);
 #else
-    return make_decoder_with_options<payload_options, codec::std_indirect, cbor_value_example::codec::animal>(bytes)(value).has_value() ? 0
+    return make_decoder_with_options<default_options, codec::std_indirect, cbor_value_example::codec::animal>(bytes)(value).has_value() ? 0
                                                                                                                                         : 1;
 #endif
 }
