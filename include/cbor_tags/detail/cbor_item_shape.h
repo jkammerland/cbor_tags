@@ -1,12 +1,14 @@
 #pragma once
 
 #include "cbor_tags/cbor.h"
+#include "cbor_tags/cbor_ranges.h"
 #include "cbor_tags/cbor_reflection.h"
 #include "cbor_tags/detail/cbor_codec_fwd.h"
 #include "cbor_tags/detail/cbor_payload_overload.h"
 #include "cbor_tags/detail/cbor_variant_traits.h"
 
 #include <cstddef>
+#include <ranges>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -75,11 +77,14 @@ struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
     }
 };
 
+template <typename Self, typename Argument>
+concept EncoderArgumentOverride =
+    !std::is_void_v<Self> && !payload_is_decoder<Self> && codec_payload_mixin_customization<Self>::template selects_argument<Argument>();
+
 // A pointer or field binding can expose a mutable object through a const wrapper.
 // Ordinary reflected members are encoded by const reference.
 template <typename Self, typename Argument>
-concept BoundEncoderOverride = !std::is_void_v<Self> && !payload_is_decoder<Self> && std::is_lvalue_reference_v<Argument> &&
-                               codec_payload_mixin_customization<Self>::template selects_argument<Argument>();
+concept BoundEncoderOverride = std::is_lvalue_reference_v<Argument> && EncoderArgumentOverride<Self, Argument>;
 
 // These probes check whether a call is well formed. Ordinary overload selection
 // also considers the competing core decoder overloads.
@@ -325,6 +330,28 @@ consteval bool codec_range_child_encodes_one_item(payload_context<Context>) {
     }
 }
 
+template <typename Self, typename Wrapper, typename... Parents> consteval bool codec_explicit_range_encodes_items() {
+    using range          = explicit_range_reference_t<Wrapper &>;
+    using element        = std::ranges::range_reference_t<range>;
+    constexpr auto check = []<typename Argument>() {
+        if constexpr (EncoderArgumentOverride<Self, Argument>)
+            return true;
+        else
+            return codec_payload_encodes_one_item<Self, Argument, Parents...>();
+    };
+
+    // The range encoder names each map entry before dispatching its two parts.
+    // Arrays forward the element, materializing a value only for a proxy.
+    if constexpr (IsMapRangeWrapper<Wrapper>) {
+        return check.template operator()<decltype(pair_first(std::declval<element &>()))>() &&
+               check.template operator()<decltype(pair_second(std::declval<element &>()))>();
+    } else if constexpr (CborRangeComponent<element>) {
+        return check.template operator()<element &&>();
+    } else {
+        return check.template operator()<std::ranges::range_value_t<range> &&>();
+    }
+}
+
 template <typename Self, typename Object, typename... Parents> consteval bool codec_named_fields_encode_items() {
     using fields = std::remove_cvref_t<decltype(to_tuple(std::declval<Object &>()))>;
 
@@ -400,6 +427,8 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
                         std::bool_constant < payload_is_decoder<Self> && IsVariant < Ts >> {}) &&
                     ...);
         });
+    } else if constexpr (IsArrayRangeWrapper<type> || IsMapRangeWrapper<type>) {
+        return codec_explicit_range_encodes_items<Self, T, Parents..., visit>();
     } else if constexpr (IsMap<type> && HasMapTypes<type>) {
         return codec_range_child_encodes_one_item<Self, typename type::key_type, false, Parents..., visit>(payload_context<Context>{}) &&
                codec_range_child_encodes_one_item<Self, typename type::mapped_type, false, Parents..., visit>(payload_context<Context>{});

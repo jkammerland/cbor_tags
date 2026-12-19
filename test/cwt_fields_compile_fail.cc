@@ -1,8 +1,10 @@
+#include <array>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/codec/cwt.h>
 #include <cbor_tags/cwt/fields.h>
 #include <optional>
+#include <utility>
 #include <vector>
 
 using namespace cbor::tags;
@@ -22,6 +24,15 @@ int main() {
     auto value = as_named_map{object};
 #elif defined(CWT_FIELDS_ARRAY_HEADER_ENCODER) || defined(CWT_FIELDS_ARRAY_HEADER_DECODER)
     as_array value{1};
+#elif defined(CWT_FIELDS_ARRAY_RANGE_TAG_ENCODER)
+    std::array<static_tag<42>, 1> items{};
+    auto                          value = as_array_range(items);
+#elif defined(CWT_FIELDS_MAP_RANGE_TAG_KEY_ENCODER)
+    std::array<std::pair<static_tag<42>, unsigned>, 1> entries{};
+    auto                                               value = as_map_range(entries);
+#elif defined(CWT_FIELDS_MAP_RANGE_TAG_VALUE_ENCODER)
+    std::array<std::pair<unsigned, static_tag<42>>, 1> entries{};
+    auto                                               value = as_map_range(entries);
 #elif defined(CWT_FIELDS_WRAPPED_EMPTY_ENCODER) || defined(CWT_FIELDS_WRAPPED_EMPTY_DECODER)
     struct empty {
     } child;
@@ -44,7 +55,8 @@ int main() {
 #elif defined(CWT_FIELDS_MISSING_DECODER)
     make_decoder(buffer)(map);
 #elif defined(CWT_FIELDS_EMPTY_ENCODER) || defined(CWT_FIELDS_OPTIONAL_EMPTY_ENCODER) || defined(CWT_FIELDS_ARRAY_HEADER_ENCODER) ||       \
-    defined(CWT_FIELDS_WRAPPED_EMPTY_ENCODER) || defined(CWT_FIELDS_NAMED_EMPTY_ENCODER)
+    defined(CWT_FIELDS_WRAPPED_EMPTY_ENCODER) || defined(CWT_FIELDS_NAMED_EMPTY_ENCODER) || defined(CWT_FIELDS_ARRAY_RANGE_TAG_ENCODER) || \
+    defined(CWT_FIELDS_MAP_RANGE_TAG_KEY_ENCODER) || defined(CWT_FIELDS_MAP_RANGE_TAG_VALUE_ENCODER)
     make_encoder<codec::cwt>(buffer)(map);
 #elif defined(CWT_FIELDS_EMPTY_DECODER) || defined(CWT_FIELDS_OPTIONAL_EMPTY_DECODER) || defined(CWT_FIELDS_ARRAY_HEADER_DECODER) ||       \
     defined(CWT_FIELDS_WRAPPED_EMPTY_DECODER) || defined(CWT_FIELDS_NAMED_EMPTY_DECODER)

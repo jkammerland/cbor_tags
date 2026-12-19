@@ -9,9 +9,12 @@
 #include <memory_resource>
 #include <optional>
 #include <ostream>
+#include <ranges>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #if __has_include(<boost/circular_buffer.hpp>)
 #include <boost/circular_buffer.hpp>
@@ -33,6 +36,9 @@ struct number {
 };
 struct marker {};
 struct mutable_marker {};
+struct tag_only {
+    static_tag<42> cbor_tag;
+};
 
 // Ordinary mixins can define the entire item without inheriting a codec base.
 template <typename Self> struct plain_marker {
@@ -62,6 +68,8 @@ template <typename Self> struct codec : cbor::tags::codec::base<Self> {
     using cbor::tags::codec::base<Self>::decode;
 
     void encode(mutable_marker &) { static_cast<Self &>(*this).encode(7U); }
+    void encode(tag_only &) { static_cast<Self &>(*this).encode(8U); }
+    void encode(tag_only &&) { static_cast<Self &>(*this).encode(9U); }
 
     void        encode(const marker &) { static_cast<Self &>(*this).encode(true); }
     status_code decode(marker &) {
@@ -157,6 +165,55 @@ TEST_SUITE("roundtrip/cwt") {
         CHECK_EQ(first, 7U);
         CHECK_EQ(second, 7U);
         CHECK_EQ(third, 12U);
+    }
+
+    TEST_CASE("custom fields accept explicit ranges of complete items") {
+        struct tagged {
+            static_tag<42> cbor_tag;
+            unsigned       value;
+        };
+        const std::array  items{tagged{{}, 11}, tagged{{}, 12}};
+        const std::array  entries{std::pair{1, 7}, std::pair{2, 8}};
+        std::vector<bool> flags{true, false};
+
+        auto                   values = as_array_range(items);
+        auto                   pairs  = as_map_range(entries);
+        auto                   bits   = as_array_range(flags);
+        auto                   source = cwt::fields(cwt::field<1>(values), cwt::field<2>(pairs), cwt::field<3>(bits));
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt>(bytes)(source));
+
+        std::vector<tagged> decoded;
+        std::map<int, int>  mapped;
+        std::vector<bool>   decoded_flags;
+        auto                destination = cwt::fields(cwt::field<1>(decoded), cwt::field<2>(mapped), cwt::field<3>(decoded_flags));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(destination));
+        REQUIRE(decoded.size() == items.size());
+        CHECK(decoded[0].value == items[0].value);
+        CHECK(decoded[1].value == items[1].value);
+        CHECK(mapped == std::map<int, int>(entries.begin(), entries.end()));
+        CHECK(decoded_flags == flags);
+    }
+
+    TEST_CASE("custom fields check the codec selected for each range argument") {
+        using custom_field_test::tag_only;
+        auto items   = as_array_range(std::views::single(1) | std::views::transform([](int) { return tag_only{}; }));
+        auto entries = as_map_range(std::views::single(2) | std::views::transform([](int key) { return std::pair{key, tag_only{}}; }));
+        auto source  = cwt::fields(cwt::field<1>(items), cwt::field<2>(entries));
+        std::vector<std::byte> bytes;
+
+        // The aggregate has no payload until a codec supplies one.
+        using plain = decltype(make_encoder<codec::cwt>(bytes));
+        static_assert(!cwt::detail::field_encodes_one_item<plain, decltype(items) &>());
+        static_assert(!cwt::detail::field_encodes_one_item<plain, decltype(entries) &>());
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::codec>(bytes)(source));
+
+        std::vector<unsigned>   decoded;
+        std::map<int, unsigned> mapped;
+        auto                    destination = cwt::fields(cwt::field<1>(decoded), cwt::field<2>(mapped));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(destination));
+        CHECK(decoded == std::vector<unsigned>{9});
+        CHECK(mapped == std::map<int, unsigned>{{2, 8}});
     }
 
     TEST_CASE("custom fields retain the active codec pack") {
