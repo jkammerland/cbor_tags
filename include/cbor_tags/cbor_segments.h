@@ -1,10 +1,10 @@
 #pragma once
 
 #include "cbor_tags/cbor.h"
-#include "cbor_tags/cbor_detail.h"
-#include "cbor_tags/cbor_raw_views.h"
 #include "cbor_tags/detail/cbor_argument.h"
 #include "cbor_tags/detail/cbor_item.h"
+#include "cbor_tags/detail/cbor_segment_encode.h"
+#include "cbor_tags/detail/cbor_segment_storage.h"
 
 #include <algorithm>
 #include <array>
@@ -13,10 +13,8 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
-#include <ranges>
 #include <span>
 #include <stdexcept>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -136,40 +134,6 @@ template <std::size_t InlineOwnedCapacity = 32> struct default_byte_segment_stor
     [[nodiscard]] segment_type   make_owned(std::span<const std::byte> bytes) const { return segment_type::owned(bytes); }
     [[nodiscard]] segment_type   make_borrowed(std::span<const std::byte> bytes) const { return segment_type::borrowed(bytes); }
 };
-
-namespace detail {
-
-template <typename T>
-concept ByteSegment = requires(const T &segment) {
-    { segment.kind() } -> std::same_as<byte_segment_kind>;
-    { segment.is_owned() } -> std::convertible_to<bool>;
-    { segment.is_borrowed() } -> std::convertible_to<bool>;
-    { segment.bytes() } -> std::same_as<std::span<const std::byte>>;
-    { segment.data() } -> std::same_as<const std::byte *>;
-    { segment.size() } -> std::convertible_to<std::size_t>;
-    { segment.empty() } -> std::convertible_to<bool>;
-};
-
-template <typename T>
-concept ByteSegmentStorage = requires(T storage, std::span<const std::byte> bytes) {
-    typename T::segment_type;
-    typename T::container_type;
-    requires ByteSegment<typename T::segment_type>;
-    typename T::container_type::const_iterator;
-    typename T::container_type::const_reference;
-    { storage.make_container() } -> std::same_as<typename T::container_type>;
-    { storage.make_owned(bytes) } -> std::same_as<typename T::segment_type>;
-    { storage.make_borrowed(bytes) } -> std::same_as<typename T::segment_type>;
-} && requires(typename T::container_type &segments, typename T::segment_type segment) {
-    segments.push_back(std::move(segment));
-    segments.begin();
-    segments.end();
-    segments.empty();
-    segments.size();
-    segments.back();
-};
-
-} // namespace detail
 
 template <typename Storage = default_byte_segment_storage<>>
     requires detail::ByteSegmentStorage<Storage>
@@ -294,57 +258,6 @@ class basic_byte_segments {
 
 using byte_segments = basic_byte_segments<>;
 
-namespace detail {
-
-template <ByteSegmentStorage Storage> struct is_segment_output_buffer<basic_byte_segments<Storage>> : std::true_type {};
-
-template <typename Segments> class byte_segment_byte_iterator {
-  public:
-    using iterator_category = std::input_iterator_tag;
-    using iterator_concept  = std::input_iterator_tag;
-    using value_type        = std::byte;
-    using difference_type   = std::ptrdiff_t;
-
-    byte_segment_byte_iterator() = default;
-    byte_segment_byte_iterator(typename Segments::const_iterator current, typename Segments::const_iterator end)
-        : current_(current), end_(end) {
-        skip_empty_segments();
-    }
-
-    [[nodiscard]] std::byte operator*() const noexcept { return current_->bytes()[offset_]; }
-
-    byte_segment_byte_iterator &operator++() {
-        ++offset_;
-        if (offset_ == current_->size()) {
-            ++current_;
-            offset_ = 0;
-            skip_empty_segments();
-        }
-        return *this;
-    }
-
-    void operator++(int) { ++(*this); }
-
-    friend bool operator==(const byte_segment_byte_iterator &lhs, const byte_segment_byte_iterator &rhs) noexcept {
-        return lhs.current_ == rhs.current_ && (lhs.current_ == lhs.end_ || lhs.offset_ == rhs.offset_);
-    }
-
-    friend bool operator!=(const byte_segment_byte_iterator &lhs, const byte_segment_byte_iterator &rhs) noexcept { return !(lhs == rhs); }
-
-  private:
-    void skip_empty_segments() noexcept {
-        while (current_ != end_ && current_->empty()) {
-            ++current_;
-        }
-    }
-
-    typename Segments::const_iterator current_{};
-    typename Segments::const_iterator end_{};
-    std::size_t                       offset_{};
-};
-
-} // namespace detail
-
 class encoded_item_segments {
   public:
     encoded_item_segments() = delete;
@@ -400,89 +313,14 @@ template <typename Storage> [[nodiscard]] inline std::vector<std::byte> flatten_
     return segments.flatten();
 }
 
-namespace detail {
-
-template <typename Storage> struct appender<basic_byte_segments<Storage>, false> {
-    using value_type    = std::byte;
-    using segments_type = basic_byte_segments<Storage>;
-
-    void operator()(segments_type &segments, value_type value) { segments.append_owned(std::span<const std::byte>{&value, 1}); }
-
-    template <typename... Ts> void multi_append(segments_type &segments, Ts &&...values) {
-        static_assert(sizeof...(Ts) > 1, "multi_append requires at least 2 arguments, use operator() for single values");
-        constexpr bool all_1_byte = ((sizeof(Ts) == 1) && ...);
-        static_assert(all_1_byte, "multi_append requires all arguments to be 1 byte types");
-        const std::array bytes{static_cast<value_type>(values)...};
-        segments.append_owned(std::span<const std::byte>{bytes});
-    }
-
-    void operator()(segments_type &segments, std::span<const std::byte> values) { append_owned(segments, values); }
-
-    void operator()(segments_type &segments, std::string_view value) {
-        append_owned(segments, std::as_bytes(std::span{value.data(), value.size()}));
-    }
-
-    void append_owned(segments_type &segments, std::span<const std::byte> values) { segments.append_owned(values); }
-    void append_borrowed(segments_type &segments, std::span<const std::byte> values) { segments.append_borrowed(values); }
-};
-
-template <typename Encoder, typename Bytes>
-concept CanAppendSegments = requires(Encoder &enc, Bytes &bytes) {
-    enc.appender_.append_borrowed(enc.data_, bytes);
-    enc.appender_.append_owned(enc.data_, bytes);
-};
-
-template <typename Encoder, typename Segment> void append_segment_to_encoder(Encoder &enc, const Segment &segment) {
-    const auto bytes = segment.bytes();
-    if constexpr (CanAppendSegments<Encoder, decltype(bytes)>) {
-        if (segment.is_borrowed()) {
-            enc.appender_.append_borrowed(enc.data_, bytes);
-        } else {
-            enc.appender_.append_owned(enc.data_, bytes);
-        }
-    } else {
-        append_byte_range(enc.appender_, enc.data_, bytes);
-    }
-}
-
-template <typename Encoder> void append_item_segments_to_encoder(Encoder &enc, const encoded_item_segments &item) {
-    for (const auto &segment : item.segments()) {
-        append_segment_to_encoder(enc, segment);
-    }
-}
-
-template <typename T>
-concept SpanBackedEncodedItemView =
-    IsEncodedItemView<T> && requires { typename std::remove_cvref_t<T>::range_type; } &&
-    std::ranges::contiguous_range<const typename std::remove_cvref_t<T>::range_type> &&
-    std::ranges::sized_range<const typename std::remove_cvref_t<T>::range_type> && requires(const std::remove_cvref_t<T> &value) {
-        { value.span() } -> std::same_as<std::span<const std::byte>>;
-    };
-
-template <typename T>
-concept BorrowedSpanBackedEncodedItemView =
-    SpanBackedEncodedItemView<T> && std::ranges::borrowed_range<typename std::remove_cvref_t<T>::range_type>;
-
-template <CborAppendOutputBuffer OutputBuffer>
-constexpr void append_segment_bytes(OutputBuffer &output, std::span<const std::byte> segment) {
-    if (segment.empty()) {
-        return;
-    }
-    using output_byte = typename std::remove_cvref_t<OutputBuffer>::value_type;
-    output.insert(output.end(), reinterpret_cast<const output_byte *>(segment.data()),
-                  reinterpret_cast<const output_byte *>(segment.data() + segment.size()));
-}
-
-} // namespace detail
-
 template <typename Encoder> auto encode(Encoder &enc, const encoded_item_segments &item) {
-    detail::append_item_segments_to_encoder(enc, item);
+    detail::append_segments_to_encoder(enc, item.segments());
     return typename Encoder::expected_type{};
 }
 
 template <typename Encoder> auto encode(Encoder &enc, encoded_item_bstr value) {
     detail::append_cbor_major_argument(enc.appender_, enc.data_, value.item().total_size(), detail::cbor_bstr_major_byte);
-    detail::append_item_segments_to_encoder(enc, value.item());
+    detail::append_segments_to_encoder(enc, value.item().segments());
     return typename Encoder::expected_type{};
 }
 
@@ -602,29 +440,6 @@ constexpr void append_encoded_segments(OutputBuffer &output, const RawView &view
         }
     }
 }
-
-namespace detail {
-
-template <typename T>
-concept ByteSegmentsOutputBuffer = CborSegmentOutputBuffer<T> && requires(T &segments, std::span<const std::byte> bytes) {
-    { segments.size() } -> std::convertible_to<std::size_t>;
-    segments.reserve_segments(std::size_t{});
-    segments.append_owned(bytes);
-    segments.append_borrowed(bytes);
-};
-
-template <typename Segments>
-concept CanAppendOwnedSegment = requires(Segments &segments, std::span<const std::byte> bytes) { segments.append_owned_segment(bytes); };
-
-template <ByteSegmentsOutputBuffer Segments> void append_owned_segment(Segments &segments, std::span<const std::byte> bytes) {
-    if constexpr (CanAppendOwnedSegment<Segments>) {
-        segments.append_owned_segment(bytes);
-    } else {
-        segments.append_owned(bytes);
-    }
-}
-
-} // namespace detail
 
 template <detail::ByteSegmentsOutputBuffer Segments>
 inline void encode_bstr_segments_into(Segments &segments, std::span<const std::byte> payload) {
