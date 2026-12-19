@@ -457,13 +457,14 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     // Structural traversal must not bypass a plain mixin selected by ordinary dispatch.
     template <typename T, bool Temporary> static consteval bool plain_codec_skipped() {
-        using ordinary_argument = std::conditional_t<Temporary, const T, T>;
-        if constexpr (hooked<T>())
-            return false;
-        else if constexpr (written_in_one_piece<ordinary_argument>())
-            return false;
-        else
-            return codec_encodes<T, Temporary, true>();
+        // A hook must not instantiate unused ordinary overloads.
+        if constexpr (!hooked<T>()) {
+            using ordinary_argument = std::conditional_t<Temporary, const T, T>;
+            if constexpr (!written_in_one_piece<ordinary_argument>())
+                return codec_encodes<T, Temporary, true>();
+        }
+
+        return false;
     }
 
     template <bool Temporary = false, typename T> resumable<status_code> item(T &value) {
