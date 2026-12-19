@@ -933,6 +933,19 @@ add_test(
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
+foreach(SHAPE IN ITEMS AGGREGATE TUPLE OPTIONAL)
+  foreach(OPERATION IN ITEMS ENCODE DECODE CDDL)
+    string(TOLOWER "smart_ptr_transparent_null_${SHAPE}_${OPERATION}_compile_fails" TEST_NAME)
+    if(SHAPE STREQUAL "OPTIONAL")
+      set(DIAGNOSTIC "both empty states use CBOR null")
+    else()
+      set(DIAGNOSTIC "also has a CBOR null state")
+    endif()
+    add_smart_ptr_cddl_compile_fail_test(${TEST_NAME} smart_ptr_transparent_null_compile_fail.cc "${DIAGNOSTIC}")
+    target_compile_definitions(${TEST_NAME} PRIVATE SMART_PTR_${SHAPE} SMART_PTR_${OPERATION})
+  endforeach()
+endforeach()
+
 add_executable(smart_ptr_optional_pointer_compile_fails EXCLUDE_FROM_ALL smart_ptr_optional_pointer_compile_fail.cc)
 target_link_libraries(smart_ptr_optional_pointer_compile_fails PRIVATE cbor::tags)
 add_test(

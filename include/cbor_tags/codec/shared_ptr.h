@@ -88,14 +88,16 @@ template <typename Self> struct shared_ptr : base<Self> {
     }
 
     template <typename T>
-        requires(smart_ptr::detail::has_pointer_null_wire_v<false, true, T> && !smart_ptr::detail::has_pointer_null_wire_v<true, false, T>)
+        requires(smart_ptr::detail::has_pointer_null_wire_v<false, true, T, Self> &&
+                 !smart_ptr::detail::has_pointer_null_wire_v<true, false, T, Self>)
     void encode(const std::optional<T> &) {
         static_assert(always_false<T>::value,
                       "std::optional<T> cannot contain a smart pointer null state because both empty states use CBOR null");
     }
 
     template <typename T>
-        requires(smart_ptr::detail::has_pointer_null_wire_v<false, true, T> && !smart_ptr::detail::has_pointer_null_wire_v<true, false, T>)
+        requires(smart_ptr::detail::has_pointer_null_wire_v<false, true, T, Self> &&
+                 !smart_ptr::detail::has_pointer_null_wire_v<true, false, T, Self>)
     [[nodiscard]] status_code decode(std::optional<T> &, major_type, std::byte) {
         static_assert(always_false<T>::value,
                       "std::optional<T> cannot contain a smart pointer null state because both empty states use CBOR null");

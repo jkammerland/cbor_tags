@@ -61,6 +61,9 @@ allocation source.
 `T` must be default-initializable for decoding and must not itself accept CBOR
 `null`. For example, `std::unique_ptr<std::optional<int>>` is rejected because
 the same `null` item could mean either an empty pointer or an empty optional.
+An untagged aggregate or tuple with just one member has the same wire shape
+as that member. Wrapping the optional this way leaves the ambiguity in place.
+A tag or a multi-member array distinguishes the pointee from an empty pointer.
 
 ## Shared Ownership
 
@@ -392,8 +395,8 @@ For major type 7, exact alternatives such as `bool`, `nullptr_t`, and
 pointer-null are selected before the `simple` catch-all, regardless of variant
 order.
 
-An ordinary `std::optional` cannot directly contain a smart pointer. Both the
-empty optional and the empty pointer would encode as CBOR `null`. A named-map
+An ordinary `std::optional` cannot contain a smart pointer directly or through
+an untagged one-member group. Both empty states encode as CBOR `null`. A named-map
 field can still distinguish an omitted optional field from a present field
 whose pointer value is `null`.
 

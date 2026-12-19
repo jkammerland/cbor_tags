@@ -1,6 +1,7 @@
 #include "smart_ptr_scope_ref_test.h"
 #include "test_util.h"
 
+#include <array>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/codec/shared_ptr.h>
@@ -15,6 +16,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -122,6 +124,13 @@ struct partial_record {
 struct single_field_record {
     std::uint64_t value{};
 };
+
+struct custom_nullable_member {
+    std::optional<int> item;
+};
+
+template <typename Encoder> auto encode(Encoder &enc, const custom_nullable_member &value) { return enc(wrap_as_array{value.item}); }
+template <typename Decoder> auto decode(Decoder &dec, custom_nullable_member &&value) { return dec(wrap_as_array{value.item}); }
 
 struct tagged_record {
     static_tag<42> cbor_tag;
@@ -484,6 +493,10 @@ template <typename T> std::vector<std::byte> encode_unique(const std::unique_ptr
 
 } // namespace smart_ptr_test
 
+template <> struct cbor::tags::cddl::wire_type<smart_ptr_test::custom_nullable_member> {
+    using type = std::array<std::optional<int>, 1>;
+};
+
 TEST_CASE("application shared pointer overload selects derived types with RTTI") {
     using namespace smart_ptr_test::rtti_polymorphism;
 
@@ -769,6 +782,72 @@ TEST_CASE("unique_ptr wire interoperates with optional values") {
     REQUIRE(pointer);
     CHECK_EQ(*pointer, 9U);
 }
+
+TEST_CASE("unique pointers distinguish tagged and array-wrapped null members from empty pointers") {
+    struct tagged {
+        static_tag<42>     cbor_tag;
+        std::optional<int> item;
+    };
+    struct pair {
+        std::optional<int> item;
+        int                count{};
+    };
+    const auto first  = std::make_unique<tagged>();
+    const auto second = std::make_unique<pair>(pair{std::nullopt, 7});
+
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::unique_ptr>(bytes)(first, second));
+
+    std::unique_ptr<tagged> received_first;
+    std::unique_ptr<pair>   received_second;
+    REQUIRE(make_decoder<codec::unique_ptr>(bytes)(received_first, received_second));
+    REQUIRE(received_first);
+    CHECK_FALSE(received_first->item);
+    REQUIRE(received_second);
+    CHECK_FALSE(received_second->item);
+    CHECK(received_second->count == 7);
+}
+
+TEST_CASE("unique pointer null checks respect a customized aggregate wire type") {
+    using record     = smart_ptr_test::custom_nullable_member;
+    const auto sent  = std::make_unique<record>();
+    const auto bytes = smart_ptr_test::encode_unique(sent);
+
+    std::unique_ptr<record> received;
+    REQUIRE(make_decoder<codec::unique_ptr>(bytes)(received));
+    REQUIRE(received);
+    CHECK_FALSE(received->item);
+
+    std::string schema;
+    std::string expected_schema;
+    cddl::schema_to<std::unique_ptr<record>>(schema);
+    cddl::schema_to<std::unique_ptr<std::array<std::optional<int>, 1>>>(expected_schema);
+    CHECK(schema == expected_schema);
+}
+
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+TEST_CASE("optional named fields distinguish omitted labels from empty pointers inside tuples") {
+    struct record {
+        std::optional<std::tuple<std::unique_ptr<int>>> item;
+    };
+    record sent;
+    sent.item.emplace();
+
+    std::vector<std::byte> bytes;
+    auto                   encoder = make_encoder<codec::unique_ptr>(bytes);
+    REQUIRE(encoder(as_named_map{sent}));
+    sent.item.reset();
+    REQUIRE(encoder(as_named_map{sent}));
+
+    record received;
+    auto   decoder = make_decoder<codec::unique_ptr>(bytes);
+    REQUIRE(decoder(as_named_map{received}));
+    REQUIRE(received.item);
+    CHECK_FALSE(std::get<0>(*received.item));
+    REQUIRE(decoder(as_named_map{received}));
+    CHECK_FALSE(received.item);
+}
+#endif
 
 TEST_CASE("unique_ptr codec delegates aggregate pointees to composed codecs") {
     const auto value = std::make_unique<smart_ptr_test::custom_record>(smart_ptr_test::custom_record{42U});

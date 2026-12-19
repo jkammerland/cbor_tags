@@ -145,13 +145,7 @@ template <typename Decoder, typename T>
         const auto    status = cbor::tags::detail::decode_tag_argument(dec, additional_info, tag);
         return status == status_code::success ? dec.decode(value, tag) : status;
     } else if constexpr (IsAggregate<T> || IsUntaggedTuple<T>) {
-        auto &&tuple = [&]() -> decltype(auto) {
-            if constexpr (IsAggregate<T>) {
-                return to_tuple(value);
-            } else {
-                return (value);
-            }
-        }();
+        auto &&tuple                 = pointer_group_members(value);
         using tuple_type             = std::remove_cvref_t<decltype(tuple)>;
         constexpr auto element_count = std::tuple_size_v<tuple_type>;
         constexpr bool wrapped_group = element_count > 1U && Decoder::options::wrap_groups;
@@ -193,7 +187,7 @@ template <typename Pointer> void reset_pointer_to_new(Pointer &value) {
 template <typename Decoder, UniquePointer Pointer>
 [[nodiscard]] status_code decode_unique_pointer(Decoder &dec, Pointer &value, major_type major, std::byte additional_info) {
     using element_type = pointer_element_t<Pointer>;
-    static_assert(!known_null_wire_v<element_type>, "unique pointer cannot decode a pointee that also has a CBOR null state");
+    static_assert(!known_null_wire_v<element_type, Decoder>, "unique pointer cannot decode a pointee that also has a CBOR null state");
 
     if (major == major_type::Simple && additional_info == static_cast<std::byte>(SimpleType::Null)) {
         value.reset();
@@ -207,7 +201,7 @@ template <typename Decoder, UniquePointer Pointer>
 template <typename Decoder, UniquePointer Pointer>
 [[nodiscard]] status_code decode_unique_pointer_tag(Decoder &dec, Pointer &value, std::uint64_t tag) {
     using element_type = pointer_element_t<Pointer>;
-    static_assert(!known_null_wire_v<element_type>, "unique pointer cannot decode a pointee that also has a CBOR null state");
+    static_assert(!known_null_wire_v<element_type, Decoder>, "unique pointer cannot decode a pointee that also has a CBOR null state");
 
     if constexpr (IsTag<element_type>) {
         reset_pointer_to_new(value);
@@ -225,7 +219,8 @@ template <typename Decoder, typename T> consteval bool unique_variant_alternativ
 
     if constexpr (UniquePointer<type>) {
         return std::default_initializable<type> && std::default_initializable<pointer_element_t<type>> &&
-               !known_null_wire_v<pointer_element_t<type>> && unique_variant_alternative_supported<Decoder, pointer_element_t<type>>();
+               !known_null_wire_v<pointer_element_t<type>, Decoder> &&
+               unique_variant_alternative_supported<Decoder, pointer_element_t<type>>();
     } else if constexpr (IsVariant<type>) {
         return cbor::tags::detail::with_variant_alternatives<type>(
             []<typename... Ts>() { return (unique_variant_alternative_supported<Decoder, Ts>() && ...); });
