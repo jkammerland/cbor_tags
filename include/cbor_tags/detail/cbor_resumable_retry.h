@@ -82,8 +82,12 @@ struct decoder_without_codecs<decoder<Buffer, Options, Mixins...>> {
 // A codec can accept a value through a conversion even when the exact-form
 // probe reports a core overload.
 template <typename Transcoder, typename T, payload_decode_context Context> consteval bool resumable_decode_ends_in_codec() {
-    using core          = typename decoder_without_codecs<Transcoder>::type;
-    constexpr auto form = Context == payload_decode_context::tag ? Context : payload_decode_context::header;
+    using core = typename decoder_without_codecs<Transcoder>::type;
+    // Only the generic direct forwarder can require a conversion-only
+    // header codec. Enums and tag wrappers already have core overloads.
+    constexpr auto form = Context == payload_decode_context::direct || Context == payload_decode_context::temporary
+                              ? payload_decode_context::const_header
+                              : Context;
     return CanDecodeInContext<Transcoder, T, form> && !CanDecodeInContext<core, T, form>;
 }
 
@@ -99,7 +103,7 @@ consteval bool conversion_decode_retry_allowed() {
         using argument = std::conditional_t<Context == payload_decode_context::temporary, T &&, T &>;
         if constexpr ((Context == payload_decode_context::direct || Context == payload_decode_context::temporary) &&
                       (ForwardsToHeader<payload_decoder_overload_probe<Transcoder, Codecs>, argument> && ...))
-            return payload_decode_context::header;
+            return payload_decode_context::const_header;
         else
             return Context;
     }();

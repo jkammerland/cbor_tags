@@ -13,7 +13,7 @@
 
 namespace cbor::tags::detail {
 
-enum class payload_decode_context { direct, temporary, header, tag, indefinite };
+enum class payload_decode_context { direct, temporary, header, const_header, tag, indefinite };
 template <payload_decode_context Context> using payload_context = std::integral_constant<payload_decode_context, Context>;
 template <typename T, payload_decode_context Context, bool CoreOnly> struct payload_visit {};
 template <typename Self> inline constexpr bool payload_is_decoder = requires { typename Self::input_buffer_type; };
@@ -63,23 +63,24 @@ template <typename Codec, typename T>
 concept CanDecodeRvalue = requires(Codec &codec, T &value) { codec.decode(std::move(value)); };
 template <typename Codec, typename T>
 concept CanDecodeDirect = requires(Codec &codec, T &value) { codec.decode(value); };
-template <typename Codec, typename T>
-concept CanDecodeHeader =
-    requires(Codec &codec, T &value, const major_type major, const std::byte info) { codec.decode(value, major, info); };
+template <typename Codec, typename T, typename Major = major_type, typename Info = std::byte>
+concept CanDecodeHeader = requires(Codec &codec, T &value, Major major, Info info) { codec.decode(value, major, info); };
 template <typename Codec, typename T>
 concept CanDecodeTag = requires(Codec &codec, T &value, std::uint64_t tag) { codec.decode(value, tag); };
 
 template <typename Codec, typename T, payload_decode_context Context>
-concept CanDecodeInContext = (Context == payload_decode_context::tag && CanDecodeTag<Codec, T>) ||
-                             (Context == payload_decode_context::header && CanDecodeHeader<Codec, T>) ||
-                             (Context == payload_decode_context::direct && CanDecodeDirect<Codec, T>) ||
-                             (Context == payload_decode_context::temporary && CanDecodeRvalue<Codec, T>);
+concept CanDecodeInContext =
+    (Context == payload_decode_context::tag && CanDecodeTag<Codec, T>) ||
+    (Context == payload_decode_context::header && CanDecodeHeader<Codec, T>) ||
+    (Context == payload_decode_context::const_header && CanDecodeHeader<Codec, T, const major_type, const std::byte>) ||
+    (Context == payload_decode_context::direct && CanDecodeDirect<Codec, T>) ||
+    (Context == payload_decode_context::temporary && CanDecodeRvalue<Codec, T>);
 
 // A one-argument decode can forward the named destination to the header overload.
 template <typename Codec, typename T, payload_decode_context Context>
 concept CanDecodeFrom =
-    CanDecodeInContext<Codec, T, Context> ||
-    ((Context == payload_decode_context::direct || Context == payload_decode_context::temporary) && CanDecodeHeader<Codec, T>);
+    CanDecodeInContext<Codec, T, Context> || ((Context == payload_decode_context::direct || Context == payload_decode_context::temporary) &&
+                                              CanDecodeHeader<Codec, T, const major_type, const std::byte>);
 
 template <typename Self, typename Probe, typename Argument>
 concept DirectPayloadDecoder = requires(Self &self, Probe &codec) {

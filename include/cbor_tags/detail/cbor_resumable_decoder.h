@@ -44,7 +44,8 @@ template <typename T, payload_decode_context Context> struct resume_context_valu
     T &value;
 
     template <typename Decoder> expected<void, status_code> decode(Decoder &decoder) {
-        const auto [major, info] = decoder.read_initial_byte();
+        // Match decode_after_header's mutable local copies.
+        auto [major, info] = decoder.read_initial_byte();
         status_code status;
         if constexpr (Context == payload_decode_context::tag) {
             std::uint64_t tag{};
