@@ -948,7 +948,9 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 }
             }
 
-            status = co_await named_map_entry(object, seen);
+            // An indefinite map checks for a break before dispatching the key.
+            status = header.indefinite ? co_await named_map_entry<payload_decode_context::header>(object, seen)
+                                       : co_await named_map_entry<payload_decode_context::direct>(object, seen);
             if (status != status_code::success)
                 co_return status;
         }
@@ -956,19 +958,22 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         co_return validate_required_named_members(object, seen) ? status_code::success : status_code::unexpected_group_size;
     }
 
-    template <typename Object, typename Seen> resumable<status_code> named_map_entry(Object &object, Seen &seen) {
+    template <payload_decode_context Context, typename Object, typename Seen>
+    resumable<status_code> named_map_entry(Object &object, Seen &seen) {
         using object_type = std::remove_cvref_t<Object>;
 
         // The key lives in this frame until its value has been decoded.
         std::string key;
         status_code status;
-        if constexpr (named_flattened_extension_count<object_type>() == 0) {
-            // Reject a key that can't match before reserving its declared length.
+        if constexpr (named_flattened_extension_count<object_type>() == 0 &&
+                      select_decode_route<std::string, Context>() == decode_route::structural &&
+                      !plain_codec_skipped<std::string, Context>()) {
+            // Only the built-in decoder guarantees that the key length is unchanged.
             status = co_await container(key, 0, named_longest_fixed_key<object_type>());
             if (status == status_code::size_limit_exceeded)
                 co_return status_code::unexpected_group_size;
         } else
-            status = co_await item(key);
+            status = co_await item<std::string, Context>(key);
         if (status != status_code::success)
             co_return status;
 
@@ -1060,7 +1065,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             using key_type = typename extension_type::key_type;
 
             // Resumable input is never contiguous, so a borrowed key can't point into it.
-            if constexpr (is_basic_string_view_v<key_type>) {
+            if constexpr (IsConstTextView<key_type>) {
                 status = status_code::contiguous_view_on_non_contiguous_data;
             } else {
                 auto extension_key = make_decode_value_for<key_type>(field.value_);
