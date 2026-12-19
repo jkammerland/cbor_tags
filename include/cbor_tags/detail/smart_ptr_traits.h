@@ -181,7 +181,13 @@ template <typename T> consteval bool wire_matches_null() {
     using type = std::remove_cvref_t<T>;
     if constexpr (SmartPointer<type>) {
         return true;
+    } else if constexpr (TransparentPointerGroup<type>) {
+        return wire_matches_null<pointer_group_member_t<type>>();
+    } else if constexpr (IsVariant<type>) {
+        return cbor::tags::detail::with_variant_alternatives<type>([]<typename... Ts>() { return (wire_matches_null<Ts>() || ...); });
     } else {
+        // Only exact null alternatives compete with a pointer. The simple
+        // catch-all is considered after all exact matches.
         using one_type_variant = std::variant<type>;
         constexpr auto mapping = valid_concept_mapping_array_v<one_type_variant>;
         return mapping[cbor::tags::detail::MajorIndex::Null] != 0U;

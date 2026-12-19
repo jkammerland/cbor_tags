@@ -995,6 +995,23 @@ TEST_CASE("unique pointer variant prefers exact simple values over simple catch-
     CHECK_FALSE(std::get<1>(decoded_null));
 }
 
+TEST_CASE("unique pointer null takes priority over a wrapped simple catch-all") {
+    using choice = std::variant<std::tuple<simple>, std::unique_ptr<bool>>;
+    const choice empty{std::unique_ptr<bool>{}};
+    const choice other{std::tuple{simple{7}}};
+
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::unique_ptr>(bytes)(empty, other));
+
+    choice first;
+    choice second;
+    REQUIRE(make_decoder<codec::unique_ptr>(bytes)(first, second));
+    REQUIRE(first.index() == 1U);
+    CHECK_FALSE(std::get<1>(first));
+    REQUIRE(second.index() == 0U);
+    CHECK(std::get<0>(std::get<0>(second)) == simple{7});
+}
+
 TEST_CASE("unique_ptr decode keeps terminal partial pointee state") {
     const auto value = std::make_unique<smart_ptr_test::partial_record>(smart_ptr_test::partial_record{.first = 7U, .second = "Ada"});
     auto       bytes = smart_ptr_test::encode_unique(value);

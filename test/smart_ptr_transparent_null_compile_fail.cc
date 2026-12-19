@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 using namespace cbor::tags;
@@ -22,6 +23,12 @@ using value_type = std::unique_ptr<box>;
 using value_type = std::unique_ptr<std::tuple<std::optional<int>>>;
 #elif defined(SMART_PTR_OPTIONAL)
 using value_type = std::optional<std::tuple<std::unique_ptr<int>>>;
+#elif defined(SMART_PTR_VARIANT)
+// The alternatives overlap only on null, since the non-null values are int and bool.
+struct wrapper {
+    std::optional<bool> item;
+};
+using value_type = std::variant<std::unique_ptr<int>, wrapper>;
 #else
 #error Select a transparent group.
 #endif

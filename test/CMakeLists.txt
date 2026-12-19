@@ -947,6 +947,13 @@ foreach(SHAPE IN ITEMS AGGREGATE TUPLE OPTIONAL)
   endforeach()
 endforeach()
 
+foreach(OPERATION IN ITEMS DECODE CDDL)
+  string(TOLOWER "smart_ptr_transparent_null_variant_${OPERATION}_compile_fails" TEST_NAME)
+  add_smart_ptr_cddl_compile_fail_test(${TEST_NAME} smart_ptr_transparent_null_compile_fail.cc
+                                      "[Pp]ointer variant alternatives overlap on the CBOR wire")
+  target_compile_definitions(${TEST_NAME} PRIVATE SMART_PTR_VARIANT SMART_PTR_${OPERATION})
+endforeach()
+
 add_executable(smart_ptr_optional_pointer_compile_fails EXCLUDE_FROM_ALL smart_ptr_optional_pointer_compile_fail.cc)
 target_link_libraries(smart_ptr_optional_pointer_compile_fails PRIVATE cbor::tags)
 add_test(
