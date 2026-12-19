@@ -1050,6 +1050,7 @@ pattern.
 | Mode | Configuration | Third-party consumer dependencies |
 |---|---|---|
 | C++20 (default) | No additional options | fmt 11.0.2+, nameof 0.10.4+ |
+| C++20 encode/decode core | `CBOR_TAGS_CORE_ONLY=ON` | None |
 | C++23 | `CBOR_TAGS_USE_STD_EXPECTED=ON` | fmt 11.0.2+, nameof 0.10.4+ |
 | C++26 STL-only | `CBOR_TAGS_STL_ONLY=ON` | None |
 
@@ -1075,11 +1076,13 @@ QNX SDP 8 cross-compilation is documented in the [QNX guide](doc/qnx.md).
 
 ## 📦 Installation
 
-CMake looks for installed fmt and nameof packages first. For source builds,
-it can download missing dependencies. To require installed packages, set
-`CBOR_TAGS_OFFLINE=ON` before adding the library to your project.
+The full `cbor::tags` target includes diagnostic output and CDDL generation.
+For C++20 encoding and decoding without fmt or nameof, set
+`CBOR_TAGS_CORE_ONLY=ON` and link to `cbor::core`.
 
-C++20/C++23 with FetchContent:
+CMake checks for installed packages before downloading missing dependencies.
+Set `CBOR_TAGS_OFFLINE=ON` to require installed packages when adding a local
+source tree. To fetch the full library with CMake, use FetchContent.
 
 ```cmake
 set(CMAKE_CXX_STANDARD 20)
@@ -1131,17 +1134,21 @@ cmake --build build
 cmake --install build --prefix "$HOME/.local"
 ```
 
-Use this installation prefix when [configuring your application](#-cmake-integration).
-Omit `--prefix` to install to CMake's default location. The default C++20
-expected backend is included in the installed headers.
+For a core-only installation, add `-DCBOR_TAGS_CORE_ONLY=ON` to the configure
+command. The core includes the C++20 expected backend and built-in aggregate
+reflection. Optional debug logging with `CBOR_TAGS_DEBUG=ON` requires fmt in
+C++20. Generating a custom reflection header needs fmt only at build time.
 
-Offline mode supports the CLI, reflection generator and installed optional
-backends. Missing packages fail at configure time. Tests, benchmarks and the
-clang-tidy target fetch development dependencies and require online mode.
+Use the installation prefix when [configuring your application](#-cmake-integration).
+Omit `--prefix` to install to CMake's default location.
+
+Offline mode supports the full library, CLI, reflection generator and installed
+optional backends. Missing packages fail at configure time. Tests, benchmarks
+and the clang-tidy target fetch development dependencies and require online mode.
 Release packaging with `CBOR_TAGS_ENABLE_CPACK` or `CBOR_TAGS_ENABLE_SBOM`
 also needs the installed `target_install_package` 7.1.0 package when offline.
 
-C++23 `std::expected` return backend:
+For C++23 applications using `std::expected`, select that backend at configure time.
 
 ```bash
 cmake -B build \
@@ -1151,7 +1158,7 @@ cmake -B build \
   -DCBOR_TAGS_USE_STD_EXPECTED=ON
 ```
 
-C++26 STL-only package, with no third-party consumer dependencies:
+For the full API without third-party dependencies, use the C++26 STL-only preset.
 
 ```bash
 cmake --preset=release-cxx26-stl-only
@@ -1160,10 +1167,11 @@ cmake --install build/release-cxx26-stl-only
 ```
 
 This mode requires a compiler with C++26 static reflection support. The current
-CI path uses GCC on Fedora with `-std=gnu++26 -freflection`. Installed consumers
-link only `cbor::tags`; no third-party package is exported.
+CI path uses GCC on Fedora with `-std=gnu++26 -freflection`.
 
-Package-manager opt-in examples:
+### Package managers
+
+Conan and vcpkg provide options for the full library.
 
 ```bash
 conan install . -o cbor-tags/*:std_expected=True -s compiler.cppstd=23
@@ -1177,13 +1185,25 @@ vcpkg install --x-feature=magic-enum-names
 vcpkg install --x-feature=cwt-openssl
 ```
 
-The package features install the optional dependencies; still configure
-`cbor_tags` with the matching CMake option when building an enabled install.
+When using vcpkg to install optional dependencies, configure `cbor_tags`
+with the matching CMake option.
 
 ## 💡 CMake Integration
 
-For an [installed package](#install-a-cmake-package), use the exported
-`cbor::tags` target in your application's `CMakeLists.txt`.
+Both full and core-only [CMake installations](#install-a-cmake-package)
+provide a `core` component for encoding, decoding and codecs. Requesting this
+component loads only the dependencies of enabled core features such as
+Boost.PFR.
+
+```cmake
+find_package(cbor_tags CONFIG REQUIRED COMPONENTS core)
+
+add_executable(my_target main.cpp)
+target_link_libraries(my_target PRIVATE cbor::core)
+```
+
+For diagnostic output, CDDL generation or the CWT targets, use the full
+installation. The default package lookup loads all configured dependencies.
 
 ```cmake
 find_package(cbor_tags REQUIRED)

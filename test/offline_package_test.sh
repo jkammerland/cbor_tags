@@ -49,3 +49,27 @@ expect_configure_failure missing-magic 'find_package for module magic_enum' \
 expect_configure_failure missing-openssl 'find_package for module OpenSSL' \
     -DCBOR_TAGS_ENABLE_CWT_OPENSSL=ON -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
 expect_configure_failure development 'CBOR_TAGS_OFFLINE cannot download' -DCBOR_TAGS_BUILD_TESTS=ON
+
+expect_configure_failure debug-needs-fmt 'find_package for module fmt' \
+    -DCBOR_TAGS_CORE_ONLY=ON -DCBOR_TAGS_DEBUG=ON -DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON
+expect_configure_failure core-cli 'require CBOR_TAGS_CORE_ONLY=OFF' \
+    -DCBOR_TAGS_CORE_ONLY=ON -DCBOR_TAGS_BUILD_CLI=ON
+
+# Neither producing nor consuming the default C++20 core needs fmt or nameof.
+cmake -S "$source_dir" -B "$work/core" -DCBOR_TAGS_OFFLINE=ON \
+    -DCBOR_TAGS_CORE_ONLY=ON -DCBOR_TAGS_INSTALL=ON \
+    -DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON -DCMAKE_DISABLE_FIND_PACKAGE_nameof=ON
+cmake --build "$work/core"
+cmake --install "$work/core" --prefix "$work/core-prefix"
+
+# Consume both installations from clean projects and compile the core headers once.
+consume_core() {
+    local prefix="$1" check_headers="$2"
+    cmake -S "$source_dir/test/consumer/core" -B "$work/$prefix-consumer" \
+        -DCMAKE_PREFIX_PATH="$work/$prefix" -DCHECK_PUBLIC_HEADERS="$check_headers"
+    cmake --build "$work/$prefix-consumer"
+    "$work/$prefix-consumer/core_consumer"
+}
+
+consume_core core-prefix ON
+consume_core prefix OFF

@@ -1,18 +1,38 @@
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-set(CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS cbor_tags_cwt)
-if(TARGET cbor_tags_cwt_openssl)
-  list(APPEND CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS cbor_tags_cwt_openssl)
+set(CBOR_TAGS_CONFIG_DIR "${CMAKE_INSTALL_DATADIR}/cmake/cbor_tags")
+if(CBOR_TAGS_CORE_ONLY)
+  set(CBOR_TAGS_PACKAGE_TARGET cbor_tags_core)
+else()
+  # Importing just the core must not create targets with unresolved dependencies.
+  install(TARGETS cbor_tags_core EXPORT cbor_tagsCore FILE_SET HEADERS COMPONENT Development)
+  install(EXPORT cbor_tagsCore FILE cbor_tagsCoreTargets.cmake NAMESPACE cbor::
+          DESTINATION "${CBOR_TAGS_CONFIG_DIR}" COMPONENT Development)
+
+  set(CBOR_TAGS_PACKAGE_TARGET cbor_tags)
+  set(CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS cbor_tags_cwt)
+  if(TARGET cbor_tags_cwt_openssl)
+    list(APPEND CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS cbor_tags_cwt_openssl)
+  endif()
 endif()
 
-# Emit only the dependencies enabled in this package.
-set(CBOR_TAGS_DEPENDENCIES "")
-if(NOT CBOR_TAGS_STL_ONLY)
-  string(APPEND CBOR_TAGS_DEPENDENCIES "find_dependency(fmt CONFIG)\nfind_dependency(nameof CONFIG)\n")
-endif()
+# Emit only the dependencies enabled in this package. The generated debug
+# header and named reflection affect all users of the encoder and decoder.
+set(CBOR_TAGS_CORE_DEPENDENCIES "")
 if(CBOR_TAGS_USE_BOOST_PFR_NAMES)
-  string(APPEND CBOR_TAGS_DEPENDENCIES "find_dependency(Boost 1.84 CONFIG)\n")
+  string(APPEND CBOR_TAGS_CORE_DEPENDENCIES "find_dependency(Boost 1.84 CONFIG)\n")
+endif()
+if(CBOR_TAGS_DEBUG AND NOT CBOR_TAGS_STL_ONLY)
+  string(APPEND CBOR_TAGS_CORE_DEPENDENCIES "find_dependency(fmt CONFIG)\n")
+endif()
+
+set(CBOR_TAGS_DEPENDENCIES "")
+if(NOT CBOR_TAGS_STL_ONLY AND NOT CBOR_TAGS_CORE_ONLY)
+  if(NOT CBOR_TAGS_DEBUG)
+    string(APPEND CBOR_TAGS_DEPENDENCIES "find_dependency(fmt CONFIG)\n")
+  endif()
+  string(APPEND CBOR_TAGS_DEPENDENCIES "find_dependency(nameof CONFIG)\n")
 endif()
 if(CBOR_TAGS_USE_MAGIC_ENUM_NAMES)
   string(APPEND CBOR_TAGS_DEPENDENCIES "find_dependency(magic_enum 0.9.7 CONFIG)\n")
@@ -39,16 +59,17 @@ if(CBOR_TAGS_ENABLE_CPACK OR CBOR_TAGS_ENABLE_SBOM)
   endif()
 
   target_install_package(
-    cbor_tags NAMESPACE cbor:: ALIAS_NAME tags
+    ${CBOR_TAGS_PACKAGE_TARGET} NAMESPACE cbor:: EXPORT_NAME cbor_tags
     CONFIG_TEMPLATE "${CMAKE_CURRENT_LIST_DIR}/cbor_tagsConfig.cmake.in"
     ADDITIONAL_TARGETS ${CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS})
+  # A parent project may defer generation until our dependency variables
+  # have gone out of scope. Emit the config in the directory that owns them.
+  finalize_package(EXPORT_NAME cbor_tags)
   return()
 endif()
 
 # Ordinary installs need only CMake and share the release package config.
-set(CBOR_TAGS_CONFIG_DIR "${CMAKE_INSTALL_DATADIR}/cmake/cbor_tags")
-set_target_properties(cbor_tags PROPERTIES EXPORT_NAME tags)
-install(TARGETS cbor_tags ${CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS}
+install(TARGETS ${CBOR_TAGS_PACKAGE_TARGET} ${CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS}
         EXPORT cbor_tags FILE_SET HEADERS COMPONENT Development)
 install(EXPORT cbor_tags FILE cbor_tagsTargets.cmake NAMESPACE cbor::
         DESTINATION "${CBOR_TAGS_CONFIG_DIR}" COMPONENT Development)
