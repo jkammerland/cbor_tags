@@ -11,7 +11,7 @@ template <typename Self> struct unique_ptr : base<Self> {
 
     template <smart_ptr::IsUniquePointer Pointer> void encode(const Pointer &value) {
         using element_type = smart_ptr::detail::pointer_element_t<Pointer>;
-        static_assert(!smart_ptr::detail::known_null_wire_v<element_type, Self>,
+        static_assert(!smart_ptr::detail::known_null_wire_v<decltype(*value), Self>,
                       "unique pointer cannot encode a pointee that also has a CBOR null state");
         static_assert(smart_ptr::detail::encodes_one_cbor_item<typename Self::options, element_type>(),
                       "smart pointer pointee must encode exactly one CBOR item");

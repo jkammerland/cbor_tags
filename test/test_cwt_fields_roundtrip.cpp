@@ -30,10 +30,13 @@ struct number {
     int value{};
 };
 struct marker {};
+struct mutable_marker {};
 
 template <typename Self> struct codec : cbor::tags::codec::base<Self> {
     using cbor::tags::codec::base<Self>::encode;
     using cbor::tags::codec::base<Self>::decode;
+
+    void encode(mutable_marker &) { static_cast<Self &>(*this).encode(7U); }
 
     void        encode(const marker &) { static_cast<Self &>(*this).encode(true); }
     status_code decode(marker &) {
@@ -90,6 +93,26 @@ TEST_SUITE("roundtrip/cwt") {
         REQUIRE(decoder(destination));
         CHECK(second.has_value());
         CHECK(decoder.tell() == buffer.end());
+    }
+
+    TEST_CASE("field maps preserve mutable bindings and explicit array elements") {
+        custom_field_test::mutable_marker                required;
+        std::optional<custom_field_test::mutable_marker> optional{std::in_place};
+        unsigned                                         x{12};
+        auto                                             values = wrap_as_array{x};
+        auto                                             empty  = wrap_as_array{};
+        const auto source = cwt::fields(cwt::field<1>(required), cwt::field<2>(optional), cwt::field<3>(values), cwt::field<4>(empty));
+
+        std::vector<std::byte> buffer;
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::codec>(buffer)(source));
+
+        unsigned first{}, second{}, third{};
+        auto     array       = wrap_as_array{third};
+        auto     destination = cwt::fields(cwt::field<1>(first), cwt::field<2>(second), cwt::field<3>(array), cwt::field<4>(empty));
+        REQUIRE(make_decoder<codec::cwt>(buffer)(destination));
+        CHECK_EQ(first, 7U);
+        CHECK_EQ(second, 7U);
+        CHECK_EQ(third, 12U);
     }
 
     TEST_CASE("custom fields retain the active codec pack") {

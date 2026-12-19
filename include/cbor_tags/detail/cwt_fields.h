@@ -9,21 +9,27 @@
 
 namespace cbor::tags::cwt::detail {
 
-// Optional bindings control label presence. A present field dispatches its
-// underlying value directly, including any codec selected for that value.
+// A binding keeps the caller's reference, even in a const map. Probe the
+// argument that the codec receives when an optional field is present.
+template <typename Self, typename Argument> consteval bool field_payload_is_item() {
+    if constexpr (tags::detail::BoundEncoderOverride<Self, Argument>)
+        return true;
+    else
+        return tags::detail::codec_payload_encodes_one_item<Self, Argument>();
+}
+
 template <typename Self, typename Value> consteval bool field_encodes_one_item() {
-    if constexpr (field_optional<Value>) {
-        return tags::detail::codec_payload_encodes_one_item<Self, typename Value::value_type>();
-    } else {
-        return tags::detail::codec_payload_encodes_one_item<Self, Value>();
-    }
+    if constexpr (field_optional<std::remove_cvref_t<Value>>)
+        return field_payload_is_item<Self, decltype(*std::declval<Value>())>();
+    else
+        return field_payload_is_item<Self, Value>();
 }
 
 template <typename Encoder, typename Map> void encode_fields(Encoder &enc, const Map &map) {
     std::uint64_t size{};
     for_each_field(map, [&](const auto &binding) {
         using Value = std::remove_cvref_t<decltype(*binding.value)>;
-        static_assert(field_encodes_one_item<Encoder, Value>(), "CWT field value must encode exactly one CBOR item");
+        static_assert(field_encodes_one_item<Encoder, decltype(*binding.value)>(), "CWT field value must encode exactly one CBOR item");
 
         if constexpr (field_optional<Value>) {
             size += binding.value->has_value();
@@ -110,7 +116,7 @@ status_code decode_fields(Decoder &dec, field_map<Bindings...> &map, major_type 
         for_each_field(map, [&](auto &binding) {
             using Binding = std::remove_cvref_t<decltype(binding)>;
             using Value   = std::remove_cvref_t<decltype(*binding.value)>;
-            static_assert(field_encodes_one_item<Decoder, Value>(), "CWT field value must decode exactly one CBOR item");
+            static_assert(field_encodes_one_item<Decoder, decltype(*binding.value)>(), "CWT field value must decode exactly one CBOR item");
 
             const auto expected_label = Binding::label_value();
             bool       same{};

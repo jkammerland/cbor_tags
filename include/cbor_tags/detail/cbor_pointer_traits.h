@@ -109,8 +109,9 @@ template <typename T, typename Self = void> consteval bool has_known_null_wire_i
         return true;
     } else if constexpr (IsVariant<type>) {
         return with_variant_alternatives<type>([]<typename... Ts>() { return (has_known_null_wire_impl<Ts, Self>() || ...); });
-    } else if constexpr (TransparentPointerGroup<type, Self>) {
-        return has_known_null_wire_impl<pointer_group_member_t<type>, Self>();
+    } else if constexpr (TransparentPointerGroup<type, Self> && !BoundEncoderOverride<Self, T>) {
+        using member = std::remove_cvref_t<pointer_group_member_t<type>>;
+        return has_known_null_wire_impl<member, Self>();
     } else {
         return false;
     }

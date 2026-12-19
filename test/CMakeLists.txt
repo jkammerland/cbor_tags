@@ -408,7 +408,8 @@ foreach(STORAGE IN ITEMS OWNED VIEW)
   endforeach()
 endforeach()
 foreach(CASE IN ITEMS DUPLICATE TEMPORARY BOOLEAN MISSING_ENCODER MISSING_DECODER
-                      EMPTY_ENCODER EMPTY_DECODER OPTIONAL_EMPTY_ENCODER OPTIONAL_EMPTY_DECODER)
+                      EMPTY_ENCODER EMPTY_DECODER OPTIONAL_EMPTY_ENCODER OPTIONAL_EMPTY_DECODER
+                      ARRAY_HEADER_ENCODER ARRAY_HEADER_DECODER WRAPPED_EMPTY_ENCODER WRAPPED_EMPTY_DECODER)
   string(TOLOWER "cwt_fields_${CASE}_compile_fails" TEST_NAME)
   add_executable(${TEST_NAME} EXCLUDE_FROM_ALL cwt_fields_compile_fail.cc)
   target_compile_definitions(${TEST_NAME} PRIVATE CWT_FIELDS_${CASE})
@@ -417,7 +418,7 @@ foreach(CASE IN ITEMS DUPLICATE TEMPORARY BOOLEAN MISSING_ENCODER MISSING_DECODE
     set(DIAGNOSTIC "CWT fields require unique labels")
   elseif(CASE MATCHES "MISSING")
     set(DIAGNOSTIC "CWT fields require codec::cwt")
-  elseif(CASE MATCHES "EMPTY")
+  elseif(CASE MATCHES "EMPTY|ARRAY_HEADER")
     set(DIAGNOSTIC "CWT field value must (encode|decode) exactly one CBOR item")
   else()
     # MSVC inserts "overloaded" in the no-matching-function diagnostic.

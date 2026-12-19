@@ -125,6 +125,16 @@ struct single_field_record {
     std::uint64_t value{};
 };
 
+struct mutable_nullable_member {
+    std::optional<int> item;
+};
+
+template <typename Self> struct wrap_nullable : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    void encode(mutable_nullable_member &value) { static_cast<Self &>(*this).encode(wrap_as_array{value.item}); }
+};
+
 struct custom_nullable_member {
     std::optional<int> item;
 };
@@ -806,6 +816,16 @@ TEST_CASE("unique pointers distinguish tagged and array-wrapped null members fro
     REQUIRE(received_second);
     CHECK_FALSE(received_second->item);
     CHECK(received_second->count == 7);
+}
+
+TEST_CASE("a const unique pointer can select a mutable pointee encoder") {
+    const auto             sent = std::make_unique<smart_ptr_test::mutable_nullable_member>();
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::unique_ptr, smart_ptr_test::wrap_nullable>(bytes)(sent));
+
+    std::array<std::optional<int>, 1> received{42};
+    REQUIRE(make_decoder(bytes)(received));
+    CHECK_FALSE(received.front());
 }
 
 TEST_CASE("unique pointer null checks respect a customized aggregate wire type") {

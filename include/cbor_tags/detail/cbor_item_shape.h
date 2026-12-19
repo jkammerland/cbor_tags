@@ -46,16 +46,31 @@ template <typename Buffer, IsOptions Options, template <typename> typename... Co
 struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
     using self_type = encoder<Buffer, Options, Codecs...>;
 
-    template <typename T, typename Codec> static consteval bool accepts_codec() {
-        if constexpr (std::is_void_v<T> || !std::is_base_of_v<codec::encoder_base<self_type>, Codec>) {
+    template <typename Argument, typename Codec> static consteval bool accepts_argument() {
+        if constexpr (!std::is_base_of_v<codec::encoder_base<self_type>, Codec>) {
             return false;
         } else {
-            return encoder_selects_codec<self_type, const T &, Codec>();
+            return encoder_selects_codec<self_type, Argument, Codec>();
         }
     }
 
-    template <typename T> static consteval bool accepts() { return (accepts_codec<T, Codecs<self_type>>() || ...); }
+    template <typename Argument> static consteval bool selects_argument() {
+        return (accepts_argument<Argument, Codecs<self_type>>() || ...);
+    }
+
+    template <typename T> static consteval bool accepts() {
+        if constexpr (std::is_void_v<T>)
+            return false;
+        else
+            return selects_argument<const T &>();
+    }
 };
+
+// A pointer or field binding can expose a mutable object through a const wrapper.
+// Ordinary reflected members are encoded by const reference.
+template <typename Self, typename Argument>
+concept BoundEncoderOverride = !std::is_void_v<Self> && !payload_is_decoder<Self> && std::is_lvalue_reference_v<Argument> &&
+                               codec_payload_mixin_customization<Self>::template selects_argument<Argument>();
 
 // These probes check whether a call is well formed. Ordinary overload selection
 // also considers the competing core decoder overloads.
@@ -307,11 +322,16 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
         // Only a revisit through the same dispatch route is already checked.
         // Runtime recursion and resource policy remain caller-owned.
         return true;
-    } else if constexpr (IsAnyHeader<type> || is_static_tag_t<type>::value || is_dynamic_tag_t<type>) {
+    } else if constexpr (IsAnyHeader<type> || std::same_as<type, as_array> || std::same_as<type, as_map> || IsIndefiniteBreak<type> ||
+                         is_static_tag_t<type>::value || is_dynamic_tag_t<type>) {
         return false;
     } else if constexpr (!CoreOnly && codec_payload_has_item_customization<Self, type, Context>()) {
         // Application customizations own the item selected on this route.
         return true;
+    } else if constexpr (is_wrap_as_array<type>) {
+        // An explicit array supplies its own header, including for zero fields.
+        using fields = std::remove_cvref_t<decltype(std::declval<type>().values_)>;
+        return std::tuple_size_v<fields> == 0U || codec_group_encodes_one_item<Self, fields, 0, Parents..., visit>();
     } else if constexpr (IsOptional<type>) {
         return codec_payload_encodes_one_item<Self, typename type::value_type, Parents..., visit>(
             payload_context<payload_decode_context::header>{});
