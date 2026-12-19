@@ -188,6 +188,58 @@ template <typename Self> struct delegated_late_check : late_check<Self> {
     }
 };
 
+struct wrapped_reading {
+    static constexpr std::uint64_t cbor_tag = 100;
+    int                            value{};
+};
+
+struct direct_reading {
+    static constexpr std::uint64_t cbor_tag = 101;
+    int                            value{};
+};
+
+struct reading_prefix {};
+
+// Both candidates can suspend in a nested variant. The wrapped one must
+// first commit its tag and array header together.
+template <typename Self> struct nested_hooks : late_check<Self> {
+    using late_check<Self>::decode;
+
+    ct::status_code decode(reading_prefix &) {
+        const auto result = static_cast<Self &>(*this)(ct::static_tag<100>{}, ct::as_array{1});
+        return result ? ct::status_code::success : result.error();
+    }
+
+    ct::resumable<ct::status_code> resumable_decode(wrapped_reading &record) {
+        reading_prefix prefix;
+        const auto     status = co_await static_cast<Self &>(*this).retry(prefix);
+        if (status != ct::status_code::success)
+            co_return status;
+        co_return co_await nested(record.value);
+    }
+
+    ct::resumable<ct::status_code> resumable_decode(direct_reading &record) { return nested(record.value); }
+
+    ct::resumable<ct::status_code> nested(int &value) {
+        std::variant<second_reading, int> item;
+        const auto                        status = co_await static_cast<Self &>(*this)(item);
+        if (status == ct::status_code::success)
+            value = std::get<second_reading>(item).value;
+        co_return status;
+    }
+};
+
+std::vector<std::uint64_t> observed_tags;
+
+template <typename Self> struct log_tags : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code observe_decoded_cbor_tag(std::uint64_t tag) {
+        observed_tags.push_back(tag);
+        return ct::status_code::success;
+    }
+};
+
 struct tagged_field {
     ct::static_tag<100> cbor_tag;
     int                 value{};
@@ -246,6 +298,14 @@ template <typename T, typename Self> struct resumable_retry_traits<T, marker_tes
 };
 
 template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::delegated_late_check<Self>> {
+    static constexpr bool decode = true;
+};
+
+template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::nested_hooks<Self>> {
+    static constexpr bool decode = true;
+};
+
+template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::log_tags<Self>> {
     static constexpr bool decode = true;
 };
 
@@ -562,6 +622,35 @@ TEST_SUITE("cbor_wire/resumable") {
         check_marker_splits<optional, marker_test::late_check>("d866", other{});
         check_marker_splits<nested, marker_test::late_check>("d866", other{});
         check_marker_splits<nested, marker_test::late_check>("d86407", marker_test::nested_reading{record{7}});
+    }
+
+    TEST_CASE("cancelling a tentative hook preserves the selected nested variant's tag observation") {
+        using namespace marker_test;
+        observed_tags.clear();
+
+        auto                                          bytes = to_bytes("d864");
+        std::variant<wrapped_reading, direct_reading> value{direct_reading{}};
+        auto                                          decoder   = ct::make_resumable_decoder<nested_hooks, log_tags>(bytes);
+        auto                                          operation = decoder(value);
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(observed_tags == std::vector<std::uint64_t>{100});
+
+        // The wrapped reading accepts the prefix and peeks at its inner tag.
+        // Cancelling the other hook unwinds a different nested variant.
+        const auto header = to_bytes("81d865");
+        bytes.insert(bytes.end(), header.begin(), header.end());
+        REQUIRE(operation.resume() == ct::resume_state::need_input);
+        CHECK(operation.committed_bytes() == 3);
+        CHECK(observed_tags == std::vector<std::uint64_t>{100, 101});
+
+        bytes.push_back(std::byte{7});
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(*operation.result() == 6);
+        REQUIRE(std::holds_alternative<wrapped_reading>(value));
+        CHECK(std::get<wrapped_reading>(value).value == 7);
+        CHECK(observed_tags == std::vector<std::uint64_t>{100, 101});
     }
 
     TEST_CASE("one resume retries all incomplete tag candidates in declaration order") {

@@ -21,6 +21,27 @@ struct observed_tag_access {
     template <typename Decoder> static auto once(Decoder &decoder, const std::optional<std::size_t> &tag_end) noexcept {
         return decoder.observe_tag_once(tag_end);
     }
+
+    // Keep the no-observer path free of replay state.
+    template <typename Decoder, bool = HasDecodedCborTagObserver<Decoder>> struct candidate {
+        explicit candidate(Decoder &) noexcept {}
+
+        template <typename Action> void run(Action action) const { action(); }
+    };
+
+    // A suspended nested variant keeps a guard referring to the decoder's
+    // replay marker. Install its candidate's marker only while that branch runs.
+    template <typename Decoder> struct candidate<Decoder, true> {
+        Decoder                           &decoder;
+        decltype(Decoder::reread_tag_end_) saved{decoder.reread_tag_end_};
+
+        template <typename Action> void run(Action action) {
+            auto                                     &active = decoder.reread_tag_end_;
+            const typename Decoder::tag_observed_once restore{active, std::exchange(active, saved)};
+            action();
+            saved = active;
+        }
+    };
 };
 
 template <typename T> inline constexpr bool resumable_wrap_array_has_destinations = false;
@@ -1283,14 +1304,22 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     // Keep a tentative hook and its suspended child alive while another
     // alternative sees the same tag. Only the enclosing choice waits for input.
     struct pending_tag_read {
-        resumable<status_code>  work;
-        std::coroutine_handle<> leaf;
+        [[no_unique_address]] observed_tag_access::candidate<decoder_type> tags;
+        resumable<status_code>                                             work;
+        std::coroutine_handle<>                                            leaf;
 
-        explicit pending_tag_read(resumable<status_code> read) : work(std::move(read)), leaf(resumable_access::handle(work)) {}
+        pending_tag_read(decoder_type &decoder, resumable<status_code> read)
+            : tags{decoder}, work(std::move(read)), leaf(resumable_access::handle(work)) {}
+
+        ~pending_tag_read() {
+            // Destroy nested guards under the same marker as their last poll.
+            if (!work.done())
+                tags.run([this] { work = status_code::cancelled; });
+        }
 
         std::optional<status_code> poll(resume_control &control) {
             if (leaf) {
-                leaf.resume();
+                tags.run([this] { leaf.resume(); });
                 leaf = std::exchange(control.leaf, {});
             }
 
@@ -1322,7 +1351,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
 
     template <std::size_t I, typename T> resumable<status_code> try_tag_alternative(T &value, std::byte info, std::uint64_t tag) {
         const auto                      start = offset();
-        std::optional<pending_tag_read> current{std::in_place, read_tag_alternative<I>(value, info, tag)};
+        std::optional<pending_tag_read> current{std::in_place, decoder_, read_tag_alternative<I>(value, info, tag)};
         std::optional<pending_tag_read> remaining;
 
         for (;;) {
@@ -1343,7 +1372,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             }
 
             if (!remaining)
-                remaining.emplace(variant_alternative<false, T, I + 1>(value, major_type::Tag, info, tag));
+                remaining.emplace(decoder_, variant_alternative<false, T, I + 1>(value, major_type::Tag, info, tag));
 
             const auto status = remaining->poll(control_);
             if (offset() != start)
