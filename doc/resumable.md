@@ -750,7 +750,13 @@ refuses infinity, the destination still holds it.
 until it succeeds. A retry restores the cursor; it does **not** restore the
 destination, codec members, allocations, callbacks, or external effects.
 Customizations therefore require the [retry declaration](#retry-declarations).
-Variant alternatives can be retried only before committing bytes.
+
+When a variant reads a tag, a codec mixin can select its own tag number.
+A member or free hook receives the payload after the decoder matches the
+declared tag. If a mixin waits for input before committing any bytes, the
+decoder keeps its suspended call alive and tries later alternatives against
+the same input. Once an alternative commits bytes, it owns the rest of the
+item.
 
 On a decoder, `retry(value)` accepts scalar values, tags, views, and declared
 customizations that can restart safely. Built-in strings, containers, optionals,

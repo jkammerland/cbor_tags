@@ -1144,10 +1144,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     template <typename T> static consteval bool codec_selects_tag() {
         if constexpr (!matches_major_dispatch<T>(major_type::Tag))
             return false;
-        else if constexpr (has_mixin<T>())
-            return true;
-        else if constexpr (has_explicit_hook<T>())
-            return false;
+        else if constexpr (has_mixin<T>() || has_explicit_hook<T>())
+            return has_mixin<T>();
         else if constexpr (IsOptional<T>) {
             // An optional with a codec for itself or its child keeps the header.
             if constexpr (!codec_dispatch::template optional_uses_variant_tag<T>())
