@@ -1344,9 +1344,9 @@ add_executable(resumable_retry_compile resumable_retry_compile.cc)
 target_link_libraries(resumable_retry_compile PRIVATE cbor::tags)
 add_test(NAME resumable_retry_compile COMMAND resumable_retry_compile)
 
-function(add_resumable_retry_failure CASE DIAGNOSTIC)
+function(add_resumable_retry_failure_from SOURCE CASE DIAGNOSTIC)
   string(TOLOWER "resumable_retry_${CASE}_compile_fails" TEST_NAME)
-  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL resumable_retry_compile.cc)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL ${SOURCE})
   target_compile_definitions(${TEST_NAME} PRIVATE ${ARGN})
   target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
   if(CASE STREQUAL "NODISCARD")
@@ -1363,7 +1363,26 @@ function(add_resumable_retry_failure CASE DIAGNOSTIC)
   set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
 endfunction()
 
-foreach(CASE MEMBER_DECODE ADL MIXIN_DIRECT MIXIN_HEADER MIXIN_TAG ENUM_DIRECT ENUM_HEADER ENUM_HIDDEN PLAIN OBSERVER_DECODE VARIANT_OBSERVER VIEW_OVERRIDE)
+function(add_resumable_retry_failure CASE DIAGNOSTIC)
+  add_resumable_retry_failure_from(resumable_retry_compile.cc ${CASE} "${DIAGNOSTIC}" ${ARGN})
+endfunction()
+
+add_executable(resumable_conversion_retry resumable_conversion_retry.cc)
+target_link_libraries(resumable_conversion_retry PRIVATE cbor::tags)
+add_test(NAME resumable_conversion_retry COMMAND resumable_conversion_retry)
+foreach(CASE WEAK_ENCODE CORE_CONVERSION)
+  add_resumable_retry_failure_from(resumable_conversion_retry.cc ${CASE}
+    "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
+endforeach()
+add_resumable_retry_failure_from(resumable_conversion_retry.cc STATIC_ENCODE
+  "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in"
+  CBOR_RETRY_STATIC_ENCODE CBOR_RETRY_CORE_CONVERSION)
+foreach(CASE WEAK_DECODE STATIC_DIRECT RVALUE_INFO)
+  add_resumable_retry_failure_from(resumable_conversion_retry.cc ${CASE}
+    "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_${CASE})
+endforeach()
+
+foreach(CASE MEMBER_DECODE ADL MIXIN_DIRECT MIXIN_HEADER MIXIN_TAG ENUM_DIRECT ENUM_HEADER ENUM_MUTABLE_HEADER ENUM_HIDDEN PLAIN OBSERVER_DECODE VARIANT_OBSERVER VIEW_OVERRIDE)
   add_resumable_retry_failure(${CASE} "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_${CASE})
 endforeach()
 add_resumable_retry_failure(MEMBER_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_MEMBER_ENCODE)

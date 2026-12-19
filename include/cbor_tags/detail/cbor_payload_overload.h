@@ -5,6 +5,19 @@
 
 namespace cbor::tags::detail {
 
+// Keep the ordinary overload set intact. A second path to one mixin makes
+// the implicit object conversion ambiguous only when its member is selected.
+// These types are used in unevaluated calls, never constructed.
+template <typename Codec> struct additional_codec_base : Codec {};
+
+template <typename Encoder, typename Codec> struct encode_owner_probe : Encoder, additional_codec_base<Codec> {
+    using Encoder::encode;
+};
+
+template <typename Decoder, typename Codec> struct decode_owner_probe : Decoder, additional_codec_base<Codec> {
+    using Decoder::decode;
+};
+
 struct core_payload_overload {};
 struct forwarding_payload_overload {};
 

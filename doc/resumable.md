@@ -66,6 +66,29 @@ then, running out of input means waiting for more. If the rest of an item will
 never come, [cancel](#await-completion-or-cancel) the operation. See the
 [record example](../examples/40_resumable.cpp).
 
+### Resume between fields
+
+An ordinary custom decoder that appends two strings can append the first
+twice when the second arrives late. A resumable hook keeps the first field
+and continues inside the second. For a CBOR array of two strings, define
+the hook in the same namespace as the type.
+
+```cpp
+struct contact {
+    std::string name;
+    std::string city;
+};
+
+template <class Decoder>
+cbor::tags::resumable<cbor::tags::status_code>
+resumable_decode(Decoder &decoder, contact &value) {
+    co_return co_await decoder(cbor::tags::wrap_as_array{value.name, value.city});
+}
+```
+
+See [Compose custom codecs](#compose-custom-codecs) for a complete program
+and the conditions for retrying an ordinary customization.
+
 ## Encode to a growable container
 
 A `vector<byte>` or `deque<byte>` grows through ordinary append. No writable
@@ -737,9 +760,11 @@ does not authorize an installed mixin override; each applicable customization
 must declare its direction, including header/tag dispatch inside optionals and
 variants. A codec that takes a type through a base class of it, or through a
 conversion, needs the declaration for the type that is encoded or decoded.
-When a value relies on conversion-based mixin overloads, the check can establish
-that a viable codec declares retry support. If several overloads are viable,
-ensure the codec selected by the ordinary call has its own declaration.
+When two mixins accept the same value through conversions, declare retry
+support for the selected overload. For example, if a square derives from a
+rectangle and a rectangle derives from a shape, a declaration for the shape
+codec cannot authorize the rectangle codec. If the owner of a conversion
+cannot be identified, every viable codec must opt in.
 Tag observers also need a declaration because they can see a complete tag
 before the rest of the item arrives.
 Calling `retry(value)` from a hook uses the same declaration checks.
