@@ -220,7 +220,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         static_assert(has_transcode + has_encode + has_free_encode + has_free_transcode == 1,
                       "provide exactly one encode or transcode customization, either a member or a free function");
 
-        // Automatic tag encoding
+        detail::check_class_tag_sources<C>();
         if constexpr (IsClassWithTagOverload<C>) {
             auto tag = detail::get_major_6_tag_from_class(value);
 

@@ -678,8 +678,13 @@ int main() {
 > [!NOTE]
 > Choose one customization per direction. For example, a member `encode` can
 > pair with a free `decode`. A `transcode` that handles both directions covers
-> both choices. You can define the tag independently with a member or free
-> `cbor_tag`, or handle the tag inside the customization.
+> both choices.
+>
+> For automatic tagging, choose one source per class. Use a `cbor_tag` data
+> member, a free `cbor_tag(const T&)` found by argument-dependent lookup, or
+> a specialization of `cbor::tags::cbor_tag<T>()`. Multiple sources cause a
+> compile-time error even if their tag numbers agree. With no source, the
+> customization writes and reads the complete item, including any explicit tag.
 
 More examples on alternative methods can be found in wiki, such as how to handle non-default constructible types.
 
