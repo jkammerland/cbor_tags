@@ -16,6 +16,15 @@
 
 using namespace cbor::tags;
 
+// Testing plain mixins must not instantiate a codec-base overload body.
+template <typename Self> struct lazy_base : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+    auto decode(float &) { return static_cast<Self &>(*this).missing(); }
+};
+using lazy_context   = decltype(make_decoder<lazy_base>(std::declval<std::vector<std::byte> &>()));
+using lazy_selection = detail::codec_payload_mixin_customization<lazy_context>;
+static_assert(!lazy_selection::selects_plain_codec<float, detail::payload_decode_context::direct>());
+
 // A direct call forwards const header fields. Instantiating this unused
 // overload would require a member the ordinary decoder does not provide.
 template <typename Self> struct mutable_header_only {

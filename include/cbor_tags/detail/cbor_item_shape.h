@@ -157,9 +157,13 @@ struct codec_payload_mixin_customization<decoder<Buffer, Options, Codecs...>> {
     // Structural traversal can bypass a plain mixin. Use the same overload
     // decision as ordinary dispatch, keeping unused decoder_base bodies lazy.
     template <typename T, payload_decode_context Context> static consteval bool selects_plain_codec() {
-        return ((!std::is_base_of_v<codec::decoder_base<self_type>, Codecs<self_type>> &&
-                 codec_overload_selected<T, Context, Codecs<self_type>>()) ||
-                ...);
+        constexpr auto selected = []<typename Codec> {
+            if constexpr (std::is_base_of_v<codec::decoder_base<self_type>, Codec>)
+                return false;
+            else
+                return codec_overload_selected<T, Context, Codec>();
+        };
+        return (selected.template operator()<Codecs<self_type>>() || ...);
     }
 
     template <typename T, payload_decode_context Context> static consteval bool selects_codec() {
