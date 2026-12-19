@@ -456,6 +456,9 @@ constexpr bool decode_named_member_by_key(Decoder &dec, Object &object, std::str
                                            std::make_index_sequence<aggregate_member_count<value_type>()>{});
 }
 
+template <typename Key>
+concept AssignableExtensionKey = requires(Key &destination, std::string_view key) { destination.assign(key.data(), key.size()); };
+
 template <typename Object, typename Decoder, std::size_t I>
 constexpr bool decode_named_extension_member(Decoder &dec, Object &object, std::string_view key, status_code &status) {
     auto  tuple      = to_tuple(object);
@@ -476,7 +479,7 @@ constexpr bool decode_named_extension_member(Decoder &dec, Object &object, std::
             return true;
         }
         auto extension_key = make_decode_value_for<key_type>(field.value_);
-        if constexpr (requires { extension_key.assign(key.data(), key.size()); }) {
+        if constexpr (AssignableExtensionKey<decltype(extension_key)>) {
             extension_key.assign(key.data(), key.size());
         } else {
             extension_key = key_type{key};

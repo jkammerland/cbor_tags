@@ -540,6 +540,17 @@ struct Access {
   private:
     // Keep these probes inside Access so a friend can expose private hooks.
     template <typename T, typename Class>
+    static constexpr bool has_transcode = requires(T &transcoder, Class &obj) { obj.transcode(transcoder); };
+
+    template <typename T, typename Class> static constexpr bool has_encode = requires(T &encoder, Class &obj) { obj.encode(encoder); };
+
+    template <typename T, typename Class> static constexpr bool has_decode = requires(T &decoder, Class &obj) { obj.decode(decoder); };
+
+    template <typename T> static constexpr bool has_object_tag = requires(const T &obj) { obj.cbor_tag; };
+
+    template <typename T> static constexpr bool has_type_tag = requires { T::cbor_tag; };
+
+    template <typename T, typename Class>
     static constexpr bool has_resumable_decode = requires(T &decoder, Class &obj) { obj.resumable_decode(decoder); };
     template <typename T, typename Class>
     static constexpr bool has_resumable_encode = requires(T &encoder, const Class &obj) { obj.resumable_encode(encoder); };
@@ -568,7 +579,7 @@ struct Access {
 
     // Transcode function
     template <typename T, typename Class> static constexpr auto transcode(T &transcoder, Class &&obj) {
-        if constexpr (requires { obj.transcode(transcoder); }) {
+        if constexpr (has_transcode<T, Class>) {
             return obj.transcode(transcoder);
         } else {
             return detail::FalseType{};
@@ -577,7 +588,7 @@ struct Access {
 
     // Encode function
     template <typename T, typename Class> static constexpr auto encode(T &encoder, Class &&obj) {
-        if constexpr (requires { obj.encode(encoder); }) {
+        if constexpr (has_encode<T, Class>) {
             return obj.encode(encoder);
         } else {
             return detail::FalseType{};
@@ -586,7 +597,7 @@ struct Access {
 
     // Decode function
     template <typename T, typename Class> static constexpr auto decode(T &decoder, Class &&obj) {
-        if constexpr (requires { obj.decode(decoder); }) {
+        if constexpr (has_decode<T, Class>) {
             return obj.decode(decoder);
         } else {
             return detail::FalseType{};
@@ -594,7 +605,7 @@ struct Access {
     }
 
     template <typename T> static constexpr auto cbor_tag(const T &obj) {
-        if constexpr (requires { obj.cbor_tag; }) {
+        if constexpr (has_object_tag<T>) {
             return obj.cbor_tag;
         } else {
             return detail::FalseType{};
@@ -603,7 +614,7 @@ struct Access {
 
     // cbor_tag function
     template <typename T> static constexpr auto cbor_tag() {
-        if constexpr (requires { T::cbor_tag; }) {
+        if constexpr (has_type_tag<T>) {
             if constexpr (is_static_tag_t<decltype(T::cbor_tag)>::value) {
                 return decltype(T::cbor_tag){};
             } else if constexpr (HasInlineTag<T>) {
@@ -611,14 +622,20 @@ struct Access {
             } else {
                 return detail::FalseType{};
             }
-        } else if constexpr (requires { cbor_tag<T>(); }) {
+        } else if constexpr (has_tag_without_object<T>) {
             return cbor_tag<T>();
-        } else if constexpr (requires { cbor_tag(T{}); }) {
+        } else if constexpr (has_default_object_tag<T>) {
             return cbor_tag(T{});
         } else {
             return detail::FalseType{};
         }
     }
+
+  private:
+    // These probes need both Access::cbor_tag overloads in scope.
+    template <typename T> static constexpr bool has_tag_without_object = requires { cbor_tag<T>(); };
+
+    template <typename T> static constexpr bool has_default_object_tag = requires { cbor_tag(T{}); };
 };
 
 // Overload of coding functions, as member function
@@ -845,7 +862,7 @@ template <typename T> struct ContainsCborMajor<T, false> {
     static constexpr bool value = [] {
         if constexpr (IsAnyHeader<T>) {
             return true;
-        } else if constexpr (requires { typename T::value_type; }) {
+        } else if constexpr (detail::HasValueType<T>) {
             return IsCborMajor<typename T::value_type>;
         } else {
             return false;
@@ -857,10 +874,7 @@ template <typename T> struct ContainsCborMajor<T, true> {
     static constexpr bool value = [] {
         if constexpr (IsAnyHeader<T>) {
             return true;
-        } else if constexpr (requires {
-                                 typename T::key_type;
-                                 typename T::mapped_type;
-                             }) {
+        } else if constexpr (detail::HasMapTypes<T>) {
             return IsCborMajor<typename T::key_type> && IsCborMajor<typename T::mapped_type>;
         } else {
             return false;

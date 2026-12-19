@@ -1222,7 +1222,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
             // Numeric metadata must validate both the tag major type and its value.
             if constexpr (detail::is_customization_tag_wrapper_v<std::remove_cvref_t<decltype(tag)>>) {
-                if constexpr (requires { this->decode(std::move(tag)); }) {
+                if constexpr (detail::CanDecodeRvalue<self_t, decltype(tag)>) {
                     tag_status = this->decode(std::move(tag));
                 } else {
                     // Core dynamic-tag decoding takes a mutable expected-tag wrapper.

@@ -309,13 +309,10 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
                         std::bool_constant < payload_is_decoder<Self> && IsVariant < Ts >> {}) &&
                     ...);
         });
-    } else if constexpr (IsMap<type> && requires {
-                             typename type::key_type;
-                             typename type::mapped_type;
-                         }) {
+    } else if constexpr (IsMap<type> && HasMapTypes<type>) {
         return codec_range_child_encodes_one_item<Self, typename type::key_type, false, Parents..., visit>(payload_context<Context>{}) &&
                codec_range_child_encodes_one_item<Self, typename type::mapped_type, false, Parents..., visit>(payload_context<Context>{});
-    } else if constexpr (IsArray<type> && requires { typename type::value_type; }) {
+    } else if constexpr (IsArray<type> && HasValueType<type>) {
         // Fixed empty arrays/spans have no child items to validate.
         if constexpr (IsFixedArray<type>) {
             if constexpr (cbor::tags::detail::is_static_array<type>::value) {
