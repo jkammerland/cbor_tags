@@ -265,7 +265,7 @@ class typed_array_view {
     }
 
   private:
-    template <typename Self> friend struct cbor::tags::codec::typed_array;
+    template <typename Self> friend struct codec::typed_array;
 
     struct decoded_payload_t {};
 

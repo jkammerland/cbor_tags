@@ -109,8 +109,8 @@ concept CodecDecodesWithMajor = requires(Codec &codec, T &value, major_type majo
 template <typename T, typename Decoder> struct extension_decodes_with_major : std::false_type {};
 
 template <typename T, typename InputBuffer, typename Options, template <typename> typename... Decoders>
-struct extension_decodes_with_major<T, cbor::tags::decoder<InputBuffer, Options, Decoders...>> {
-    using decoder_type = cbor::tags::decoder<InputBuffer, Options, Decoders...>;
+struct extension_decodes_with_major<T, decoder<InputBuffer, Options, Decoders...>> {
+    using decoder_type = decoder<InputBuffer, Options, Decoders...>;
 
     static constexpr bool value = (CodecDecodesWithMajor<Decoders<decoder_type>, T> || ...);
 };

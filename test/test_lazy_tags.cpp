@@ -139,6 +139,12 @@ template <typename Ptr> struct lazy_tag_byte_iterator {
     friend bool operator==(lazy_tag_byte_iterator lhs, lazy_tag_byte_iterator rhs) { return lhs.p == rhs.p; }
 };
 
+// These overloads would win if the payload subrange selected its decoder through ADL.
+using lazy_iterator_subrange                = std::ranges::subrange<lazy_tag_byte_iterator<const std::byte *>>;
+void make_decoder(lazy_iterator_subrange &) = delete;
+
+template <template <typename> typename Extension> void make_decoder(lazy_iterator_subrange &) = delete;
+
 struct lazy_tag_distinct_const_iterator_view : std::ranges::view_interface<lazy_tag_distinct_const_iterator_view> {
     std::byte  *first{};
     std::size_t count{};
@@ -511,6 +517,25 @@ TEST_CASE("lazy tag scanner supports views with distinct const and mutable itera
     ++it;
     CHECK(it == view.end());
     CHECK_EQ(view.status(), status_code::success);
+}
+
+TEST_CASE("lazy payload decoders ignore factories in the iterator namespace") {
+    std::vector<std::byte> bytes;
+    auto                   enc = make_encoder(bytes);
+    REQUIRE(enc(static_tag<100>{}, 42));
+
+    lazy_tag_distinct_const_iterator_view input{bytes.data(), bytes.size()};
+    auto                                  matches = find_tags<100>(input);
+    auto                                  match   = matches.begin();
+    REQUIRE(match != matches.end());
+
+    int plain{};
+    REQUIRE(match->decode(plain));
+    CHECK_EQ(plain, 42);
+
+    int composed{};
+    REQUIRE(match->decode<codec::typed_array>(composed));
+    CHECK_EQ(composed, 42);
 }
 
 TEST_CASE("lazy tag scanner supports non-contiguous buffers") {

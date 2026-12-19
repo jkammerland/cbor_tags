@@ -559,7 +559,7 @@ template <typename T> static constexpr auto get_major_6_tag_from_class(const T &
     if constexpr (HasTagMember<T>) {
         return Access::cbor_tag(t);
     } else if constexpr (HasTagNonConstructible<T>) {
-        return cbor::tags::cbor_tag<T>();
+        return cbor_tag<T>();
     } else if constexpr (HasTagFreeFunction<T>) {
         return cbor_tag(t);
     } else {
@@ -573,7 +573,7 @@ template <typename T> static constexpr auto get_major_6_tag_from_class() {
     if constexpr (HasTagMember<T>) {
         return Access::cbor_tag<T>();
     } else if constexpr (HasTagNonConstructible<T>) {
-        return cbor::tags::cbor_tag<T>();
+        return cbor_tag<T>();
     } else if constexpr (HasTagFreeFunction<T>) {
         using tag_type = std::remove_cvref_t<decltype(cbor_tag(std::declval<const T &>()))>;
         if constexpr (is_static_tag_t<tag_type>::value) {
