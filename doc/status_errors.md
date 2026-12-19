@@ -20,7 +20,9 @@ bool read_count(const std::vector<std::byte> &input, std::uint64_t &count) {
     auto decoder = ct::make_decoder(input);
     const auto result = decoder(count);
     if (!result) {
-        std::cerr << ct::status_message(result.error()) << '\n';
+        const ct::decode_error failure{result.error(), decoder.byte_offset()};
+        std::cerr << ct::status_message(failure.code)
+                  << " (cursor at byte " << failure.byte_offset << ")\n";
         return false;
     }
     return true;
@@ -29,6 +31,23 @@ bool read_count(const std::vector<std::byte> &input, std::uint64_t &count) {
 
 Handle every failed result. `status_code::error` is the fallback when no more
 specific status describes the failure.
+
+## Decoder position
+
+`decoder.byte_offset()` gives the zero-based offset of the next unread byte,
+measured from the start of the supplied input across all calls. It reads a
+counter in constant time, including for unsized input. A `decode_error` pairs
+that offset with a status code without allocating storage for a message.
+
+On failure the offset records the cursor when the decoder returned. A nested
+type mismatch can leave the cursor just past the mismatched header. For a
+truncated string, a sized input can reveal the shortage immediately after the
+header. An unsized non-contiguous input reaches the end while reading the
+available payload.
+
+For [resumable operations](resumable.md#keep-owners-alive),
+`operation.committed_bytes()` measures progress committed by that operation.
+A failed read may have inspected bytes beyond that point.
 
 ## Invalid or incomplete input
 

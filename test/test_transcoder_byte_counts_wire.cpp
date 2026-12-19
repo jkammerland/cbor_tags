@@ -590,6 +590,46 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK(custom_dec.tell() == custom_input.cbegin() + 2);
     }
 
+    TEST_CASE("decoder offsets track the cursor across calls and a nested type mismatch") {
+        // A scalar followed by [1, "x"]. The failing read consumes only the text header.
+        const auto input = to_bytes("181882016178");
+        auto       dec   = make_decoder(input);
+        CHECK_EQ(dec.byte_offset(), 0U);
+
+        unsigned first{};
+        REQUIRE(dec(first));
+        CHECK_EQ(dec.byte_offset(), 2U);
+
+        std::vector<unsigned> numbers;
+        const auto            result = dec(numbers);
+        REQUIRE_FALSE(result);
+        const decode_error failure{result.error(), dec.byte_offset()};
+        CHECK_EQ(failure.code, status_code::no_match_for_uint_on_buffer);
+        CHECK_EQ(failure.byte_offset, 5U);
+        CHECK(dec.tell() == input.cbegin() + 5);
+    }
+
+    TEST_CASE("truncated payload offsets reflect the availability check without traversing unsized input twice") {
+        const auto  bytes = to_bytes("636162");
+        std::string text;
+
+        // A sized input detects the short payload immediately after the header.
+        auto       dec    = make_decoder(bytes);
+        const auto result = dec(text);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::incomplete);
+        CHECK_EQ(dec.byte_offset(), 1U);
+
+        // The unsized reader discovers the same truncation at the end.
+        counted_unsized_input input{bytes};
+        auto                  unsized = make_decoder(input);
+        const auto            partial = unsized(text);
+        REQUIRE_FALSE(partial);
+        CHECK_EQ(partial.error(), status_code::incomplete);
+        CHECK_EQ(unsized.byte_offset(), 3U);
+        CHECK_EQ(input.increments, 3U);
+    }
+
     TEST_CASE("unsized non-contiguous byte counts add no input traversal") {
         const auto            bytes = to_bytes("011818d84e48010000000200000007");
         counted_unsized_input input{bytes};
@@ -598,12 +638,14 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         const auto            scalars = dec(one, twenty_four);
         REQUIRE(scalars);
         CHECK_EQ(*scalars, 3U);
+        CHECK_EQ(dec.byte_offset(), 3U);
         CHECK_EQ(input.increments, 3U);
         std::vector<std::int32_t> values;
         const auto                typed = dec(rfc8746::as_typed_array(values));
         REQUIRE(typed);
         CHECK_EQ(*typed, 11U);
         CHECK_EQ(values, (std::vector<std::int32_t>{1, 2}));
+        CHECK_EQ(dec.byte_offset(), 14U);
         CHECK_EQ(input.increments, 14U);
         unsigned   following{};
         const auto last = dec(following);

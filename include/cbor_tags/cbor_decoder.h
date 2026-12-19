@@ -45,6 +45,12 @@
 
 namespace cbor::tags {
 
+/** A one-shot decode failure and the next unread byte offset when it was reported. */
+struct decode_error {
+    status_code code;
+    std::size_t byte_offset;
+};
+
 namespace detail {
 struct walk_token_access;
 struct observed_tag_access;
@@ -2001,6 +2007,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         using byte_range  = typename encoded_byte_view::range_type;
         return expected_type{encoded_byte_view{byte_range{start, cursor, size}}};
     }
+
+    /** Returns the next unread byte's offset from the input start in constant time, including after failure. */
+    [[nodiscard]] constexpr std::size_t byte_offset() const noexcept { return current_offset(); }
 
     /** Returns an iterator to the next unread byte or the end of the input. */
     constexpr auto tell() const noexcept {
