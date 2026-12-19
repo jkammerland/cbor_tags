@@ -447,6 +447,11 @@ int main() {
 }
 ```
 
+For mixed scalar inputs, decode into `variant_t<decltype(buffer)>`. Unsigned
+integers select `positive`, negative integers select `negative`, and string
+views borrow from the input. With contiguous input the variant also accepts
+`as_array_any`, `as_map_any` and `as_tag_any`. Read the children separately.
+
 Use `walk_item` (below) to check legal break placement, map key/value pairing,
 string chunk types, and nesting limits. A header decode succeeds when the
 header is complete even if its children or payload are missing; later content

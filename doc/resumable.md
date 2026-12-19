@@ -831,8 +831,13 @@ Calling `retry(value)` from a hook uses the same declaration checks.
 Built-in encoding checks the overloads reached through enums, container
 elements, variant alternatives, record fields, and implicit array headers.
 For example, a mixin that handles `encode(as_array&&)` needs an encode
-declaration for `as_array` when retrying a wrapped pair. An rvalue overload
-must leave its argument usable for another attempt after incomplete output.
+declaration for `as_array` when retrying a wrapped pair. An overload of
+`encode(static_tag<64>)` also needs an encode declaration for that tag when
+writing a typed array of unsigned bytes. If the output ends during the byte
+string header, the encoder retries the tag and header together.
+
+An rvalue overload must leave its argument usable for another attempt after
+incomplete output.
 A declared customization owns its whole call, including any calls it makes
 internally.
 
