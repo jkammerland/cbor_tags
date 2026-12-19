@@ -279,6 +279,12 @@ and nested structured allocations are not PMR-instrumented and report
 PMR counters start after destination construction in both modes, so constructor
 allocations are excluded even in cold counts; cold timing includes construction.
 
+To check allocation growth including coroutine frames, build the test target
+`test_resumable_typed_array_allocations` and run
+`ctest --test-dir build -R '^test_resumable_typed_array_allocations$'`.
+It counts global `operator new` calls during typed-array encoding into a
+pre-reserved vector and a writable span, excluding input and storage setup.
+
 ### Storage adapter cases
 
 `bench_resumable_storage` is a separate, compact matrix for definite bstr and

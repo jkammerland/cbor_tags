@@ -148,7 +148,12 @@ class throwing_position_input {
             throw std::logic_error("source already has an active operation");
         acquired = true;
     }
-    void release() noexcept { acquired = false; }
+    void release() noexcept {
+        acquired = false;
+        ++releases;
+    }
+
+    unsigned releases{};
 
     bool throw_assignment{};
     bool acquired{};
@@ -172,6 +177,52 @@ template <typename Context> resumable<status_code> resumable_decode(Context &con
 } // namespace
 
 TEST_SUITE("roundtrip/resumable_lifetimes") {
+    TEST_CASE("assignment cancels the displaced operation while the waiter can transfer or destroy its replacement") {
+        std::vector<std::byte>          first, second;
+        throwing_position_input         original{first}, replacement{second};
+        int                             old_value{}, new_value{};
+        auto                            current = std::optional{make_resumable_decoder(original)(old_value)};
+        decltype(current)               retained;
+        std::optional<operation_result> result;
+        unsigned                        notifications{};
+        bool                            transfer{};
+        SUBCASE("retain replacement") { transfer = true; }
+        SUBCASE("destroy replacement") {}
+
+        auto waiter = await_result(*current, result, [&] {
+            ++notifications;
+            if (transfer)
+                retained.emplace(std::move(*current));
+            current.reset();
+        });
+
+        // Self-assignment leaves both the work and its waiter pending.
+        auto &alias = *current;
+        *current    = std::move(alias);
+        CHECK_FALSE(waiter.done());
+        CHECK(original.releases == 0);
+
+        *current = make_resumable_decoder(replacement)(new_value);
+        REQUIRE(waiter.done());
+        REQUIRE_NOTHROW(waiter.rethrow());
+        REQUIRE(result);
+        REQUIRE_FALSE(*result);
+        CHECK(result->error() == status_code::cancelled);
+        CHECK(notifications == 1);
+        CHECK_FALSE(current);
+        CHECK(original.releases == 1);
+
+        if (transfer) {
+            REQUIRE(retained);
+            CHECK(replacement.releases == 0);
+            REQUIRE(make_encoder(second)(42));
+            REQUIRE(retained->resume() == resume_state::done);
+            REQUIRE(retained->result());
+            CHECK(new_value == 42);
+            retained.reset();
+        }
+        CHECK(replacement.releases == 1);
+    }
 
     TEST_CASE("named factory retains an awaiting operation through move and inline destruction") {
         const std::string      expected = "factory-owned cursor";

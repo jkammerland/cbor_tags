@@ -30,7 +30,9 @@ template <typename T> inline constexpr bool resumable_wrap_array_has_destination
 template <typename... T>
 inline constexpr bool resumable_wrap_array_has_destinations<wrap_as_array<T...>> = wrap_as_array_has_destinations<T...>;
 
-// Keep capability detection separate from the dispatch that uses it.
+template <typename Key>
+concept AssignableExtensionKey = requires(Key &destination, std::string_view key) { destination.assign(key.data(), key.size()); };
+
 template <typename Decoder, typename T>
 concept HasRvalueTagDecode = requires(Decoder &decoder, T &tag) { decoder.decode(std::move(tag)); };
 
@@ -664,10 +666,13 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             co_return co_await Access::resumable_decode(*this, value);
         else if constexpr (HasResumableTranscodeMethod<self_type, T>)
             co_return co_await Access::resumable_transcode(*this, value);
-        else if constexpr (HasResumableDecodeFreeFunction<self_type, T>)
-            co_return co_await invoke_resumable_decode(*this, value);
-        else
-            co_return co_await invoke_resumable_transcode(*this, value);
+        else if constexpr (HasResumableDecodeFreeFunction<self_type, T>) {
+            using adl_call::resumable_decode;
+            co_return co_await resumable_decode(*this, value);
+        } else {
+            using adl_call::resumable_transcode;
+            co_return co_await resumable_transcode(*this, value);
+        }
     }
     template <typename T> static consteval bool consumes_zero_bytes() {
         if constexpr (has_explicit_hook<T>() || has_mixin<T>())
@@ -938,7 +943,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 status = status_code::contiguous_view_on_non_contiguous_data;
             } else {
                 auto extension_key = make_decode_value_for<key_type>(field.value_);
-                if constexpr (requires { extension_key.assign(key.data(), key.size()); })
+                if constexpr (AssignableExtensionKey<key_type>)
                     extension_key.assign(key.data(), key.size());
                 else
                     extension_key = key_type{key};

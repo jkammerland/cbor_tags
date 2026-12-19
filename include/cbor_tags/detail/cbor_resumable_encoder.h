@@ -351,10 +351,13 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             co_return co_await Access::resumable_encode(*this, value);
         else if constexpr (Kind == explicit_hook_type::transcode_method)
             co_return co_await Access::resumable_transcode(*this, value);
-        else if constexpr (Kind == explicit_hook_type::encode_free_function)
-            co_return co_await invoke_resumable_encode(*this, value);
-        else
-            co_return co_await invoke_resumable_transcode(*this, value);
+        else if constexpr (Kind == explicit_hook_type::encode_free_function) {
+            using adl_call::resumable_encode;
+            co_return co_await resumable_encode(*this, value);
+        } else {
+            using adl_call::resumable_transcode;
+            co_return co_await resumable_transcode(*this, value);
+        }
     }
 
     template <typename T> static consteval bool hooked() { return explicit_hook_kind<T>() != explicit_hook_type::none || has_mixin<T>(); }
@@ -426,8 +429,12 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     // item() gives these to the ordinary encoder whole and writes everything
     // else piece by piece. Same order as item(), explicit ordinary
     // customizations come first
-    template <typename U> static consteval bool written_in_one_piece() {
-        if constexpr (codec_payload_has_customization<encoder_type, U, payload_decode_context::direct>())
+    template <typename T> static consteval bool written_in_one_piece() {
+        using U = std::remove_cvref_t<T>;
+
+        // retry() passes an lvalue. A mutable codec can override structural encoding.
+        if constexpr (IsClassWithEncodingOverload<encoder_type, U> ||
+                      codec_payload_mixin_customization<encoder_type>::template accepts<T &>())
             return true;
         else if constexpr (IsAnyBoundedSizeWrapper<U> || IsIndefiniteWrapper<U> || resumable_encode_wrap_array<U> ||
                            (CBOR_TAGS_HAS_NAMED_REFLECTION && IsNamedMapWrapper<U>))
@@ -444,7 +451,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         if constexpr (hooked<T>())
             return false;
         else
-            return !written_in_one_piece<std::remove_cvref_t<T>>();
+            return !written_in_one_piece<T>();
     }
 
     // The value is written piece by piece, and an ordinary encoder would give
@@ -484,7 +491,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return mixin(value);
         else if constexpr (hook != explicit_hook_type::none)
             return explicit_hook<hook>(value);
-        else if constexpr (written_in_one_piece<U>())
+        else if constexpr (written_in_one_piece<T>())
             return retry(value);
         else if constexpr (IsAnyBoundedSizeWrapper<U>) {
             if constexpr (IsBoundedSizeWrapper<U>)
@@ -500,9 +507,9 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return named_map(value.value_);
 #endif
         else if constexpr (IsArrayRangeWrapper<U>)
-            return container<false>(value.range_);
+            return container<false, true>(value.range_);
         else if constexpr (IsMapRangeWrapper<U>)
-            return container<true>(value.range_);
+            return container<true, true>(value.range_);
         else if constexpr (IsStringRangeWrapper<U>)
             return string_range(value.range_, value.chunk_size_, IsBstrRangeWrapper<U> ? std::byte{0x40} : std::byte{0x60});
         else if constexpr (IsEncodedItemView<U>)
@@ -534,7 +541,9 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             if (status != status_code::success)
                 co_return status;
         }
-        co_return co_await arguments_at(values);
+        // Ordinary groups bind each field as const, even for tuples of references.
+        auto fields = std::apply([](const auto &...field) { return std::tie(field...); }, values);
+        co_return co_await arguments_at(fields);
     }
 
     template <typename T> resumable<status_code> tuple(T &value) {
@@ -632,7 +641,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return named_pair<object_type, I>(field);
     }
 
-    template <typename Object, std::size_t I, typename Value> resumable<status_code> named_pair(Value &value) {
+    template <typename Object, std::size_t I, typename Value> resumable<status_code> named_pair(const Value &value) {
         std::string_view key    = aggregate_member_name<Object, I>();
         const auto       status = co_await item(key);
         if (status != status_code::success)
@@ -641,7 +650,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
     template <typename Map> resumable<status_code> named_extension_entries(Map &map) {
-        for (auto &entry : map) {
+        for (const auto &entry : map) {
             auto status = co_await item(pair_first(entry));
             if (status != status_code::success)
                 co_return status;
@@ -681,7 +690,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 #endif
 
-    template <typename T> resumable<status_code> optional(T &value) {
+    template <typename T> resumable<status_code> optional(const T &value) {
         if (value.has_value())
             return item(*value);
         return attempt([this] {
@@ -690,8 +699,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         });
     }
 
-    template <typename T> resumable<status_code> variant(T &value) {
-        return variant_visit([this](auto &alternative) { return this->item(alternative); }, value);
+    template <typename T> resumable<status_code> variant(const T &value) {
+        return variant_visit([this](const auto &alternative) { return this->item(alternative); }, value);
     }
 
     template <typename T> resumable<status_code> bounded(T &value, std::size_t minimum, std::size_t maximum) {
@@ -708,7 +717,12 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         if (std::cmp_greater(size, std::numeric_limits<std::uint64_t>::max()) ||
             bounded_size_status(static_cast<std::uint64_t>(size), minimum, maximum) != status_code::success)
             return status_code::size_limit_exceeded;
-        return item(value);
+
+        // Only explicit range adapters forward the mutable range.
+        if constexpr (ExplicitRangeWrapperReference<T>)
+            return item(value);
+        else
+            return item(std::as_const(value));
     }
 
     template <typename T> resumable<status_code> string(T &value) {
@@ -883,7 +897,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         return status_code::success;
     }
 
-    template <bool Map, typename Range> resumable<status_code> container(Range &range, bool force_indefinite = false) {
+    template <bool Map, bool ExplicitRange = false, typename Range>
+    resumable<status_code> container(Range &range, bool force_indefinite = false) {
         constexpr auto major      = Map ? std::byte{0xa0} : std::byte{0x80};
         const bool     indefinite = force_indefinite || !std::ranges::sized_range<Range>;
         status_code    status;
@@ -927,7 +942,15 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 co_await wait();
             }
         } else {
-            for (auto &&entry : range) {
+            // A generated value cannot bind to an ordinary mutable overload.
+            // Maps name the pair before accessing its fields, and a nested
+            // adapter can own a view that only supports mutable iteration.
+            for (auto &&element : range) {
+                using entry_type = std::remove_reference_t<decltype(element)>;
+                constexpr bool keep_reference =
+                    ExplicitRange && (Map || std::is_lvalue_reference_v<decltype(element)> || ExplicitRangeWrapperReference<entry_type>);
+                std::conditional_t<keep_reference, entry_type, const entry_type> &entry = element;
+
                 if constexpr (Map)
                     status = co_await (*this)(pair_first(entry), pair_second(entry));
                 else if constexpr (CborRangeComponent<decltype(entry)> ||
@@ -935,9 +958,9 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                     status = co_await item(entry);
                 else {
                     // Input-range proxies must be materialized before suspension.
-                    using value_type  = std::ranges::range_value_t<Range>;
-                    auto materialized = static_cast<value_type>(entry);
-                    status            = co_await item(materialized);
+                    using value_type        = std::ranges::range_value_t<Range>;
+                    const auto materialized = static_cast<value_type>(std::forward<decltype(element)>(element));
+                    status                  = co_await item(materialized);
                 }
                 if (status != status_code::success)
                     co_return status;

@@ -41,7 +41,8 @@ template <typename Codec> struct resumable_decode_mixin<Codec, true> : resumable
 
 template <typename Codec, bool = NamesResumableTranscode<Codec>> struct resumable_codec_mixin : resumable_decode_mixin<Codec> {
     void resumable_transcode() = delete;
-};
+} // namespace adl_call
+;
 template <typename Codec> struct resumable_codec_mixin<Codec, true> : resumable_decode_mixin<Codec> {
     using Codec::resumable_transcode;
 };
@@ -62,33 +63,73 @@ concept HasResumableTranscodeMethod = requires(Context &context, T &value) {
     { Access::resumable_transcode(context, value) } -> std::same_as<resumable<status_code>>;
 };
 
-// ADL and mixin hooks receive the same qualified lvalues as dispatch.
+// Keep the fallback out of the actual call and the invalid-signature checks.
+// It beats a conversion that could bind a suspended hook to a temporary.
+namespace adl_probe {
+template <typename Context, typename T> void resumable_encode(Context &, const volatile T &);
+template <typename Context, typename T> void resumable_decode(Context &, const volatile T &);
+template <typename Context, typename T> void resumable_transcode(Context &, const volatile T &);
+
 template <typename Context, typename T>
-concept HasResumableEncodeFreeFunction = requires(Context &context, T &value) {
+concept HasDirectEncodeFreeFunction = requires(Context &context, T &value) {
     { resumable_encode(context, value) } -> std::same_as<resumable<status_code>>;
 };
 
 template <typename Context, typename T>
-concept HasResumableDecodeFreeFunction = requires(Context &context, T &value) {
+concept HasDirectDecodeFreeFunction = requires(Context &context, T &value) {
     { resumable_decode(context, value) } -> std::same_as<resumable<status_code>>;
 };
 
 template <typename Context, typename T>
-concept HasResumableTranscodeFreeFunction = requires(Context &context, T &value) {
+concept HasDirectTranscodeFreeFunction = requires(Context &context, T &value) {
     { resumable_transcode(context, value) } -> std::same_as<resumable<status_code>>;
 };
 
-// Keep ADL outside the context class, whose installed mixins have hook members
-// with the same names and would suppress argument-dependent lookup.
-template <typename Context, typename T> resumable<status_code> invoke_resumable_encode(Context &context, T &value) {
-    return resumable_encode(context, value);
-}
-template <typename Context, typename T> resumable<status_code> invoke_resumable_decode(Context &context, T &value) {
-    return resumable_decode(context, value);
-}
-template <typename Context, typename T> resumable<status_code> invoke_resumable_transcode(Context &context, T &value) {
-    return resumable_transcode(context, value);
-}
+} // namespace adl_probe
+
+// Free hooks can also bind to the base subobject of a tagged record.
+// A base reference beats this user conversion. A converting hook competes
+// with it on the original argument, including in constrained overload sets.
+namespace base_probe {
+struct conversion {
+    template <typename T> conversion(T &);
+};
+
+template <typename Context> void resumable_encode(Context &, conversion);
+template <typename Context> void resumable_decode(Context &, conversion);
+template <typename Context> void resumable_transcode(Context &, conversion);
+
+template <typename Context, typename T>
+concept HasResumableEncodeFreeFunction =
+    adl_probe::HasDirectEncodeFreeFunction<Context, T> || (std::is_class_v<T> && requires(Context &context, T &value) {
+        { resumable_encode(context, value) } -> std::same_as<resumable<status_code>>;
+    });
+
+template <typename Context, typename T>
+concept HasResumableDecodeFreeFunction =
+    adl_probe::HasDirectDecodeFreeFunction<Context, T> || (std::is_class_v<T> && requires(Context &context, T &value) {
+        { resumable_decode(context, value) } -> std::same_as<resumable<status_code>>;
+    });
+
+template <typename Context, typename T>
+concept HasResumableTranscodeFreeFunction =
+    adl_probe::HasDirectTranscodeFreeFunction<Context, T> || (std::is_class_v<T> && requires(Context &context, T &value) {
+        { resumable_transcode(context, value) } -> std::same_as<resumable<status_code>>;
+    });
+} // namespace base_probe
+
+using base_probe::HasResumableDecodeFreeFunction;
+using base_probe::HasResumableEncodeFreeFunction;
+using base_probe::HasResumableTranscodeFreeFunction;
+
+// Block-scope using declarations hide mixin members without suppressing ADL.
+// Await the free call directly so even a non-template overload that wins a
+// conversion tie keeps its argument alive while suspended.
+namespace adl_call {
+void resumable_encode()    = delete;
+void resumable_decode()    = delete;
+void resumable_transcode() = delete;
+} // namespace adl_call
 
 template <typename Codec, typename T>
 concept HasResumableEncodeMixin = requires(Codec &codec, T &value) {

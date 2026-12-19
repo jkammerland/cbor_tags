@@ -69,12 +69,15 @@ template <std::uint64_t Tag, std::size_t ElementSize, typename Destination = voi
     }
 };
 
+template <typename Range>
+concept ReservableTypedArrayRange = requires(Range &range, std::size_t count) { range.reserve(count); };
+
 // Clears growable destinations. Returns where insert_after or a fixed
 // non-contiguous range writes next, the others don't need a position.
 template <typename R> auto typed_array_writer_start(R &range, std::size_t count) {
     if constexpr (TypedArrayAppendableRange<R>) {
         range.clear();
-        if constexpr (requires { range.reserve(count); }) {
+        if constexpr (ReservableTypedArrayRange<R>) {
             range.reserve(count);
         }
     }
@@ -221,8 +224,7 @@ resumable<status_code> resumable_decode_typed_array(Context &context, R &range, 
 }
 
 // Output bytes may span several windows, but an element is published atomically.
-template <typename Context>
-resumable<status_code> resumable_encode_typed_array_boundary(Context &context, std::span<const std::byte> bytes) {
+template <typename Context> std::span<const std::byte> write_typed_array_element(Context &context, std::span<const std::byte> bytes) {
     auto &source = resumable_context_access::source(context);
     while (!bytes.empty()) {
         const auto available = resumable_source_access::borrow_window(source);
@@ -234,16 +236,31 @@ resumable<status_code> resumable_encode_typed_array_boundary(Context &context, s
             continue;
         }
 
-        // No window, or an empty one. write() still knows if there is room
+        // Growable output can append even without a writable window.
         const auto count = source.write(bytes);
-        if (count != 0) {
-            bytes = bytes.subspan(count);
-            continue;
-        }
-        co_await resumable_context_access::wait(context);
+        if (count == 0)
+            return bytes;
+        bytes = bytes.subspan(count);
     }
     resumable_context_access::commit(context);
+    return {};
+}
+
+// The parent frame owns the element until its final byte is committed.
+template <typename Context> resumable<status_code> await_typed_array_element(Context &context, std::span<const std::byte> remaining) {
+    while (!remaining.empty()) {
+        co_await resumable_context_access::wait(context);
+        remaining = write_typed_array_element(context, remaining);
+    }
     co_return status_code::success;
+}
+
+template <typename Context>
+resumable<status_code> resumable_encode_typed_array_boundary(Context &context, std::span<const std::byte> bytes) {
+    const auto remaining = write_typed_array_element(context, bytes);
+    if (remaining.empty())
+        return status_code::success;
+    return await_typed_array_element(context, remaining);
 }
 
 template <std::uint64_t Tag, typename Context, typename Range, typename Fill>

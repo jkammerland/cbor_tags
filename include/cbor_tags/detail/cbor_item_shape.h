@@ -20,6 +20,18 @@ template <typename Self> inline constexpr bool payload_is_decoder = requires { t
 
 template <typename Self> struct codec_payload_mixin_customization;
 
+template <typename Self, typename Probe, typename T>
+concept CallablePayloadEncoder = requires(Self &self, Probe &codec, const T &value) {
+    self.encode(value);
+    codec.encode(value);
+};
+
+template <typename Self, typename Probe, typename T>
+concept DirectPayloadDecoder = requires(Self &self, Probe &codec, T &value) {
+    { self.decode(value) } -> std::same_as<status_code>;
+    { codec.decode(value) } -> std::same_as<status_code>;
+};
+
 template <typename Buffer, IsOptions Options, template <typename> typename... Codecs>
 struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
     using self_type = encoder<Buffer, Options, Codecs...>;
@@ -35,10 +47,7 @@ struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
     // The probe pulls in Codec's encode by name, so Codec must have one.
     template <typename T, typename Codec> static consteval bool codec_overload_selected() {
         using probe = cbor::tags::detail::payload_encoder_overload_probe<self_type, Codec>;
-        if constexpr (requires(self_type &self, probe &codec, const T &value) {
-                          self.encode(value);
-                          codec.encode(value);
-                      }) {
+        if constexpr (CallablePayloadEncoder<self_type, probe, T>) {
             return !std::same_as<decltype(std::declval<probe &>().encode(std::declval<const T &>())),
                                  cbor::tags::detail::core_payload_overload>;
         } else {
@@ -79,10 +88,7 @@ struct codec_payload_mixin_customization<decoder<Buffer, Options, Codecs...>> {
                 { self.decode(value, tag) } -> std::same_as<status_code>;
                 { codec.decode(value, tag) } -> std::same_as<status_code>;
             };
-        } else if constexpr (requires(self_type &self, probe &codec, T &value) {
-                                 { self.decode(value) } -> std::same_as<status_code>;
-                                 { codec.decode(value) } -> std::same_as<status_code>;
-                             }) {
+        } else if constexpr (DirectPayloadDecoder<self_type, probe, T>) {
             return true;
         } else {
             // Only the generic one-argument decoder forwards to the
