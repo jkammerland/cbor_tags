@@ -92,13 +92,10 @@ A tagged record gives an application message one CBOR item. Save this as
 `main.cpp`:
 
 ```cpp
-#include <cbor_tags/cbor_decoder.h>
-#include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_message.h>
 #include <cassert>
-#include <cstddef>
 #include <cstdint>
 #include <string>
-#include <vector>
 
 namespace ct = cbor::tags;
 
@@ -110,21 +107,13 @@ struct message {
 };
 
 int main() {
-    const message sent{42, "ready"};
-    std::vector<std::byte> wire;
-    auto encoder = ct::make_encoder(wire);
-    const auto encoded = encoder(sent);
-    if (!encoded) return 1;
+    const message sent{.sequence = 42, .text = "ready"};
+    const auto wire = ct::encode_to_bytes(sent);
+    if (!wire) return 1;
 
-    // Start with a fresh destination for each message.
-    message received;
-    auto decoder = ct::make_decoder(wire);
-    const auto decoded = decoder(received);
-    if (!decoded) return 1;
-
-    // This application expects exactly one message in the supplied buffer.
-    if (decoder.tell() != wire.cend()) return 1;
-    assert(received == sent);
+    const auto received = ct::decode_exact<message>(*wire);
+    if (!received) return 1;
+    assert(*received == sent);
 }
 ```
 
@@ -132,20 +121,26 @@ The wire shape is `#6.321([int, tstr])`: tag 321 identifies the application
 payload, followed by the reflected fields. Applications communicating with
 other CBOR implementations agree on that tag and schema.
 
-Passing the fields separately with `encoder(sent.sequence, sent.text)` writes
-two consecutive items. Use `ct::wrap_as_array{sent.sequence, sent.text}` for
-one untagged array. To embed the sequence in a byte string, encode the items
-into a byte buffer first, then encode that buffer.
+The [message helpers](doc/options.md#message-helpers) return owned bytes or a
+fresh value on success. Use `decode_exact<T>` for a complete buffer and
+`decode_prefix<T>` for the first value and its byte count.
+
+For caller-owned storage, use `ct::make_encoder(buffer)` and
+`ct::make_decoder(buffer)`. Passing the fields separately with
+`encoder(sent.sequence, sent.text)` writes two consecutive items. Use
+`ct::wrap_as_array{sent.sequence, sent.text}` for one untagged array. To embed
+the sequence in a byte string, encode the items into a byte buffer first,
+then encode that buffer.
 
 ### Contracts at a glance
 
 | Concern | Ordinary API contract |
 | --- | --- |
 | Destinations | Growable owning strings and sequences append. Maps use `insert_or_assign` when available for the decoded entry and `insert` otherwise. Fixed destinations assign elements, and typed-array destination wrappers replace contents. See [destination rules](doc/decoder_resource_limits.md#decoder-contract) and [typed arrays](doc/rfc8746_typed_arrays.md). |
-| Trailing bytes | A call reads its requested items and leaves trailing input unread. Compare `tell()` with the supplied end when the message must consume the buffer. |
+| Trailing bytes | `decode_exact<T>` rejects unread bytes. A decoder from `make_decoder` leaves them for the next call. |
 | Numeric conversion | Default integer decoding permits narrowing; [strict integer options](doc/options.md#strict-integer-decode) require representability. Floating-point destinations require the matching wire width. |
 | Validation | Typed decoding is distinct from [structural/text validation](doc/traversal.md). Neither implies an application profile or duplicate-key rejection. |
-| Failure | Check every result. Failure is terminal for that instance and can leave partial output or a decoded prefix; see [status errors](doc/status_errors.md). |
+| Failure | Check every result. A failed encoder or decoder is terminal and can leave partial output in caller-owned storage. See [status errors](doc/status_errors.md). |
 | Borrowing | Views borrow caller-owned input. Keep their backing bytes alive and stable for the entire borrow; see [borrowed views](doc/experimental_ranges.md). |
 
 Choose the next example by task:

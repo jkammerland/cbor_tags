@@ -17,6 +17,63 @@ is:
 using default_options = Options<default_expected, default_wrapping>;
 ```
 
+## Message helpers
+
+Use `<cbor_tags/cbor_message.h>` for a fresh buffer or destination per call.
+The [tagged record example](../README.md#tagged-record-round-trip) encodes
+and decodes a complete message. Choose the helper by the result you need.
+
+| Call | Result |
+| --- | --- |
+| `encode_to_bytes(value)` | `expected<std::vector<std::byte>, status_code>` owns the encoded bytes. |
+| `decode_exact<T>(input)` | `expected<T, decode_error>` requires the requested value to consume the entire input. |
+| `decode_prefix<T>(input)` | `expected<decoded_prefix<T>, decode_error>` provides `value` and `bytes_consumed`, leaving any suffix unexamined. |
+
+Both decoders take an lvalue input, including a const buffer. Keep the input
+and its backing storage alive and stable while using any borrowed fields.
+Use an unqualified, default-initializable, move-constructible `T`. Each call
+decodes into a fresh value, so the usual [destination rules](decoder_resource_limits.md#decoder-contract)
+apply to any default member initializers. For custom construction, PMR
+resources, runtime bounds or fixed storage, pass your own destination to
+`make_decoder(input)(destination)`.
+
+On failure, the helpers discard their local output. Decode failures report
+`error().code` and the [cursor position](status_errors.md#decoder-position)
+in `error().byte_offset`. Exact decoding reports `status_code::trailing_input`
+at the first unread byte without parsing the suffix. Exactness checks only
+consumption by the selected type. A header descriptor can consume an entire
+header even when its payload is missing. Use [validation](traversal.md)
+separately for CBOR structure and text, and apply your own protocol checks.
+
+An empty group can succeed with `bytes_consumed == 0`. When reading prefixes
+in a loop, check that each iteration advances before continuing.
+
+Pass codecs as template arguments. To select encoder or decoder options,
+pass an object of the desired options type as the last argument.
+Byte-count and consumed-byte options affect the underlying codec calls
+while the helper result types stay as listed above.
+
+```cpp
+#include <cbor_tags/cbor_message.h>
+#include <cbor_tags/codec/unique_ptr.h>
+#include <cassert>
+#include <cstdint>
+#include <memory>
+
+int main() {
+    using namespace cbor::tags;
+    auto number = std::make_unique<std::uint16_t>(42);
+    const auto bytes = encode_to_bytes<codec::unique_ptr>(number);
+    if (!bytes) return 1;
+
+    const auto prefix = decode_prefix<decltype(number), codec::unique_ptr>(
+        *bytes, strict_integer_decoder_options{});
+    if (!prefix) return 1;
+    assert(prefix->value && *prefix->value == *number);
+    assert(prefix->bytes_consumed == bytes->size());
+}
+```
+
 ## Decoder Options
 
 Use `make_decoder_with_options<Options>(buffer)` when a decoder should use a

@@ -70,7 +70,7 @@ if(CBOR_TAGS_TIDY_TARGET AND CBOR_TAGS_TIDY_TESTS)
 endif()
 
 # add tests for ctest
-add_test(NAME tests COMMAND tests "--test-suite-exclude=expected/*,cbor_wire/*,roundtrip/aggregate_decode,roundtrip/std_expected,roundtrip/container_interoperability,roundtrip/std_value_wrappers,roundtrip/fixed_text_spans,roundtrip/any_headers,roundtrip/headers_visualization,roundtrip/traversal,roundtrip/cwt*")
+add_test(NAME tests COMMAND tests "--test-suite-exclude=expected/*,cbor_wire/*,roundtrip/aggregate_decode,roundtrip/std_expected,roundtrip/container_interoperability,roundtrip/std_value_wrappers,roundtrip/fixed_text_spans,roundtrip/any_headers,roundtrip/headers_visualization,roundtrip/traversal,roundtrip/message,roundtrip/cwt*")
 
 add_test(NAME container_item_shape_wire COMMAND tests "--test-suite=cbor_wire/container_item_shape")
 set_tests_properties(container_item_shape_wire PROPERTIES LABELS "cbor-wire")
@@ -1066,6 +1066,9 @@ add_typed_array_variant_compile_fail_test(typed_array_variant_duplicate_tag_comp
 
 add_test(NAME typed_array_destinations_wire COMMAND tests "--test-suite=cbor_wire/typed_array_destinations")
 set_tests_properties(typed_array_destinations_wire PROPERTIES LABELS "cbor-wire")
+
+add_test(NAME message_roundtrip COMMAND tests "--test-suite=roundtrip/message")
+set_tests_properties(message_roundtrip PROPERTIES LABELS "roundtrip")
 
 add_test(NAME transcoder_byte_counts_wire COMMAND tests "--test-suite=cbor_wire/transcoder_byte_counts")
 set_tests_properties(transcoder_byte_counts_wire PROPERTIES LABELS "cbor-wire")
