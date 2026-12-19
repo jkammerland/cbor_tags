@@ -19,6 +19,11 @@ static_assert(IsDynamicBoundedSizeWrapper<dynamic_bounded_size<int>>);
 static_assert(std::same_as<decltype(123_tag), static_tag<123>>);
 static_assert(std::same_as<decltype(0xAf_hex_tag), static_tag<175>>);
 
+static_assert(std::same_as<decltype(2'000_tag), static_tag<2000>>);
+static_assert(std::same_as<decltype(0xAB'CD_hex_tag), static_tag<43981>>);
+static_assert(std::same_as<decltype(0xFFFF'FFFF'FFFF'FFFF_hex_tag), static_tag<UINT64_MAX>>);
+static_assert(std::same_as<decltype(18'446'744'073'709'551'615_tag), static_tag<UINT64_MAX>>);
+
 // Variant checks expand all alternatives, including nested optionals.
 using mixed_integers = std::variant<float, std::optional<int>, unsigned>;
 static_assert(IsCborMajor<mixed_integers>);
