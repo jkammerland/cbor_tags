@@ -1075,7 +1075,11 @@ QNX SDP 8 cross-compilation is documented in the [QNX guide](doc/qnx.md).
 
 ## 📦 Installation
 
-C++20/C++23 with dependencies resolved through FetchContent:
+CMake looks for installed fmt and nameof packages first. For source builds,
+it can download missing dependencies. To require installed packages, set
+`CBOR_TAGS_OFFLINE=ON` before adding the library to your project.
+
+C++20/C++23 with FetchContent:
 
 ```cmake
 set(CMAKE_CXX_STANDARD 20)
@@ -1117,11 +1121,12 @@ target_link_libraries(my_target PRIVATE cbor::tags)
 
 To use `find_package(cbor_tags REQUIRED)`, install the library first. Installation
 requires CMake 3.25 or newer and, for the default C++20 build, the CMake
-packages for fmt and nameof. Run these commands in the extracted directory
-or the root of a Git checkout.
+packages for fmt and nameof. To install offline, extract the source archive
+and run the following commands in its root directory. Set `CMAKE_PREFIX_PATH`
+to the dependency installation prefix if it is outside CMake's search paths.
 
 ```bash
-cmake -S . -B build -DCBOR_TAGS_INSTALL=ON
+cmake -S . -B build -DCBOR_TAGS_INSTALL=ON -DCBOR_TAGS_OFFLINE=ON
 cmake --build build
 cmake --install build --prefix "$HOME/.local"
 ```
@@ -1129,6 +1134,12 @@ cmake --install build --prefix "$HOME/.local"
 Use this installation prefix when [configuring your application](#-cmake-integration).
 Omit `--prefix` to install to CMake's default location. The default C++20
 expected backend is included in the installed headers.
+
+Offline mode supports the CLI, reflection generator and installed optional
+backends. Missing packages fail at configure time. Tests, benchmarks and the
+clang-tidy target fetch development dependencies and require online mode.
+Release packaging with `CBOR_TAGS_ENABLE_CPACK` or `CBOR_TAGS_ENABLE_SBOM`
+also needs the installed `target_install_package` 7.1.0 package when offline.
 
 C++23 `std::expected` return backend:
 

@@ -1,3 +1,12 @@
+include_guard(DIRECTORY)
+if(CBOR_TAGS_OFFLINE)
+  message(FATAL_ERROR "CBOR_TAGS_OFFLINE disables dependency downloads.")
+endif()
+
+if(NOT DEFINED CPM_SOURCE_CACHE)
+  set(CPM_SOURCE_CACHE "${CMAKE_BINARY_DIR}/cpm_cache")
+endif()
+
 # Allows specifying a custom path to CPM.cmake
 if(NOT DEFINED CPM_PATH)
   message(DEBUG "Downloading, if not downloaded already, CPM.cmake to ${CMAKE_BINARY_DIR}/cmake/CPM.cmake")
