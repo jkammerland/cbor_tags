@@ -10,7 +10,7 @@ tools_root="${test_root}/tools"
 source_root="${tools_root}/build/source"
 consumer_root="${tools_root}/test/consumer/source_archive"
 mkdir -p -- "${tools_root}/scripts" "${source_root}" "${consumer_root}"
-cp -- "${repo_root}/scripts/release.sh" "${tools_root}/scripts/"
+cp -- "${repo_root}/scripts/release.sh" "${repo_root}/scripts/release-verification.sh" "${tools_root}/scripts/"
 cp -- "${repo_root}/CMakeLists.txt" "${repo_root}/vcpkg.json" "${repo_root}/conanfile.py" "${tools_root}/"
 cp -- "${repo_root}/test/consumer/source_archive/CMakeLists.txt" "${consumer_root}/"
 
@@ -60,6 +60,16 @@ invoke() {
 
 # Version selection must follow the source argument rather than the tooling checkout.
 [[ "$(invoke metadata_version "${source_root}")" == 1.2.3 ]]
+
+# A failed parser in the selected source must not fall back to tooling metadata.
+cp -- "${source_root}/vcpkg.json" "${test_root}/source-vcpkg.json"
+: >"${source_root}/vcpkg.json"
+if invoke metadata_version "${source_root}" >"${test_root}/metadata.log" 2>&1; then
+    echo "empty source metadata unexpectedly accepted" >&2
+    exit 1
+fi
+grep -F "could not read project versions" "${test_root}/metadata.log"
+cp -- "${test_root}/source-vcpkg.json" "${source_root}/vcpkg.json"
 if ! invoke run_source_consumer "${source_root}" "${test_root}/toolchain.cmake" \
         "${test_root}/consumer-build" >"${test_root}/success.log" 2>&1; then
     cat "${test_root}/success.log" >&2
