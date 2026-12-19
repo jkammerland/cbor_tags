@@ -23,12 +23,6 @@
 
 namespace cbor::tags::detail {
 
-template <typename T> struct is_basic_string_view : std::false_type {};
-
-template <typename CharT, typename Traits> struct is_basic_string_view<std::basic_string_view<CharT, Traits>> : std::true_type {};
-
-template <typename T> inline constexpr bool is_basic_string_view_v = is_basic_string_view<std::remove_cvref_t<T>>::value;
-
 template <typename Object> constexpr std::uint64_t                named_map_pair_count(const Object &object);
 template <typename Object, std::size_t I> constexpr std::uint64_t named_member_pair_count(const Object &object);
 template <typename RootObject, typename Object, typename Encoder>
@@ -349,9 +343,9 @@ template <typename Decoder>
 constexpr status_code decode_named_key(Decoder &dec, major_type major, std::byte additional_info, std::string_view &key,
                                        std::string &storage) {
     if constexpr (IsContiguous<typename Decoder::input_buffer_type>) {
-        return dec.decode(key, major, additional_info);
+        return dec.decode_after_header(key, major, additional_info);
     } else {
-        auto status = dec.decode(storage, major, additional_info);
+        auto status = dec.decode_after_header(storage, major, additional_info);
         if (status == status_code::success) {
             key = storage;
         }
@@ -474,7 +468,7 @@ constexpr bool decode_named_extension_member(Decoder &dec, Object &object, std::
                       "as_named_extension key type must be constructible from std::string_view");
         using key_type    = typename extension_type::key_type;
         using mapped_type = typename extension_type::mapped_type;
-        if constexpr (!IsContiguous<typename Decoder::input_buffer_type> && is_basic_string_view_v<key_type>) {
+        if constexpr (!IsContiguous<typename Decoder::input_buffer_type> && IsConstTextView<key_type>) {
             status = status_code::contiguous_view_on_non_contiguous_data;
             return true;
         }
