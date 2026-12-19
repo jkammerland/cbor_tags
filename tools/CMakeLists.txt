@@ -1,13 +1,7 @@
 cmake_minimum_required(VERSION 3.23)
 project(tools VERSION 0.1.0)
 
-include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/get_cpm.cmake)
-set(CPM_SOURCE_CACHE ${CMAKE_BINARY_DIR}/cpm_cache)
 include(GNUInstallDirs)
-
-if(NOT CBOR_TAGS_STL_ONLY AND NOT TARGET fmt::fmt)
-  cpmaddpackage("gh:fmtlib/fmt#11.1.2")
-endif()
 
 if(CBOR_TAGS_BUILD_CLI)
   add_executable(cborctl cborctl.cpp)
