@@ -50,7 +50,7 @@ expected<std::conditional_t<Exact, T, decoded_prefix<T>>, decode_error> decode_m
         using value_type = std::conditional_t<Exact, T, decoded_prefix<T>>;
         expected<value_type, decode_error> output;
 
-        auto dec    = make_decoder_with_options<Options, Codecs...>(input);
+        auto dec    = tags::make_decoder_with_options<Options, Codecs...>(input);
         auto result = [&] {
             if constexpr (Exact) {
                 return dec(*output);

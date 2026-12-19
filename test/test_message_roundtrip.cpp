@@ -24,6 +24,13 @@ concept CanDecodeExact = requires(Input &&input) { decode_exact<T>(std::forward<
 template <typename T, typename Input>
 concept CanDecodePrefix = requires(Input &&input) { decode_prefix<T>(std::forward<Input>(input)); };
 
+namespace app {
+struct packet : bytes {};
+
+// A transport can have its own factory with an unrelated contract.
+template <typename Options, template <typename> typename... Codecs> void make_decoder_with_options(packet &) = delete;
+} // namespace app
+
 struct configured {
     explicit configured(int);
 };
@@ -60,6 +67,22 @@ TEST_SUITE("roundtrip/message") {
         const auto                 second = decode_exact<record>(nodes);
         REQUIRE(second);
         CHECK_EQ(*second, source);
+    }
+
+    TEST_CASE("message helpers select the library decoder for application buffers") {
+        constexpr unsigned source  = 1000;
+        const auto         encoded = encode_to_bytes(source);
+        REQUIRE(encoded);
+
+        app::packet input{*encoded};
+        const auto  exact = decode_exact<unsigned>(input);
+        REQUIRE(exact);
+        CHECK_EQ(*exact, source);
+
+        const auto prefix = decode_prefix<unsigned>(input);
+        REQUIRE(prefix);
+        CHECK_EQ(prefix->value, source);
+        CHECK_EQ(prefix->bytes_consumed, encoded->size());
     }
 
     TEST_CASE("borrowed message fields refer to the supplied input after the decoder is gone") {
