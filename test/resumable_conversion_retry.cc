@@ -1,5 +1,6 @@
 #include <cbor_tags/cbor_resumable.h>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -55,7 +56,27 @@ template <typename Self> struct narrow : codec::base<Self> {
     }
 };
 
+// A direct call passes a const header. An optional has already read its
+// child's header and passes local copies, selecting the mutable overload.
+template <typename Self> struct header_choice : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    status_code decode(unsigned &value, major_type &major, std::byte &info) {
+        std::uint64_t number{};
+        const auto    status = static_cast<Self &>(*this).decode(number, major, info);
+        if (status == status_code::success)
+            value = static_cast<unsigned>(number);
+        return status;
+    }
+
+    status_code decode(unsigned &, const major_type &, const std::byte &) { return status_code::error; }
+};
+
 namespace cbor::tags {
+
+template <typename Self> struct resumable_retry_traits<unsigned, header_choice<Self>> {
+    static constexpr bool decode = true;
+};
 
 #if defined(CBOR_RETRY_WEAK_ENCODE) || defined(CBOR_RETRY_CORE_CONVERSION) || defined(CBOR_RETRY_WEAK_DECODE)
 template <typename Self> struct resumable_retry_traits<square, wide<Self>> {
@@ -87,7 +108,24 @@ int main() {
     auto   operation = decoder(value);
     return operation.done() ? 0 : 1;
 #else
+    std::optional<unsigned> expected_value;
+    if (!make_decoder<header_choice>(bytes)(expected_value) || expected_value != source.side)
+        return 6;
+
     for (std::size_t split = 0; split <= bytes.size(); ++split) {
+        std::vector<std::byte>  prefix(bytes.begin(), bytes.begin() + split);
+        std::optional<unsigned> received;
+        auto                    factory   = make_resumable_decoder<header_choice>(prefix);
+        auto                    operation = factory(received);
+        if (split != bytes.size()) {
+            if (operation.done())
+                return 7;
+            prefix.insert(prefix.end(), bytes.begin() + split, bytes.end());
+            operation.resume();
+        }
+        if (!operation.done() || !operation.result() || received != expected_value)
+            return 8;
+
         std::vector<std::byte>            output(bytes.size());
         std::vector<std::span<std::byte>> parts{std::span{output}.first(split)};
         auto                              encoder = make_resumable_encoder<wide, narrow>(parts);
