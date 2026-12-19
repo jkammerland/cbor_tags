@@ -158,7 +158,7 @@ template <typename Self, typename T, template <typename> typename HasHook = no_d
 consteval bool builtin_decode_consumes_zero_bytes();
 
 template <typename Self, typename Tuple, template <typename> typename HasHook> consteval bool builtin_group_decode_consumes_zero_bytes() {
-    if constexpr (std::tuple_size_v<Tuple> > 1U && Self::options::wrap_groups) {
+    if constexpr (group_has_array_header<typename Self::options>(std::tuple_size_v<Tuple>)) {
         return false;
     } else {
         return []<std::size_t... Is>(std::index_sequence<Is...>) {
@@ -286,7 +286,7 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
             payload_context<Context>{});
     } else if constexpr (IsAggregate<type>) {
         using tuple_type              = std::remove_cvref_t<decltype(to_tuple(std::declval<type &>()))>;
-        constexpr auto offset         = IsTag<type> && !HasInlineTag<type> ? 1U : 0U;
+        constexpr auto offset         = aggregate_has_tag_field<type> ? 1U : 0U;
         constexpr auto fields_context = IsTag<type> ? payload_decode_context::direct : Context;
         return codec_group_encodes_one_item<Self, tuple_type, offset, Parents..., visit>(payload_context<fields_context>{});
     } else if constexpr (IsTaggedTuple<type> || IsTagOnlyTuple<type>) {

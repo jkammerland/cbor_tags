@@ -189,7 +189,6 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     }
 
     template <IsTaggedTuple T> constexpr void encode(const T &value) {
-        /* Tag being first already garanteed by the concept */
         encode(std::get<0>(value));
         aggregate_encode(detail::tuple_tail(value));
     }
@@ -197,29 +196,15 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     template <typename T>
         requires(IsAggregate<T> && !IsClassWithEncodingOverload<self_t, T> && !HasIncompatibleEncodingCustomization<self_t, T>)
     constexpr void encode(const T &value) {
+        const auto fields = to_tuple(value);
         if constexpr (HasInlineTag<T>) {
-            const auto &&tuple = to_tuple(value);
             encode_tag_argument(T::cbor_tag);
-            std::apply(
-                [this](const auto &...args) {
-                    constexpr auto   size_        = sizeof...(args);
-                    constexpr size_t has_tag_or_1 = std::conditional_t < HasStaticTag<T> || HasDynamicTag<T>,
-                                     std::integral_constant<size_t, 2>, std::integral_constant < size_t, 1 >> ::value;
-                    if constexpr (size_ > has_tag_or_1 && Options::wrap_groups) {
-                        this->encode(as_array{size_});
-                    }
-                    (this->encode(args), ...);
-                },
-                tuple);
-        } else if constexpr (IsTag<T>) {
-            const auto &&tuple = to_tuple(value);
-            static_assert(IsTag<std::remove_cvref_t<decltype(std::get<0>(tuple))>>, "Tag must be first element of tuple");
-            encode_tag_argument(std::get<0>(tuple));
-            aggregate_encode(detail::tuple_tail(tuple));
-        } else {
-            const auto &&tuple = to_tuple(value);
-            aggregate_encode(std::forward<decltype(tuple)>(tuple));
+        } else if constexpr (detail::aggregate_has_tag_field<T>) {
+            static_assert(IsTag<std::remove_cvref_t<decltype(std::get<0>(fields))>>, "Tag must be first element of tuple");
+            encode_tag_argument(std::get<0>(fields));
         }
+
+        aggregate_encode(detail::aggregate_payload<T>(fields));
     }
 
     template <IsUntaggedTuple T> constexpr void encode(const T &value) { aggregate_encode(value); }
@@ -420,12 +405,11 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         encode(wrapped);
     }
 
-    // Helper method to avoid code duplication
-    template <typename Tuple> void aggregate_encode(Tuple &&tuple) {
+    template <typename Tuple> constexpr void aggregate_encode(Tuple &&tuple) {
         std::apply(
             [this](const auto &...args) {
                 constexpr auto size_ = sizeof...(args);
-                if constexpr (size_ > 1 && Options::wrap_groups) {
+                if constexpr (detail::group_has_array_header<Options>(size_)) {
                     this->encode(as_array{size_});
                 }
                 (this->encode(args), ...);

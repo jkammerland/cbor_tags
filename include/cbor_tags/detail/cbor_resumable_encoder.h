@@ -27,9 +27,6 @@ __declspec(noinline) inline status_code resumable_encode_exception_status() noex
 }
 #endif
 
-template <typename T> inline constexpr bool    resumable_encode_wrap_array                      = false;
-template <typename... T> inline constexpr bool resumable_encode_wrap_array<wrap_as_array<T...>> = true;
-
 // Only exact bounded built-in adapters need the empty-header preflight.
 template <typename Source> inline constexpr bool  resumable_bounded_output_buffer                         = false;
 template <typename Storage> inline constexpr bool resumable_bounded_output_buffer<output_buffer<Storage>> = !GrowableOutputStorage<Storage>;
@@ -443,7 +440,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         if constexpr (IsClassWithEncodingOverload<encoder_type, U> ||
                       codec_payload_mixin_customization<encoder_type>::template accepts<T &>())
             return true;
-        else if constexpr (IsAnyBoundedSizeWrapper<U> || IsIndefiniteWrapper<U> || resumable_encode_wrap_array<U> ||
+        else if constexpr (IsAnyBoundedSizeWrapper<U> || IsIndefiniteWrapper<U> || is_wrap_as_array<U> ||
                            (CBOR_TAGS_HAS_NAMED_REFLECTION && IsNamedMapWrapper<U>))
             return false;
         else
@@ -509,8 +506,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 return bounded(value.value(), value.min_size(), value.max_size());
         } else if constexpr (IsIndefiniteWrapper<U>)
             return indefinite(value.value_);
-        else if constexpr (resumable_encode_wrap_array<U>)
-            return group<true>(tuple_references(value.values_));
+        else if constexpr (is_wrap_as_array<U>)
+            return group<true>(detail::tuple_references(value.values_));
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
         else if constexpr (IsNamedMapWrapper<U>)
             return named_map(value.value_);
@@ -539,13 +536,9 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return aggregate(value);
     }
 
-    template <typename Tuple> static auto tuple_references(Tuple &value) {
-        return std::apply([](auto &...field) { return std::tie(field...); }, value);
-    }
-
     template <bool Force = false, typename Tuple> resumable<status_code> group(Tuple values) {
         constexpr auto count = std::tuple_size_v<Tuple>;
-        if constexpr (Force || (count > 1 && Options::wrap_groups)) {
+        if constexpr (Force || group_has_array_header<Options>(count)) {
             // Implicit groups encode an as_array temporary. The explicit
             // wrap_as_array adapter writes the header directly.
             status_code status;
@@ -568,19 +561,19 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         if constexpr (IsTaggedTuple<std::remove_cvref_t<T>>)
             return tagged_tuple(value);
         else
-            return group(tuple_references(value));
+            return group(detail::tuple_references(value));
     }
 
     template <typename T> resumable<status_code> tagged_tuple(T &value) {
         const auto status = co_await retry(std::get<0>(std::as_const(value)));
         if (status != status_code::success)
             co_return status;
-        co_return co_await group(tuple_tail(value));
+        co_return co_await group(detail::tuple_tail(value));
     }
 
     template <typename T> resumable<status_code> aggregate(T &value) {
         using U = std::remove_cvref_t<T>;
-        if constexpr (HasInlineTag<U> || IsTag<U>)
+        if constexpr (IsTag<U>)
             return tagged_aggregate(value);
         else
             return group(to_tuple(value));
@@ -598,10 +591,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             if (status != status_code::success)
                 co_return status;
         }
-        if constexpr (!HasInlineTag<U> && IsTag<U>)
-            co_return co_await group(tuple_tail(values));
-        else
-            co_return co_await group(std::move(values));
+        co_return co_await group(detail::aggregate_payload<U>(values));
     }
 
 #if CBOR_TAGS_HAS_NAMED_REFLECTION

@@ -23,9 +23,6 @@ struct observed_tag_access {
     }
 };
 
-template <typename T> inline constexpr bool    resumable_wrap_array                      = false;
-template <typename... T> inline constexpr bool resumable_wrap_array<wrap_as_array<T...>> = true;
-
 template <typename T> inline constexpr bool resumable_wrap_array_has_destinations = false;
 template <typename... T>
 inline constexpr bool resumable_wrap_array_has_destinations<wrap_as_array<T...>> = wrap_as_array_has_destinations<T...>;
@@ -516,7 +513,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         else if constexpr (IsAnyBoundedSizeWrapper<U> && !IsSink<U>) {
             using V = std::remove_cvref_t<decltype(std::declval<U &>().value())>;
             return IsAnyHeader<V> || IsConstView<V>;
-        } else if constexpr (IsSink<U> || IsIndefiniteWrapper<U> || resumable_wrap_array<U> ||
+        } else if constexpr (IsSink<U> || IsIndefiniteWrapper<U> || is_wrap_as_array<U> ||
                              (CBOR_TAGS_HAS_NAMED_REFLECTION && IsNamedMapWrapper<U>))
             return false;
         else
@@ -621,13 +618,13 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         } else if constexpr (IsIndefiniteWrapper<U>) {
             check_progress<indefinite_value_t<U>>();
             return bounded_container(value, 0, std::numeric_limits<std::uint64_t>::max());
-        } else if constexpr (resumable_wrap_array<U>) {
+        } else if constexpr (is_wrap_as_array<U>) {
             static_assert(resumable_wrap_array_has_destinations<U>,
                           "decoding wrap_as_array requires lvalues or bounds adapters that borrow lvalues");
 
             // The places themselves. Handing on the tuple a wrapper spreads
             // would decode into a copy of it
-            return group(std::apply([](auto &...places) { return std::tie(places...); }, value.values_), true);
+            return group(detail::tuple_references(value.values_), true);
         }
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
         else if constexpr (IsNamedMapWrapper<U>)
@@ -728,7 +725,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         else if constexpr (IsAggregate<U> && !IsTag<U>)
             return header_group(to_tuple(value));
         else if constexpr (IsUntaggedTuple<U>)
-            return header_group(std::apply([](auto &...fields) { return std::tie(fields...); }, value));
+            return header_group(detail::tuple_references(value));
         else
             return item<T, payload_decode_context::header>(value);
     }
@@ -737,7 +734,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         if constexpr (count == 0) {
             const auto status = co_await available();
             co_return status == status_code::success ? status_code::unexpected_group_size : status;
-        } else if constexpr (count > 1 && Options::wrap_groups) {
+        } else if constexpr (group_has_array_header<Options>(count)) {
             resume_group_header header{count};
             const auto          status = co_await retry(header);
             if (status != status_code::success)
@@ -747,13 +744,13 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             const auto status = co_await header_item(std::get<0>(values));
             if (status != status_code::success)
                 co_return status;
-            co_return co_await arguments(tuple_tail(values));
+            co_return co_await arguments(detail::tuple_tail(values));
         }
     }
 
     template <typename Tuple> resumable<status_code> group(Tuple values, bool force = false) {
         constexpr auto count = std::tuple_size_v<std::remove_cvref_t<Tuple>>;
-        if (force || (count > 1 && Options::wrap_groups)) {
+        if (force || group_has_array_header<Options>(count)) {
             auto       header = as_array{count};
             const auto status = co_await retry(header);
             if (status != status_code::success)
@@ -765,18 +762,18 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         if constexpr (IsTaggedTuple<T>)
             return tagged_tuple(value);
         else
-            return group(std::apply([](auto &...fields) { return std::tie(fields...); }, value));
+            return group(detail::tuple_references(value));
     }
 
     template <typename T> resumable<status_code> tagged_tuple(T &value) {
         const auto status = co_await retry(std::get<0>(value));
         if (status != status_code::success)
             co_return status;
-        co_return co_await group(tuple_tail(value));
+        co_return co_await group(detail::tuple_tail(value));
     }
 
     template <typename T> resumable<status_code> aggregate(T &value) {
-        if constexpr (HasInlineTag<T> || IsTag<T>)
+        if constexpr (IsTag<T>)
             return tagged_aggregate(value);
         else
             return group(to_tuple(value));
@@ -794,10 +791,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if (status != status_code::success)
                 co_return status;
         }
-        if constexpr (!HasInlineTag<T> && IsTag<T>)
-            co_return co_await group(tuple_tail(values));
-        else
-            co_return co_await group(std::move(values));
+        co_return co_await group(detail::aggregate_payload<T>(values));
     }
 
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
