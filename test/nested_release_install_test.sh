@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Use the release helper and system packages from CMAKE_PREFIX_PATH.
+# Use installed dependencies. Pass -DCBOR_TAGS_OFFLINE=ON when the pinned
+# release helper is also installed on CMAKE_PREFIX_PATH.
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
@@ -13,7 +14,7 @@ add_subdirectory("${CBOR_TAGS_SOURCE_DIR}" library)
 CMAKE
 
 cmake -S "$work" -B "$work/build" -DCBOR_TAGS_SOURCE_DIR="$source_dir" \
-    -DCBOR_TAGS_OFFLINE=ON -DCBOR_TAGS_INSTALL=ON -DCBOR_TAGS_ENABLE_CPACK=ON
+    -DCBOR_TAGS_INSTALL=ON -DCBOR_TAGS_ENABLE_CPACK=ON "$@"
 cmake --install "$work/build" --prefix "$work/prefix"
 
 # The consumer must find the dependencies even after leaving the library scope.
