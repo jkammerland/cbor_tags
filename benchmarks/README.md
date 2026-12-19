@@ -197,7 +197,7 @@ cmake -S . -B build/resumable-bench -G Ninja \
   -DCBOR_TAGS_BUILD_TESTS=OFF
 cmake --build build/resumable-bench \
   --target bench_resumable_throughput bench_resumable_throughput_one_shot \
-           bench_resumable_latency bench_resumable_storage --parallel
+           bench_resumable_latency bench_resumable_storage bench_resumable_allocations --parallel
 ctest --test-dir build/resumable-bench -R 'resumable_(ordinary_throughput|throughput|latency|allocation|storage)' --output-on-failure
 ```
 
@@ -278,6 +278,35 @@ and nested structured allocations are not PMR-instrumented and report
 `allocation-unavailable`. No timing thresholds are used in selftests.
 PMR counters start after destination construction in both modes, so constructor
 allocations are excluded even in cold counts; cold timing includes construction.
+
+### Whole-operation allocations
+
+Run the standalone probe separately from timing and PMR destination counts.
+
+```bash
+build/resumable-bench/benchmarks/resumable/bench_resumable_allocations
+```
+
+Each row reports one operation on a `uint32_t` or a vector of 256 integers.
+Ordinary and immediately ready operations use a single span. Suspended
+operations start with half the bytes, then add a second descriptor and resume
+once. The probe checks completion, the encoded bytes and the decoded value.
+
+Counting starts before constructing the factory, descriptors and fresh
+decode destination. It ends after destroying the operation and factory.
+The input value, reference encoding, backing byte buffers and result checks
+are outside the count. The probe counts default-aligned global `new` and
+`new[]` requests on the calling thread, including operation state, coroutine
+frames that allocate, descriptor growth and destination allocations.
+Requested bytes exclude allocator overhead. Direct `malloc` calls, aligned
+allocation and compiler-elided requests are outside this measurement.
+Record the compiler, standard library and optimization flags with the CSV.
+
+The probe fails the first allocation during operation construction and
+checks that `std::bad_alloc` escapes and the factory can be reused. A
+destination allocation failure inside the ordinary decoder instead returns
+`status_code::out_of_memory`. A bounded destination memory resource does
+not bound the whole operation. These counts do not measure throughput.
 
 To check allocation growth including coroutine frames, build the test target
 `test_resumable_typed_array_allocations` and run
