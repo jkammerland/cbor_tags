@@ -4,10 +4,13 @@
 #include "cbor_tags/cbor_detail.h"
 #include "cbor_tags/detail/cbor_encode_error.h"
 #include "cbor_tags/detail/cbor_raw_view_encoder.h"
+#include "cbor_tags/detail/cbor_utf8.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -24,6 +27,53 @@ template <typename T, std::size_t Extent> struct segment_borrowable_byte_range<s
 template <typename R> struct segment_borrowable_byte_range<std::ranges::ref_view<R>> : std::true_type {};
 
 template <typename R> inline constexpr bool segment_borrowable_byte_range_v = segment_borrowable_byte_range<std::remove_cvref_t<R>>::value;
+
+// Keep at most one lookahead byte so even a single-pass source is read once
+// when a text chunk ends early or its output suspends.
+template <typename Byte, typename R> class string_range_chunks {
+    static constexpr std::size_t max_utf8_width = 4;
+
+    std::ranges::iterator_t<R> current_;
+    std::ranges::sentinel_t<R> end_;
+    std::size_t                chunk_size_;
+    bool                       text_;
+    std::optional<Byte>        pending_;
+
+  public:
+    std::vector<Byte> bytes;
+
+    constexpr string_range_chunks(R &range, std::size_t chunk_size, std::byte major)
+        : current_(std::ranges::begin(range)), end_(std::ranges::end(range)), chunk_size_(chunk_size), text_(major == std::byte{0x60}) {
+        bytes.reserve(text_ ? std::max(chunk_size, max_utf8_width) : chunk_size);
+    }
+
+    constexpr bool next() {
+        bytes.clear();
+        auto limit = chunk_size_;
+        while (bytes.size() < limit) {
+            if (!pending_) {
+                if (current_ == end_)
+                    break;
+                pending_ = static_cast<Byte>(*current_);
+                ++current_;
+            }
+
+            // Only a lead byte near the boundary can start a sequence that
+            // won't fit. A code point larger than the target gets its own chunk.
+            if (text_ && limit - bytes.size() < max_utf8_width) {
+                const auto width = utf8_sequence_length(utf8_byte(*pending_));
+                if (bytes.empty())
+                    limit = std::max(limit, width);
+                else if (width > limit - bytes.size())
+                    break;
+            }
+
+            bytes.push_back(*pending_);
+            pending_.reset();
+        }
+        return !bytes.empty();
+    }
+};
 
 } // namespace detail
 
@@ -98,25 +148,12 @@ template <typename T> struct cbor_range_encoder : detail::cbor_raw_view_encoder<
             append_string_payload(range);
         } else {
             enc.appender_(enc.data_, static_cast<typename T::byte_type>(markers.indefinite_start));
-            std::vector<typename T::byte_type> chunk;
-            chunk.reserve(chunk_size);
-            auto flush_chunk = [&] {
-                if (chunk.empty()) {
-                    return;
-                }
-                enc.encode_major_and_size(static_cast<std::uint64_t>(chunk.size()),
+            detail::string_range_chunks<typename T::byte_type, R> chunks{range, chunk_size, markers.definite_major};
+            while (chunks.next()) {
+                enc.encode_major_and_size(static_cast<std::uint64_t>(chunks.bytes.size()),
                                           static_cast<typename T::byte_type>(markers.definite_major));
-                append_string_payload(chunk);
-                chunk.clear();
-            };
-
-            for (auto byte : range) {
-                chunk.push_back(output_byte(byte));
-                if (chunk.size() == chunk_size) {
-                    flush_chunk();
-                }
+                append_string_payload(chunks.bytes);
             }
-            flush_chunk();
             enc.appender_(enc.data_, static_cast<typename T::byte_type>(0xFF));
         }
     }

@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <limits>
 #include <tuple>
-#include <vector>
 
 namespace cbor::tags::detail {
 
@@ -1001,21 +1000,12 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             if (status != status_code::success)
                 co_return status;
 
-            // Consume single-pass ranges once, retaining just one declared chunk.
-            std::vector<std::byte> chunk;
-            chunk.reserve(chunk_size);
-            auto       current = std::ranges::begin(range);
-            const auto end     = std::ranges::end(range);
-            while (current != end) {
-                chunk.clear();
-                while (current != end && chunk.size() != chunk_size) {
-                    chunk.push_back(static_cast<std::byte>(*current));
-                    ++current;
-                }
-                status = co_await header(chunk.size(), major);
+            string_range_chunks<std::byte, Range> chunks{range, chunk_size, major};
+            while (chunks.next()) {
+                status = co_await header(chunks.bytes.size(), major);
                 if (status != status_code::success)
                     co_return status;
-                status = co_await payload(chunk);
+                status = co_await payload(chunks.bytes);
                 if (status != status_code::success)
                     co_return status;
             }
