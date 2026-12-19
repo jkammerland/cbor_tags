@@ -311,6 +311,30 @@ consteval bool codec_range_child_encodes_one_item(payload_context<Context>) {
     }
 }
 
+template <typename Self, typename Object, typename... Parents> consteval bool codec_named_fields_encode_items() {
+    using fields = std::remove_cvref_t<decltype(to_tuple(std::declval<Object &>()))>;
+
+    // Groups and extensions contribute entries directly to the enclosing map.
+    // Check each value with the codec selected for that value.
+    constexpr auto check_field = []<typename Field>() {
+        if constexpr (IsNamedGroupWrapper<Field>) {
+            return codec_named_fields_encode_items<Self, named_group_value_t<Field>, Parents...>();
+        } else if constexpr (IsNamedExtensionWrapper<Field>) {
+            using extension = named_extension_value_t<Field>;
+            return codec_payload_encodes_one_item<Self, typename extension::mapped_type, Parents...>();
+        } else if constexpr (IsOptional<Field>) {
+            // Presence is determined by the key. A present value reads its own header.
+            return codec_payload_encodes_one_item<Self, typename Field::value_type, Parents...>();
+        } else {
+            return codec_payload_encodes_one_item<Self, Field, Parents...>();
+        }
+    };
+
+    return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+        return (check_field.template operator()<std::remove_cvref_t<std::tuple_element_t<Is, fields>>>() && ...);
+    }(std::make_index_sequence<std::tuple_size_v<fields>>{});
+}
+
 template <typename Self, typename T, typename... Parents, payload_decode_context Context, bool CoreOnly>
 consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::bool_constant<CoreOnly>) {
     using type                       = std::remove_cvref_t<T>;
@@ -328,6 +352,8 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
     } else if constexpr (!CoreOnly && codec_payload_has_item_customization<Self, type, Context>()) {
         // Application customizations own the item selected on this route.
         return true;
+    } else if constexpr (IsNamedMapWrapper<type>) {
+        return codec_named_fields_encode_items<Self, named_map_value_t<type>, Parents..., visit>();
     } else if constexpr (is_wrap_as_array<type>) {
         // An explicit array supplies its own header, including for zero fields.
         using fields = std::remove_cvref_t<decltype(std::declval<type>().values_)>;

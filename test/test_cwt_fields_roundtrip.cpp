@@ -7,8 +7,10 @@
 #include <map>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <ostream>
 #include <span>
+#include <string>
 #include <unordered_map>
 
 #if __has_include(<boost/circular_buffer.hpp>)
@@ -31,6 +33,21 @@ struct number {
 };
 struct marker {};
 struct mutable_marker {};
+
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+template <typename Field> struct named_record {
+    Field member;
+};
+
+template <typename Self> struct header_only : cbor::tags::codec::decoder_base<Self> {
+    using cbor::tags::codec::decoder_base<Self>::decode;
+
+    status_code decode(marker &, major_type major, std::byte info) {
+        bool value{};
+        return static_cast<Self &>(*this).decode(value, major, info);
+    }
+};
+#endif
 
 template <typename Self> struct codec : cbor::tags::codec::base<Self> {
     using cbor::tags::codec::base<Self>::encode;
@@ -236,6 +253,66 @@ TEST_SUITE("roundtrip/cwt") {
             CHECK(received.at(11) == 200);
         }
     }
+
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+    TEST_CASE("named maps require one item for each present field value") {
+        using namespace custom_field_test;
+        using buffer       = std::vector<std::byte>;
+        using encoder_type = decltype(make_encoder<cbor::tags::codec::cwt>(std::declval<buffer &>()));
+        using decoder_type = decltype(make_decoder<cbor::tags::codec::cwt>(std::declval<buffer &>()));
+
+        const auto check_rejected = []<typename Field>() {
+            using map = as_named_map<named_record<Field>>;
+            CHECK_FALSE(cwt::detail::field_encodes_one_item<encoder_type, map &>());
+            CHECK_FALSE(cwt::detail::field_encodes_one_item<decoder_type, map &>());
+        };
+        check_rejected.template operator()<std::optional<marker>>();
+        check_rejected.template operator()<as_named_group<named_record<marker>>>();
+        check_rejected.template operator()<as_named_extension<std::map<std::string, marker>>>();
+
+        // Reading a named key leaves the entire value for its decoder.
+        using header_decoder = decltype(make_decoder<cbor::tags::codec::cwt, header_only>(std::declval<buffer &>()));
+        using optional_map   = as_named_map<named_record<std::optional<marker>>>;
+        CHECK_FALSE(cwt::detail::field_encodes_one_item<header_decoder, optional_map &>());
+
+        // An optional in an extension is an ordinary mapped value and reads its own null marker.
+        using extension     = as_named_extension<std::map<std::string, std::optional<marker>>>;
+        using extension_map = as_named_map<named_record<extension>>;
+        CHECK(cwt::detail::field_encodes_one_item<header_decoder, extension_map &>());
+    }
+
+    TEST_CASE("named maps in custom fields dispatch each present value through the active codec") {
+        using marker = custom_field_test::marker;
+        struct record {
+            marker                                                  required;
+            std::optional<marker>                                   optional;
+            as_named_group<custom_field_test::named_record<marker>> group;
+            as_named_extension<std::map<std::string, marker>>       extension;
+        };
+        record sent{};
+        sent.optional.emplace();
+        sent.extension.value_.emplace("extra", marker{});
+
+        auto                   source = as_named_map{sent};
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::codec>(bytes)(cwt::fields(cwt::field<1>(source))));
+
+        // Check the emitted entries independently of named reflection and the marker decoder.
+        std::map<std::string, bool> entries;
+        auto                        plain = cwt::fields(cwt::field<1>(entries));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(plain));
+        CHECK(entries == std::map<std::string, bool>{{"required", true}, {"optional", true}, {"member", true}, {"extra", true}});
+
+        record received{};
+        auto   target  = as_named_map{received};
+        auto   fields  = cwt::fields(cwt::field<1>(target));
+        auto   decoder = make_decoder<codec::cwt, custom_field_test::codec>(bytes);
+        REQUIRE(decoder(fields));
+        CHECK(received.optional.has_value());
+        CHECK(received.extension.value_.contains("extra"));
+        CHECK(decoder.tell() == bytes.end());
+    }
+#endif
 
 #if __has_include(<boost/circular_buffer.hpp>)
     TEST_CASE("custom fields retain a circular buffer's configured capacity") {

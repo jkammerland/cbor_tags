@@ -14,6 +14,12 @@ int main() {
 #elif defined(CWT_FIELDS_OPTIONAL_EMPTY_ENCODER) || defined(CWT_FIELDS_OPTIONAL_EMPTY_DECODER)
     struct empty {};
     std::optional<empty> value{std::in_place};
+#elif defined(CWT_FIELDS_NAMED_EMPTY_ENCODER) || defined(CWT_FIELDS_NAMED_EMPTY_DECODER)
+    struct empty {};
+    struct record {
+        empty member;
+    } object;
+    auto value = as_named_map{object};
 #elif defined(CWT_FIELDS_ARRAY_HEADER_ENCODER) || defined(CWT_FIELDS_ARRAY_HEADER_DECODER)
     as_array value{1};
 #elif defined(CWT_FIELDS_WRAPPED_EMPTY_ENCODER) || defined(CWT_FIELDS_WRAPPED_EMPTY_DECODER)
@@ -38,10 +44,10 @@ int main() {
 #elif defined(CWT_FIELDS_MISSING_DECODER)
     make_decoder(buffer)(map);
 #elif defined(CWT_FIELDS_EMPTY_ENCODER) || defined(CWT_FIELDS_OPTIONAL_EMPTY_ENCODER) || defined(CWT_FIELDS_ARRAY_HEADER_ENCODER) ||       \
-    defined(CWT_FIELDS_WRAPPED_EMPTY_ENCODER)
+    defined(CWT_FIELDS_WRAPPED_EMPTY_ENCODER) || defined(CWT_FIELDS_NAMED_EMPTY_ENCODER)
     make_encoder<codec::cwt>(buffer)(map);
 #elif defined(CWT_FIELDS_EMPTY_DECODER) || defined(CWT_FIELDS_OPTIONAL_EMPTY_DECODER) || defined(CWT_FIELDS_ARRAY_HEADER_DECODER) ||       \
-    defined(CWT_FIELDS_WRAPPED_EMPTY_DECODER)
+    defined(CWT_FIELDS_WRAPPED_EMPTY_DECODER) || defined(CWT_FIELDS_NAMED_EMPTY_DECODER)
     make_decoder<codec::cwt>(buffer)(map);
 #else
 #error Select a compile-failure case.
