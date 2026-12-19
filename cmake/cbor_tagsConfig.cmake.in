@@ -2,6 +2,20 @@
 include(CMakeFindDependencyMacro)
 @PACKAGE_COMPONENT_DEPENDENCIES_CONTENT@
 
-@CBOR_TAGS_DEPENDENCIES@
-include("${CMAKE_CURRENT_LIST_DIR}/@ARG_EXPORT_NAME@Targets.cmake")
+@CBOR_TAGS_CORE_DEPENDENCIES@
+if(@CBOR_TAGS_CORE_ONLY@)
+  include("${CMAKE_CURRENT_LIST_DIR}/@ARG_EXPORT_NAME@Targets.cmake")
+else()
+  include("${CMAKE_CURRENT_LIST_DIR}/@ARG_EXPORT_NAME@CoreTargets.cmake")
+
+  # Default consumers get the complete API. A core request can be followed
+  # by another find_package call for the full target in the same project.
+  if(NOT cbor_tags_FIND_COMPONENTS OR "tags" IN_LIST cbor_tags_FIND_COMPONENTS OR "Development" IN_LIST cbor_tags_FIND_COMPONENTS)
+    @CBOR_TAGS_DEPENDENCIES@
+    include("${CMAKE_CURRENT_LIST_DIR}/@ARG_EXPORT_NAME@Targets.cmake")
+    set(cbor_tags_tags_FOUND TRUE)
+  endif()
+endif()
+
+set(cbor_tags_core_FOUND TRUE)
 check_required_components(cbor_tags)
