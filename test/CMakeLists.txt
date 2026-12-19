@@ -1398,7 +1398,7 @@ add_resumable_retry_failure(BASE_CLASS_OBSERVED_ENCODE "retrying an encode custo
 add_resumable_retry_failure(BASE_CLASS_OBSERVED_DECODE "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_BASE_CLASS_DECODE CBOR_RETRY_DECLARED_OBSERVER)
 
 # Built-in delegation cannot authorize a nested custom encoder.
-foreach(CASE MUTABLE_ENCODE BOUNDED_ENCODE TAGGED_TUPLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE ENUM_TEMPORARY_ENCODE)
+foreach(CASE MUTABLE_ENCODE BOUNDED_ENCODE TAGGED_TUPLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE ENUM_TEMPORARY_ENCODE TYPED_TAG_ENCODE)
   add_resumable_retry_failure(${CASE} "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
 endforeach()
 

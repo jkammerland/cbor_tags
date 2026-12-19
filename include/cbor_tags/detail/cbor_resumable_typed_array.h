@@ -284,6 +284,9 @@ resumable<status_code> resumable_encode_typed_array(Context &context, Range &val
         co_return status_code::size_limit_exceeded;
     }
 
+    // Retrying the whole header can call an installed tag encoder again,
+    // even if the first attempt wrote the tag and only the length was short.
+    resumable_context_access::require_retry<Context, static_tag<Tag> &&>();
     resumable_typed_array_header<Tag, element_size> header{count * element_size};
     const auto                                      header_status = co_await context.retry(header);
     if (header_status != status_code::success) {

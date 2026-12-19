@@ -25,6 +25,17 @@ using input_chunks  = std::list<std::span<const std::byte>>;
 using output_chunks = std::list<std::span<std::byte>>;
 using array_type    = rfc8746::typed_array<std::uint16_t>;
 
+std::size_t tag_calls{};
+
+template <typename Self> struct counting_tag : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    void encode(static_tag<64>) {
+        ++tag_calls;
+        static_cast<Self &>(*this).encode_tag_argument(64);
+    }
+};
+
 template <typename Self> struct rejecting_typed_array_tag : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -143,9 +154,42 @@ template <typename T, typename Self> struct resumable_retry_traits<T, rejecting_
     static constexpr bool encode = true;
     static constexpr bool decode = true;
 };
+
+template <typename Self> struct resumable_retry_traits<static_tag<64>, counting_tag<Self>> {
+    static constexpr bool encode = true;
+};
 } // namespace cbor::tags
 
 TEST_SUITE("cbor_wire/resumable_typed_array") {
+    TEST_CASE("a declared tag encoder can repeat until the typed array header commits") {
+        const auto                expected = to_bytes("d840420102");
+        std::vector<std::uint8_t> values{1, 2};
+
+        for (std::size_t split = 0; split <= expected.size(); ++split) {
+            CAPTURE(split);
+            tag_calls = 0;
+
+            std::vector<std::byte> bytes(expected.size());
+            output_chunks          output{std::span{bytes}.first(split)};
+            auto                   encoder   = make_resumable_encoder<counting_tag, codec::typed_array>(output);
+            auto                   operation = encoder(rfc8746::as_typed_array(values));
+
+            if (split != bytes.size()) {
+                REQUIRE_FALSE(operation.done());
+                output.emplace_back(std::span{bytes}.subspan(split));
+                operation.resume();
+            }
+
+            REQUIRE(operation.done());
+            REQUIRE(operation.result());
+            CHECK(*operation.result() == expected.size());
+            CHECK(bytes == expected);
+
+            // The tag takes two bytes. A third byte commits the complete header.
+            CHECK(tag_calls == (split < 3 ? 2 : 1));
+        }
+    }
+
     TEST_CASE("big endian floating payloads preserve independently specified nan bits") {
         using float_array = rfc8746::typed_array<float, rfc8746::typed_array_byte_order::big>;
         const std::array  bytes{std::byte{0xd8}, std::byte{0x51}, std::byte{0x48}, std::byte{0x7f}, std::byte{0xc1}, std::byte{0x23},
