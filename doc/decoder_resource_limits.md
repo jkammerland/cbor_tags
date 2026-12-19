@@ -7,10 +7,15 @@ application message-size limit before decoding:
 if (input.size() > max_message_bytes)
     return input_too_large;
 
-return cbor::tags::make_decoder(input)(value);
+auto decoder = cbor::tags::make_decoder(input);
+return decoder(value);
 ```
 
 For streaming or resumable parsing, enforce the same policy against the cumulative bytes received.
+That alone doesn't bound memory with the [resumable decoder](resumable.md): it can reserve the length a
+string, array, or map header announces before the payload arrives, so a 5-byte header can reserve
+1 GiB. Bound untrusted strings and containers with `as_bounded_size<0, limit>(value)`, which fails
+with `status_code::size_limit_exceeded` before reserving, or use a bounded allocator.
 
 ## Decoder Contract
 
@@ -84,13 +89,14 @@ decoded destination contents.
 // std::ranges::sized_range.
 // It contains: 0x65, 'o', 'k' -- a tstr header that declares five bytes.
 std::string output{"prefix:"};
-const auto result = cbor::tags::make_decoder(input)(output);
+auto decoder = cbor::tags::make_decoder(input);
+const auto result = decoder(output);
 
 // result.error() == cbor::tags::status_code::incomplete
 // output == "prefix:ok"; the input has been consumed to its end.
 ```
 
-This is a one-shot decoder contract, not a resumable or transactional one. A
+This is the ordinary decoder's contract, not a resumable or transactional one. A
 caller that needs message-size admission checks performs them at its transport
 or framing boundary. A caller that supplies a `std::ranges::sized_range` is
 responsible for that range's size/extent contract.

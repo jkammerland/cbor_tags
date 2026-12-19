@@ -45,6 +45,11 @@ if(TARGET cbor_tags_cwt_openssl)
   target_compile_definitions(tests PRIVATE CBOR_TAGS_TEST_HAS_CWT_OPENSSL=1)
 endif()
 
+# Some test files go over MSVC's default limit of sections per object file
+if(MSVC)
+  target_compile_options(tests PRIVATE /bigobj)
+endif()
+
 # Enable ASAN for linux and macos
 option(CBOR_TAGS_ENABLE_ASAN "Enable ASAN in tests, DEFAULT=OFF" OFF)
 if(CBOR_TAGS_ENABLE_ASAN)
@@ -69,6 +74,10 @@ add_test(NAME tests COMMAND tests "--test-suite-exclude=expected/*,cbor_wire/*,r
 
 add_test(NAME container_item_shape_wire COMMAND tests "--test-suite=cbor_wire/container_item_shape")
 set_tests_properties(container_item_shape_wire PROPERTIES LABELS "cbor-wire")
+
+# A codec that only has decode(T &), from every place a decoder gets to a T
+add_test(NAME codec_first_byte_wire COMMAND tests "--test-suite=cbor_wire/codec_first_byte")
+set_tests_properties(codec_first_byte_wire PROPERTIES LABELS "cbor-wire")
 
 # Reject only unbounded zero-input iterations, including nested count loops.
 foreach(SHAPE ARRAY_EMPTY ARRAY_NESTED_EMPTY ARRAY_TUPLE_EMPTY ARRAY_UNWRAPPED_EMPTY MAP_EMPTY
@@ -174,7 +183,6 @@ if(CBOR_TAGS_TEST_HAS_STD_VALUE_WRAPPERS)
       "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
       "-DPASS_REGEX=${DIAGNOSTIC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
   endfunction()
-  add_value_wrapper_compile_fail(std_indirect_direct_mixin_decode_compile_fails DIRECT_MIXIN DECODE "std::indirect payload must encode exactly one CBOR item")
   foreach(SHAPE EMPTY TAG_HEADER UNWRAPPED_GROUP)
     foreach(OPERATION ENCODE DECODE)
       string(TOLOWER "std_indirect_${SHAPE}_${OPERATION}_compile_fails" TEST_NAME)
@@ -210,7 +218,7 @@ if(CMAKE_CXX_STANDARD GREATER_EQUAL 23)
     set_tests_properties(std_expected_wire PROPERTIES LABELS "cbor-wire")
     add_test(NAME std_expected_roundtrip COMMAND tests "--test-suite=roundtrip/std_expected")
     set_tests_properties(std_expected_roundtrip PROPERTIES LABELS "roundtrip")
-    foreach(ROUTE HEADER_ROOT HEADER_GROUP HEADER_ARRAY DIRECT_ARRAY DIRECT_OPTIONAL TAG_VARIANT BOUNDED_CONTAINER INDEFINITE_CONTAINER)
+    foreach(ROUTE HEADER_ROOT HEADER_GROUP HEADER_ARRAY TAG_VARIANT BOUNDED_CONTAINER INDEFINITE_CONTAINER)
       string(TOLOWER "std_expected_${ROUTE}_compile_fails" TEST_NAME)
       add_executable(${TEST_NAME} EXCLUDE_FROM_ALL std_expected_dispatch_compile_fail.cc)
       target_compile_definitions(${TEST_NAME} PRIVATE CBOR_EXPECTED_${ROUTE})
@@ -258,6 +266,114 @@ add_test(NAME any_headers_roundtrip COMMAND tests "--test-suite=roundtrip/any_he
 set_tests_properties(any_headers_roundtrip PROPERTIES LABELS "roundtrip")
 add_test(NAME status_errors_wire COMMAND tests "--test-suite=cbor_wire/status_errors")
 set_tests_properties(status_errors_wire PROPERTIES LABELS "cbor-wire")
+add_test(NAME sinks_wire COMMAND tests "--test-suite=cbor_wire/sinks")
+set_tests_properties(sinks_wire PROPERTIES LABELS "cbor-wire")
+foreach(CASE IN ITEMS BOUNDED EMPTY_ELEMENT EMPTY_ENTRY)
+  foreach(DECODER IN ITEMS ONE_SHOT RESUMABLE)
+    string(TOLOWER "sink_${CASE}_${DECODER}_compile_fails" TEST_NAME)
+    add_executable(${TEST_NAME} EXCLUDE_FROM_ALL sink_compile_fail.cc)
+    target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_SINK_${CASE} CBOR_TAGS_SINK_${DECODER})
+    target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+    if(CASE STREQUAL "BOUNDED")
+      set(DIAGNOSTIC "sinks take no size bounds")
+    elseif(CASE STREQUAL "EMPTY_ELEMENT")
+      set(DIAGNOSTIC "as_array_sink elements must consume input")
+    else()
+      set(DIAGNOSTIC "as_map_sink entries must consume input")
+    endif()
+    add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+      "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+      "-DPASS_REGEX=${DIAGNOSTIC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+    set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+  endforeach()
+endforeach()
+foreach(CASE IN ITEMS NOT_NOEXCEPT NOT_CONST NOT_BOOL)
+  string(TOLOWER "capacity_report_${CASE}_compile_fails" TEST_NAME)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL capacity_report_compile_fail.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_CAPACITY_${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags test_util)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=at_capacity\\(\\) must be a const noexcept member returning bool" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+foreach(CASE IN ITEMS VECTOR STRUCT)
+  string(TOLOWER "resumable_retry_composite_${CASE}_compile_fails" TEST_NAME)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL resumable_retry_composite_compile_fail.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_RETRY_${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=retry\\(value\\) only takes values the decoder reads in one piece" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+foreach(CASE IN ITEMS ORDINARY RESUMABLE)
+  string(TOLOWER "wrap_as_array_decode_temporary_${CASE}_compile_fails" TEST_NAME)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL wrap_as_array_decode_temporary_compile_fail.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_WRAP_ARRAY_${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=decoding wrap_as_array requires lvalues or bounds adapters that borrow lvalues" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+foreach(CASE IN ITEMS ADL_ENCODE ADL_TRANSCODE MEMBER_TRANSCODE MIXIN_ENCODE MIXIN_BEFORE_MEMBER MIXIN_CONST_ELEMENT)
+  string(TOLOWER "resumable_encode_hook_${CASE}_compile_fails" TEST_NAME)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL resumable_encode_hook_compile_fail.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_ENCODE_HOOK_${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=resumable hook only takes a mutable value and would be skipped for a const one" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+foreach(CASE IN ITEMS ENCODE MUTABLE_ENCODE PLAIN_ENCODE DECODE PLAIN_DECODE VARIANT_DECODE)
+  string(TOLOWER "resumable_missing_codec_hook_${CASE}_compile_fails" TEST_NAME)
+  string(REGEX REPLACE "^.*_" "" DIRECTION "${CASE}")
+  string(TOLOWER "${DIRECTION}" DIRECTION)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL resumable_missing_codec_hook_compile_fail.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_MISSING_CODEC_HOOK_${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=an installed codec defines ${DIRECTION} for this type and has no resumable hook" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+
+# A mixin without the codec base. What has to keep compiling runs as a test,
+# each case is a value the resumable side would handle without asking the mixin.
+add_executable(resumable_plain_codec_compile resumable_plain_codec_compile.cc)
+target_link_libraries(resumable_plain_codec_compile PRIVATE cbor::tags)
+add_test(NAME resumable_plain_codec_compile COMMAND resumable_plain_codec_compile)
+
+foreach(CASE IN ITEMS ENCODE MUTABLE_ENCODE CONTAINER_ENCODE DECODE CONTAINER_DECODE OPTIONAL_DECODE OPTIONAL_CONTAINER_DECODE
+                      HEADER_DECODE TAG_DECODE)
+  string(TOLOWER "resumable_plain_codec_${CASE}_compile_fails" TEST_NAME)
+  string(REGEX REPLACE "^.*_" "" DIRECTION "${CASE}")
+  string(TOLOWER "${DIRECTION}" DIRECTION)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL resumable_plain_codec_compile.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_PLAIN_CODEC_${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=an installed codec without the codec base defines ${DIRECTION} for this type" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+foreach(CASE IN ITEMS MEMBER_ENCODE RETURN_ENCODE RVALUE_ENCODE RVALUE_DECODE RVALUE_DECODE_OPTIONAL RETURN_DECODE RVALUE_TRANSCODE_DECODE RVALUE_TRANSCODE_ENCODE)
+  string(TOLOWER "resumable_hook_signature_${CASE}_compile_fails" TEST_NAME)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL resumable_hook_signature_compile_fail.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_HOOK_SIGNATURE_${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  if(CASE MATCHES "ENCODE$")
+    set(DIAGNOSTIC "this type has a resumable encode hook that is never called")
+  else()
+    set(DIAGNOSTIC "this type has a resumable decode hook that is never called")
+  endif()
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=${DIAGNOSTIC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
 add_test(NAME integer_arguments_wire COMMAND tests "--test-suite=cbor_wire/integer_arguments")
 set_tests_properties(integer_arguments_wire PROPERTIES LABELS "cbor-wire")
 add_test(NAME traversal_wire COMMAND tests "--test-suite=cbor_wire/traversal")
@@ -321,6 +437,8 @@ set_tests_properties(cwt_countersign0_ambiguous_bytes_compile_fails PROPERTIES L
 
 add_test(NAME encoded_item_views_wire COMMAND tests "--test-suite=cbor_wire/encoded_item_views")
 set_tests_properties(encoded_item_views_wire PROPERTIES LABELS "cbor-wire")
+add_test(NAME segments_wire COMMAND tests "--test-suite=cbor_wire/segments")
+set_tests_properties(segments_wire PROPERTIES LABELS "cbor-wire")
 
 
 add_executable(test_smart_ptr_allocation_failure test_smart_ptr_allocation_failure.cc)
@@ -350,10 +468,14 @@ if(NOT CBOR_TAGS_USE_STD_REFLECTION AND NOT CBOR_TAGS_USE_BOOST_PFR_NAMES)
   add_reflection_compile_fail_test(
     reflection_generated_range_overflow_compile_fails
     reflection_generated_range_overflow_compile_fail.cc)
+
+  # This 25-member fixture exercises the checked-in 24-member limit even
+  # when the build generates a larger range for other consumers.
+  target_include_directories(reflection_generated_range_overflow_compile_fails BEFORE PRIVATE "${PROJECT_SOURCE_DIR}/../include")
 endif()
 
-function(add_incompatible_codec_result_compile_fail_test TEST_NAME COMPILE_DEFINITION PASS_REGEX)
-  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL incompatible_codec_result_compile_fail.cc)
+function(add_codec_customization_compile_fail_test TEST_NAME SOURCE_FILE COMPILE_DEFINITION PASS_REGEX)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL ${SOURCE_FILE})
   target_compile_definitions(${TEST_NAME} PRIVATE ${COMPILE_DEFINITION})
   target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
   add_test(
@@ -366,6 +488,7 @@ function(add_incompatible_codec_result_compile_fail_test TEST_NAME COMPILE_DEFIN
       "-DPASS_REGEX=${PASS_REGEX}"
       -P
       "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
 endfunction()
 
 function(add_dynamic_bounded_size_compile_fail_test TEST_NAME SOURCE_FILE PASS_REGEX)
@@ -398,22 +521,44 @@ function(add_custom_codec_1_compile_fail_test TEST_NAME SOURCE_FILE PASS_REGEX)
       "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 endfunction()
 
-add_incompatible_codec_result_compile_fail_test(
+add_codec_customization_compile_fail_test(
   incompatible_member_encode_result_compile_fails
+  incompatible_codec_result_compile_fail.cc
   CBOR_TAGS_INCOMPATIBLE_MEMBER_ENCODE
   "custom encode/transcode must return a result")
-add_incompatible_codec_result_compile_fail_test(
+add_codec_customization_compile_fail_test(
   incompatible_member_decode_result_compile_fails
+  incompatible_codec_result_compile_fail.cc
   CBOR_TAGS_INCOMPATIBLE_MEMBER_DECODE
   "custom decode/transcode must return a result")
-add_incompatible_codec_result_compile_fail_test(
+add_codec_customization_compile_fail_test(
   incompatible_free_encode_result_compile_fails
+  incompatible_codec_result_compile_fail.cc
   CBOR_TAGS_INCOMPATIBLE_FREE_ENCODE
   "custom encode/transcode must return a result")
-add_incompatible_codec_result_compile_fail_test(
+add_codec_customization_compile_fail_test(
   incompatible_free_decode_result_compile_fails
+  incompatible_codec_result_compile_fail.cc
   CBOR_TAGS_INCOMPATIBLE_FREE_DECODE
   "custom decode/transcode must return a result")
+
+foreach(DIRECTION IN ITEMS encode decode)
+  string(TOUPPER "${DIRECTION}" MODE)
+  add_codec_customization_compile_fail_test(
+    ambiguous_${DIRECTION}_hooks_compile_fails
+    ambiguous_codec_compile_fail.cc
+    CBOR_TAGS_AMBIGUOUS_${MODE}
+    "provide exactly one ${DIRECTION} or transcode customization")
+endforeach()
+
+foreach(CASE IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE REFLECTED VARIANT CDDL CUSTOM_1)
+  string(TOLOWER "ambiguous_tag_${CASE}_compile_fails" TEST_NAME)
+  add_codec_customization_compile_fail_test(
+    ${TEST_NAME}
+    ambiguous_tag_compile_fail.cc
+    CBOR_TAGS_AMBIGUOUS_TAG_${CASE}
+    "provide at most one cbor_tag source")
+endforeach()
 
 add_dynamic_bounded_size_compile_fail_test(
   dynamic_bounded_size_cddl_compile_fails
@@ -541,6 +686,17 @@ add_test(
     "-DPASS_REGEX=CDDL for variant alternatives with duplicate or catch-all CBOR tag matches is unsupported"
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+
+foreach(DECODER IN ITEMS ONE_SHOT RESUMABLE)
+  string(TOLOWER "variant_bool_enum_${DECODER}_compile_fails" TEST_NAME)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL variant_bool_enum_compile_fail.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_VARIANT_${DECODER})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=Multiple types match against major type 7 \\(boolean\\)" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
 
 add_executable(variant_traits_throwing_index_compile_fails EXCLUDE_FROM_ALL variant_traits_throwing_index_compile_fail.cc)
 target_link_libraries(variant_traits_throwing_index_compile_fails PRIVATE cbor::tags)
@@ -746,6 +902,23 @@ add_test(
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
+# A codec that only has decode(T &) for what a pointer in the variant points at
+add_executable(
+  smart_ptr_variant_first_byte_codec_compile_fails
+  EXCLUDE_FROM_ALL
+  smart_ptr_variant_first_byte_codec_compile_fail.cc)
+target_link_libraries(smart_ptr_variant_first_byte_codec_compile_fails PRIVATE cbor::tags)
+add_test(
+  NAME smart_ptr_variant_first_byte_codec_compile_fails
+  COMMAND
+    ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+    "-DTEST_TARGET=smart_ptr_variant_first_byte_codec_compile_fails"
+    "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=unique pointer variant alternatives must have codec-independent CBOR wire shapes"
+    -P
+    "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+
 add_executable(smart_ptr_nested_null_compile_fails EXCLUDE_FROM_ALL smart_ptr_nested_null_compile_fail.cc)
 target_link_libraries(smart_ptr_nested_null_compile_fails PRIVATE cbor::tags)
 add_test(
@@ -911,8 +1084,8 @@ function(add_byte_count_compile_fail CASE DIAGNOSTIC)
   set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
 endfunction()
 
-add_byte_count_compile_fail(VIEW_CONFLICT "byte-count returns cannot be combined with return_encoded_item_view")
-add_byte_count_compile_fail(CUSTOM_VIEW_CONFLICT "byte-count returns cannot be combined with return_encoded_item_view")
+add_byte_count_compile_fail(VIEW_CONFLICT "byte-count returns cannot be combined with return_consumed_bytes")
+add_byte_count_compile_fail(CUSTOM_VIEW_CONFLICT "byte-count returns cannot be combined with return_consumed_bytes")
 add_byte_count_compile_fail(UNSIZED_OUTPUT "byte-count encoder results require sized byte output buffers")
 
 # Instantiate the public decoder call to verify readonly wrappers are encode-only.
@@ -1038,6 +1211,11 @@ target_link_libraries(test_smart_ptr_decode_allocations PRIVATE cbor::tags)
 add_test(NAME test_smart_ptr_decode_allocations COMMAND test_smart_ptr_decode_allocations)
 add_dependencies(tests test_smart_ptr_decode_allocations)
 
+add_executable(test_resumable_typed_array_allocations test_resumable_typed_array_allocations.cc)
+target_link_libraries(test_resumable_typed_array_allocations PRIVATE cbor::tags)
+add_test(NAME test_resumable_typed_array_allocations COMMAND test_resumable_typed_array_allocations)
+add_dependencies(tests test_resumable_typed_array_allocations)
+
 if(TARGET cborctl)
   add_test(
     NAME cborctl
@@ -1083,6 +1261,9 @@ if(CBOR_TAGS_TEST_BOOST_ROOT)
   target_include_directories(tests SYSTEM PRIVATE "${CBOR_TAGS_TEST_BOOST_ROOT}")
 endif()
 
+# Match the compiler diagnostic. The target and source names also contain "nodiscard".
+set(NODISCARD_DIAGNOSTIC "C4834:|[[]-W(error=|error,-W)unused-(result|value)[]]")
+
 # The calls themselves must diagnose ignored results, independent of expected's attributes.
 add_executable(transcoder_nodiscard_compile transcoder_nodiscard_compile.cc)
 target_link_libraries(transcoder_nodiscard_compile PRIVATE cbor::tags)
@@ -1101,6 +1282,151 @@ foreach(DIRECTION ENCODE DECODE)
   endif()
   add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
     "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
-    "-DPASS_REGEX=nodiscard" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+    "-DPASS_REGEX=${NODISCARD_DIAGNOSTIC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
   set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+
+# Coroutine semantic and literal-wire checks remain distinct.
+add_test(NAME resumable_wire COMMAND tests "--test-suite=cbor_wire/resumable")
+add_test(NAME resumable_bulk_wire COMMAND tests "--test-suite=cbor_wire/resumable_bulk")
+set_tests_properties(resumable_wire PROPERTIES LABELS "cbor-wire")
+add_test(NAME resumable_typed_array_wire COMMAND tests "--test-suite=cbor_wire/resumable_typed_array")
+set_tests_properties(resumable_typed_array_wire PROPERTIES LABELS "cbor-wire")
+add_executable(test_resumable_compile test_resumable_compile.cc)
+target_link_libraries(test_resumable_compile PRIVATE cbor::tags)
+add_test(NAME resumable_compile COMMAND test_resumable_compile)
+
+# Exercise debug-only caller preconditions in isolated processes, including in
+# Release test builds. Other source tests continue using the build's normal mode.
+add_executable(test_resumable_source_preconditions resumable_source_preconditions.cc)
+target_link_libraries(test_resumable_source_preconditions PRIVATE cbor::tags)
+if(MSVC)
+  target_compile_options(test_resumable_source_preconditions PRIVATE /UNDEBUG)
+else()
+  target_compile_options(test_resumable_source_preconditions PRIVATE -UNDEBUG)
+endif()
+foreach(CASE descriptor-removal tail-shrink)
+  if(CASE STREQUAL "descriptor-removal")
+    set(DIAGNOSTIC "CBOR source descriptors cannot be removed")
+  else()
+    set(DIAGNOSTIC "CBOR source tail cannot shrink")
+  endif()
+  add_test(NAME resumable_precondition_${CASE} COMMAND ${CMAKE_COMMAND}
+    "-DPROGRAM=$<TARGET_FILE:test_resumable_source_preconditions>" "-DCASE=${CASE}"
+    "-DDIAGNOSTIC=${DIAGNOSTIC}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/resumable_source_preconditions.cmake")
+endforeach()
+
+add_executable(resumable_zero_input_compile_fails EXCLUDE_FROM_ALL test_resumable_compile.cc)
+target_compile_definitions(resumable_zero_input_compile_fails PRIVATE CBOR_RESUMABLE_UNBOUNDED_ZERO_INPUT)
+target_link_libraries(resumable_zero_input_compile_fails PRIVATE cbor::tags)
+add_test(NAME resumable_zero_input_compile_fails COMMAND ${CMAKE_COMMAND}
+  "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=resumable_zero_input_compile_fails" "-DCONFIG=$<CONFIG>"
+  "-DPASS_REGEX=Zero-byte container entries require an explicit count bound"
+  -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+set_tests_properties(resumable_zero_input_compile_fails PROPERTIES LABELS "compile-fail")
+
+# Neither a direct empty group nor a record containing it can advance a sequence.
+foreach(CASE 1 2)
+  set(TEST_NAME "resumable_empty_generator_${CASE}_compile_fails")
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL test_resumable_compile.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_RESUMABLE_EMPTY_GENERATOR=${CASE})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=Generator values must consume input"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+
+# Retry declarations authorize the selected customization and direction only.
+add_executable(resumable_retry_compile resumable_retry_compile.cc)
+target_link_libraries(resumable_retry_compile PRIVATE cbor::tags)
+add_test(NAME resumable_retry_compile COMMAND resumable_retry_compile)
+
+function(add_resumable_retry_failure CASE DIAGNOSTIC)
+  string(TOLOWER "resumable_retry_${CASE}_compile_fails" TEST_NAME)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL resumable_retry_compile.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE ${ARGN})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  if(CASE STREQUAL "NODISCARD")
+    # clang-cl uses Clang diagnostics even with the MSVC command-line frontend.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+      target_compile_options(${TEST_NAME} PRIVATE /we4834)
+    else()
+      target_compile_options(${TEST_NAME} PRIVATE -Werror=unused-result -Werror=unused-value)
+    endif()
+  endif()
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=${DIAGNOSTIC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endfunction()
+
+foreach(CASE MEMBER_DECODE ADL MIXIN_DIRECT MIXIN_HEADER MIXIN_TAG ENUM_DIRECT ENUM_HEADER ENUM_HIDDEN PLAIN OBSERVER_DECODE VARIANT_OBSERVER VIEW_OVERRIDE)
+  add_resumable_retry_failure(${CASE} "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_${CASE})
+endforeach()
+add_resumable_retry_failure(MEMBER_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_MEMBER_ENCODE)
+add_resumable_retry_failure(OBSERVER_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_OBSERVER_ENCODE)
+add_resumable_retry_failure(METADATA_OBSERVER "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_METADATA_OBSERVER)
+add_resumable_retry_failure(BASE_CLASS_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_BASE_CLASS_ENCODE)
+add_resumable_retry_failure(BASE_CLASS_DECODE "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_BASE_CLASS_DECODE)
+add_resumable_retry_failure(BASE_CLASS_OBSERVED_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_BASE_CLASS_ENCODE CBOR_RETRY_DECLARED_OBSERVER)
+add_resumable_retry_failure(BASE_CLASS_OBSERVED_DECODE "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_BASE_CLASS_DECODE CBOR_RETRY_DECLARED_OBSERVER)
+
+# Built-in delegation cannot authorize a nested custom encoder.
+foreach(CASE MUTABLE_ENCODE BOUNDED_ENCODE TAGGED_TUPLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE ENUM_TEMPORARY_ENCODE)
+  add_resumable_retry_failure(${CASE} "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
+endforeach()
+
+# The ordinary encoder can dispatch an implicit array header through a mixin.
+foreach(CASE RECORD TUPLE TAGGED_TUPLE TAGGED_RECORD INACTIVE CONVERTING)
+  add_resumable_retry_failure(GROUP_${CASE}_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_GROUP_${CASE})
+endforeach()
+
+set(NESTED_RETRY_CASES RANGE OPTIONAL VARIANT TUPLE RECORD MAP_KEY MAP_VALUE)
+set(NESTED_RETRY_INDEX 0)
+foreach(CASE IN LISTS NESTED_RETRY_CASES)
+  math(EXPR NESTED_RETRY_INDEX "${NESTED_RETRY_INDEX} + 1")
+  add_resumable_retry_failure(NESTED_${CASE}_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_NESTED_ENCODE=${NESTED_RETRY_INDEX})
+endforeach()
+
+# A declaration for a file-local type that is only used one way must not warn.
+# Clang is the one that does, about the flag nobody used. GCC with this flag
+# goes through the headers too and finds constants that have nothing to do with it.
+add_executable(resumable_one_way_retry_compile resumable_one_way_retry_compile.cc)
+target_link_libraries(resumable_one_way_retry_compile PRIVATE cbor::tags)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+  target_compile_options(resumable_one_way_retry_compile PRIVATE -Werror=unused-const-variable)
+endif()
+add_test(NAME resumable_one_way_retry_compile COMMAND resumable_one_way_retry_compile)
+
+# The same with declarations that only have the flag they need.
+add_executable(resumable_one_flag_retry_compile resumable_one_way_retry_compile.cc)
+target_compile_definitions(resumable_one_flag_retry_compile PRIVATE CBOR_TAGS_RETRY_ONE_FLAG)
+target_link_libraries(resumable_one_flag_retry_compile PRIVATE cbor::tags)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+  target_compile_options(resumable_one_flag_retry_compile PRIVATE -Werror=unused-const-variable)
+endif()
+add_test(NAME resumable_one_flag_retry_compile COMMAND resumable_one_flag_retry_compile)
+
+# A flag that was left out is false, so the other direction still needs its opt-in.
+add_executable(resumable_retry_missing_flag_compile_fails EXCLUDE_FROM_ALL resumable_one_way_retry_compile.cc)
+target_compile_definitions(resumable_retry_missing_flag_compile_fails PRIVATE CBOR_TAGS_RETRY_ONE_FLAG CBOR_TAGS_RETRY_MISSING_FLAG)
+target_link_libraries(resumable_retry_missing_flag_compile_fails PRIVATE cbor::tags)
+add_test(NAME resumable_retry_missing_flag_compile_fails COMMAND ${CMAKE_COMMAND}
+  "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=resumable_retry_missing_flag_compile_fails" "-DCONFIG=$<CONFIG>"
+  "-DPASS_REGEX=retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in"
+  -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+set_tests_properties(resumable_retry_missing_flag_compile_fails PROPERTIES LABELS "compile-fail")
+add_resumable_retry_failure(NODISCARD "${NODISCARD_DIAGNOSTIC}" CBOR_RETRY_NODISCARD)
+
+foreach(DIRECTION ENCODE DECODE)
+  foreach(STORAGE SOURCE STORAGE)
+    foreach(OPTIONS OPTIONS DEFAULT)
+      add_resumable_retry_failure(SHARED_${DIRECTION}_${STORAGE}_${OPTIONS}
+        "codec::shared_ptr does not support resumable operations"
+        CBOR_RETRY_SHARED CBOR_RETRY_${DIRECTION} CBOR_RETRY_${STORAGE} CBOR_RETRY_${OPTIONS})
+    endforeach()
+  endforeach()
 endforeach()

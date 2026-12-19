@@ -2,6 +2,7 @@
 
 #include "cbor_tags/cbor_concepts_checking.h"
 #include "cbor_tags/detail/cbor_extension_decode.h"
+#include "cbor_tags/detail/cbor_item_shape.h"
 #include "cbor_tags/detail/cbor_variant_dispatch.h"
 #include "cbor_tags/detail/smart_ptr_traits.h"
 #include "cbor_tags/smart_ptr/types.h"
@@ -19,11 +20,8 @@ class encode_scope_ref {
   public:
     template <SharedPtrEncodeScope Scope>
     explicit encode_scope_ref(Scope &scope)
-        : scope_(std::addressof(scope)),
-          observe_([](void *raw, const shared_ptr_encode_key &key) { return static_cast<Scope *>(raw)->observe(key); }),
-          observe_untracked_([](void *raw) { return static_cast<Scope *>(raw)->observe_untracked(); }),
-          mark_complete_([](void *raw, std::size_t index) { static_cast<Scope *>(raw)->mark_complete(index); }),
-          reset_([](void *raw) { static_cast<Scope *>(raw)->reset(); }) {}
+        : scope_(std::addressof(scope)), observe_(&observe_thunk<Scope>), observe_untracked_(&observe_untracked_thunk<Scope>),
+          mark_complete_(&mark_complete_thunk<Scope>), reset_(&reset_thunk<Scope>) {}
 
     [[nodiscard]] expected<shared_ptr_observation, status_code> observe(const shared_ptr_encode_key &key) const {
         return observe_(scope_, key);
@@ -33,6 +31,22 @@ class encode_scope_ref {
     void                                      reset() const { reset_(scope_); }
 
   private:
+    // Named operations avoid MSVC lambda invoker symbol collisions across translation units.
+    template <typename Scope>
+    static expected<shared_ptr_observation, status_code> observe_thunk(void *raw, const shared_ptr_encode_key &key) {
+        return static_cast<Scope *>(raw)->observe(key);
+    }
+
+    template <typename Scope> static expected<void, status_code> observe_untracked_thunk(void *raw) {
+        return static_cast<Scope *>(raw)->observe_untracked();
+    }
+
+    template <typename Scope> static void mark_complete_thunk(void *raw, std::size_t index) {
+        static_cast<Scope *>(raw)->mark_complete(index);
+    }
+
+    template <typename Scope> static void reset_thunk(void *raw) { static_cast<Scope *>(raw)->reset(); }
+
     void *scope_{};
     expected<shared_ptr_observation, status_code> (*observe_)(void *, const shared_ptr_encode_key &){};
     expected<void, status_code> (*observe_untracked_)(void *){};
@@ -44,12 +58,8 @@ class decode_scope_ref {
   public:
     template <SharedPtrDecodeScope Scope>
     explicit decode_scope_ref(Scope &scope)
-        : scope_(std::addressof(scope)),
-          insert_([](void *raw, const shared_ptr_decode_entry &entry) { return static_cast<Scope *>(raw)->insert(entry); }),
-          insert_untracked_([](void *raw) { return static_cast<Scope *>(raw)->insert_untracked(); }),
-          resolve_([](void *raw, std::size_t index) { return static_cast<Scope *>(raw)->resolve(index); }),
-          mark_complete_([](void *raw, std::size_t index) { static_cast<Scope *>(raw)->mark_complete(index); }),
-          reset_([](void *raw) { static_cast<Scope *>(raw)->reset(); }) {}
+        : scope_(std::addressof(scope)), insert_(&insert_thunk<Scope>), insert_untracked_(&insert_untracked_thunk<Scope>),
+          resolve_(&resolve_thunk<Scope>), mark_complete_(&mark_complete_thunk<Scope>), reset_(&reset_thunk<Scope>) {}
 
     [[nodiscard]] expected<std::size_t, status_code> insert(const shared_ptr_decode_entry &entry) const { return insert_(scope_, entry); }
     [[nodiscard]] expected<void, status_code>        insert_untracked() const { return insert_untracked_(scope_); }
@@ -58,6 +68,25 @@ class decode_scope_ref {
     void                                                         reset() const { reset_(scope_); }
 
   private:
+    // Keep each operation's name and return type distinct, including resolve versus mark_complete.
+    template <typename Scope> static expected<std::size_t, status_code> insert_thunk(void *raw, const shared_ptr_decode_entry &entry) {
+        return static_cast<Scope *>(raw)->insert(entry);
+    }
+
+    template <typename Scope> static expected<void, status_code> insert_untracked_thunk(void *raw) {
+        return static_cast<Scope *>(raw)->insert_untracked();
+    }
+
+    template <typename Scope> static expected<shared_ptr_decode_entry, status_code> resolve_thunk(void *raw, std::size_t index) {
+        return static_cast<Scope *>(raw)->resolve(index);
+    }
+
+    template <typename Scope> static void mark_complete_thunk(void *raw, std::size_t index) {
+        static_cast<Scope *>(raw)->mark_complete(index);
+    }
+
+    template <typename Scope> static void reset_thunk(void *raw) { static_cast<Scope *>(raw)->reset(); }
+
     void *scope_{};
     expected<std::size_t, status_code> (*insert_)(void *, const shared_ptr_decode_entry &){};
     expected<void, status_code> (*insert_untracked_)(void *){};
@@ -90,12 +119,23 @@ template <typename T, typename Decoder>
 inline constexpr bool extension_decodes_with_major_v =
     extension_decodes_with_major<std::remove_cvref_t<T>, std::remove_cvref_t<Decoder>>::value;
 
+// An installed codec only has decode(T &) for the type, nothing that takes
+// what was read. The decoder steps back for those
+template <typename Decoder, typename T, cbor::tags::detail::payload_decode_context Read> consteval bool codec_wants_first_byte() {
+    using customization = cbor::tags::detail::codec_payload_mixin_customization<std::remove_cvref_t<Decoder>>;
+    return customization::template wants_first_byte<std::remove_cvref_t<T>, Read>();
+}
+
 template <typename Decoder, typename T>
 [[nodiscard]] status_code decode_transparent_value(Decoder &dec, T &value, major_type major, std::byte additional_info) {
     static_assert(encodes_one_cbor_item<typename Decoder::options, T>(), "smart pointer pointee must encode exactly one CBOR item");
 
     if constexpr (IsClassWithDecodingOverload<Decoder, T> || extension_decodes_with_major_v<T, Decoder>) {
         return dec.decode(value, major, additional_info);
+    } else if constexpr (codec_wants_first_byte<Decoder, T, cbor::tags::detail::payload_decode_context::header>() &&
+                         (!IsTag<T> || codec_wants_first_byte<Decoder, T, cbor::tags::detail::payload_decode_context::tag>())) {
+        // The codec reads the header itself, and the tag too when there is one
+        return dec.decode_after_header(value, major, additional_info);
     } else if constexpr (IsTag<T>) {
         if (major != major_type::Tag) {
             return status_code::no_match_for_tag_on_buffer;
@@ -128,11 +168,11 @@ template <typename Decoder, typename T>
             }
             std::apply([&](auto &...members) { ((result == status_code::success ? result = dec.decode(members) : result), ...); }, tuple);
         } else {
-            result = dec.decode(std::get<0>(tuple), major, additional_info);
+            result = dec.decode_after_header(std::get<0>(tuple), major, additional_info);
         }
         return result;
     } else {
-        return dec.decode(value, major, additional_info);
+        return dec.decode_after_header(value, major, additional_info);
     }
 }
 
@@ -189,7 +229,9 @@ template <typename Decoder, typename T> consteval bool unique_variant_alternativ
     } else if constexpr (IsVariant<type>) {
         return cbor::tags::detail::with_variant_alternatives<type>(
             []<typename... Ts>() { return (unique_variant_alternative_supported<Decoder, Ts>() && ...); });
-    } else if constexpr (IsClassWithDecodingOverload<Decoder, type> || extension_decodes_with_major_v<type, Decoder>) {
+    } else if constexpr (IsClassWithDecodingOverload<Decoder, type> || extension_decodes_with_major_v<type, Decoder> ||
+                         cbor::tags::detail::codec_payload_mixin_customization<Decoder>::template starts_on_first_byte<type>()) {
+        // Also a codec that only has decode(T &), the decoder calls that one from here too
         return false;
     } else if constexpr ((IsAggregate<type> || IsUntaggedTuple<type>) && !IsTag<type>) {
         using tuple_type          = pointer_tuple_t<type>;

@@ -103,7 +103,7 @@ std::vector<std::byte> cbor_data = /* ... */;
 fmt::memory_buffer annotation;
 ct::buffer_annotate(cbor_data, annotation, {
     .current_indent = 2,
-    .max_depth = 16
+    .max_bytes_per_line = 16
 });
 ```
 
@@ -138,7 +138,7 @@ Generates CDDL schema for the given type into output buffer
 - `row_options.format_by_rows`: Format multi-field aggregate payload arrays across multiple lines
 - `always_inline`: Inline nested aggregate definitions when possible; recursive references stay named
 - `root_name`: Override the generated root rule name; non-aggregate roots default to `root`
-- `enum_mode`: Keep enums as underlying `uint`/`int` shapes by default, or emit named CDDL enumeration choices with `cddl::enum_mode::named_values` when C++26 static reflection or `CBOR_TAGS_USE_MAGIC_ENUM_NAMES=ON` is available
+- `enum_mode` selects the underlying `bool`, `uint` or `int` type by default. See [Enum Names](#enum-names) for named choices.
 - `label_array_fields`: Label aggregate array fields when named reflection is available; single-field aggregates use the field name as a rule alias and reject alias collisions, including CDDL prelude names
 
 Generated schemas mirror the default encoder shape plus explicitly documented
@@ -311,27 +311,28 @@ namespace ct = cbor::tags;
 
 std::vector<int> incoming{1, 2};
 std::vector<std::byte> input;
-if (!ct::make_encoder(input)(incoming)) return 1;
+auto encoder = ct::make_encoder(input);
+if (!encoder(incoming)) return 1;
 
 std::vector<int> destination{9, 8, 7};
-if (!ct::make_decoder(input)(ct::as_bounded_size<2, 2>(destination))) return 1;
+auto decoder = ct::make_decoder(input);
+if (!decoder(ct::as_bounded_size<2, 2>(destination))) return 1;
 // destination is now {9, 8, 7, 1, 2}.
 // Its final size may exceed the configured maximum because that maximum
 // constrained the incoming CBOR array.
 ```
 
-Encoding validates the complete wrapped source value. To encode only a bounded
-slice, make that slice the wrapped value instead of expecting the bound to select
-elements:
+Encoding validates the complete wrapped source value. A bound of two would
+reject the four-element vector below. To encode just the last two elements,
+wrap that slice.
 
 ```cpp
 namespace ct = cbor::tags;
 
 std::vector<int> values{1, 2, 3, 4};
 
-auto rejected = enc(ct::as_bounded_size<2, 2>(values)); // size 4: rejected
 auto tail = std::span{values}.last<2>();
-auto accepted = enc(ct::as_bounded_size<2, 2>(ct::as_array_range(tail)));
+if (!enc(ct::as_bounded_size<2, 2>(ct::as_array_range(tail)))) return 1;
 ```
 
 For definite containers, the decoder validates the declared size before
@@ -376,7 +377,7 @@ template <typename Self> struct samples : ct::codec::base<Self> {
         requires std::same_as<std::remove_cvref_t<Value>, app::samples>
     ct::status_code decode(ct::bounded_size<Value, Min, Max> &bounded, ct::major_type major, std::byte additional_info) {
         auto values = ct::as_bounded_size<Min, Max>(bounded.value().values);
-        return static_cast<Self &>(*this).decode(values, major, additional_info);
+        return static_cast<Self &>(*this).decode_after_header(values, major, additional_info);
     }
 
     template <typename Value>
@@ -389,7 +390,7 @@ template <typename Self> struct samples : ct::codec::base<Self> {
         requires std::same_as<std::remove_cvref_t<Value>, app::samples>
     ct::status_code decode(ct::dynamic_bounded_size<Value> &bounded, ct::major_type major, std::byte additional_info) {
         auto values = ct::as_bounded_size(bounded.value().values, bounded.min_size(), bounded.max_size());
-        return static_cast<Self &>(*this).decode(values, major, additional_info);
+        return static_cast<Self &>(*this).decode_after_header(values, major, additional_info);
     }
 };
 
@@ -433,8 +434,9 @@ types directly as `null / #6.28(T) / #6.29(uint)`.
 
 ### Enum Names
 
-By default, C++ enum types render as their CBOR integer shape because the
-decoder accepts any value representable by the enum's underlying type:
+By default, an enum uses the CDDL type of its underlying C++ type. For
+example, `enum class Flag : bool { off, on };` maps to `bool`. An unsigned
+integer maps to `uint` and a signed integer maps to `int`.
 
 ```cpp
 namespace cddl = cbor::tags::cddl;
@@ -460,10 +462,10 @@ cddl::schema_to<Color>(
 // Color = &(red: 1, green: 2, blue: 4)
 ```
 
-This schema is stricter than the default decoder policy: unnamed but
-underlying-representable enum values still decode, while the generated named
-CDDL choice only accepts the declared enumerators reported by native reflection
-or magic_enum.
+For `Flag`, named mode emits `Flag = &(off: false, on: true)`. The choice
+contains only the enumerators reported by native reflection or magic_enum.
+The decoder accepts any value representable by the underlying type, including
+unnamed values. If names are unavailable, the schema uses the underlying type.
 
 With `magic_enum`, declared enumerators are discovered from its configured scan
 range. The default range is `[-128, 127]`; values outside that range are not
@@ -535,10 +537,10 @@ Creates annotated hex view of CBOR data
 
 **Options**:
 - `current_indent`: Base indentation level
-- `max_depth`: Plain/no_annotation mode wraps lines after N bytes; smart mode
+- `max_bytes_per_line`: Plain/no_annotation mode wraps lines after N bytes; smart mode
   caps text/byte payload bytes per wrapped line
 - `mode`: `AnnotationMode::smart` by default; set
-  `AnnotationMode::no_annotation` for the old plain hex view
+  `AnnotationMode::no_annotation` for the plain hex view
 - `annotation_column`: Column where smart-mode `#` comments start
 - `indent_width`: Left-column indentation step in smart mode
 - `comment_indent_width`: Right-column nesting indentation step in smart mode

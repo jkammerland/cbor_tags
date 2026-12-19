@@ -86,13 +86,10 @@ template <typename Options, typename T> consteval bool encodes_one_cbor_item() {
         return cbor::tags::detail::with_variant_alternatives<type>(
             []<typename... Ts>() { return (encodes_one_cbor_item<Options, Ts>() && ...); });
     }
-    if constexpr (IsMap<type> && requires {
-                      typename type::key_type;
-                      typename type::mapped_type;
-                  }) {
+    if constexpr (IsMap<type> && cbor::tags::detail::HasMapTypes<type>) {
         return encodes_one_cbor_item<Options, typename type::key_type>() && encodes_one_cbor_item<Options, typename type::mapped_type>();
     }
-    if constexpr (IsArray<type> && requires { typename type::value_type; }) {
+    if constexpr (IsArray<type> && cbor::tags::detail::HasValueType<type>) {
         return encodes_one_cbor_item<Options, typename type::value_type>();
     }
     if constexpr (IsTaggedTuple<type>) {
@@ -130,14 +127,11 @@ template <typename T> constexpr bool contains_decodable_unique_pointer() {
         return cbor::tags::detail::with_variant_alternatives<type>(
             []<typename... Ts>() { return (contains_decodable_unique_pointer<Ts>() || ...); });
     }
-    if constexpr (IsMap<type> && requires {
-                      typename type::key_type;
-                      typename type::mapped_type;
-                  }) {
+    if constexpr (IsMap<type> && cbor::tags::detail::HasMapTypes<type>) {
         return contains_decodable_unique_pointer<typename type::key_type>() ||
                contains_decodable_unique_pointer<typename type::mapped_type>();
     }
-    if constexpr (IsArray<type> && requires { typename type::value_type; }) {
+    if constexpr (IsArray<type> && cbor::tags::detail::HasValueType<type>) {
         return contains_decodable_unique_pointer<typename type::value_type>();
     }
     return false;
@@ -154,13 +148,10 @@ template <typename T> constexpr bool contains_shared_pointer() {
     if constexpr (IsVariant<type>) {
         return cbor::tags::detail::with_variant_alternatives<type>([]<typename... Ts>() { return (contains_shared_pointer<Ts>() || ...); });
     }
-    if constexpr (IsMap<type> && requires {
-                      typename type::key_type;
-                      typename type::mapped_type;
-                  }) {
+    if constexpr (IsMap<type> && cbor::tags::detail::HasMapTypes<type>) {
         return contains_shared_pointer<typename type::key_type>() || contains_shared_pointer<typename type::mapped_type>();
     }
-    if constexpr (IsArray<type> && requires { typename type::value_type; }) {
+    if constexpr (IsArray<type> && cbor::tags::detail::HasValueType<type>) {
         return contains_shared_pointer<typename type::value_type>();
     }
     return false;

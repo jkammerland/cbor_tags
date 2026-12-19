@@ -118,8 +118,8 @@ auto bytes = source | std::views::transform([](unsigned char value) {
 if (!enc(as_bstr_range(bytes))) return 1; // 45 00 01 02 03 04
 ```
 
-`as_tstr_range` accepts character ranges. It does not validate UTF-8; it only
-selects CBOR text string encoding.
+Use `as_tstr_range` for character ranges containing UTF-8. The caller supplies
+valid text. The encoder does not validate or transcode the input.
 
 ```cpp
 std::string name{"Ada"};
@@ -157,22 +157,25 @@ auto evens = values | std::views::filter([](int value) {
 if (!enc(as_array_range(evens))) return 1; // 9f ... ff
 ```
 
-Text and byte strings behave similarly, but CBOR requires indefinite strings to
-be split into definite chunks. For non-sized text or byte ranges, the wrapper
-collects up to `chunk_size` bytes at a time, writes that chunk, and then
-continues.
+Sized text and byte ranges produce one definite string. For non-sized ranges,
+both the ordinary and resumable encoders make a single pass and write an
+indefinite string as a sequence of definite chunks. The `chunk_size` argument
+defaults to `4096` bytes and must be greater than zero.
+
+- `as_bstr_range` writes up to `chunk_size` bytes per chunk.
+- `as_tstr_range` ends a chunk early if the next UTF-8 code point would cross
+  the boundary. A code point larger than `chunk_size` gets its own chunk of
+  up to four bytes.
+
+For example, the two bytes of `é` stay together even when only one byte
+remains in the first chunk.
 
 ```cpp
-std::string name{"Ada"};
+std::string text{"A\xc3\xa9"}; // Aé
+auto chars = text | std::views::filter([](char) { return true; });
 
-auto every_char = name | std::views::filter([](char) {
-    return true;
-});
-
-if (!enc(as_tstr_range(every_char, 2))) return 1; // 7f 62 41 64 61 61 ff
+if (!enc(as_tstr_range(chars, 2))) return 1; // 7f 61 41 62 c3 a9 ff
 ```
-
-`chunk_size` defaults to `4096` and must be greater than zero.
 
 Explicit range wrappers can be combined with `bounded_size` when the protocol
 has a known element or byte limit and the wrapped range is a sized range. The
@@ -233,8 +236,9 @@ still describe a bounded explicit range wrapper independently of whether that
 particular C++ range type is encodable.
 
 Range wrappers are encode/CDDL helpers. They are not decode targets; decode into
-an owning container, a string, or one of the borrowed decode view types described
-below.
+an owning container, a string, one of the borrowed decode view types described
+below, or a [sink](resumable.md#stream-decoded-data-to-callbacks) that passes
+string pieces, array elements, or map entries to a callback.
 
 ## Range Wrapper Lifetimes
 
@@ -318,9 +322,16 @@ decltype(dec)::tstr_view_t text;
 if (!dec(text)) return 1;
 ```
 
+Resumable decoders provide the same aliases; see
+[borrow decoded strings and items](resumable.md#borrow-decoded-strings-and-items).
+
 ## Encoded Item Views
 
-An encoded item view refers to a complete CBOR item, including its header.
+A successfully decoded encoded item view refers to one complete CBOR item,
+including its header. Array and map views additionally require the corresponding
+outer container type. Decoding these views performs a structural scan using the
+library's permissive syntax profile; it does not validate UTF-8 or strict
+extended-simple-value rules.
 
 Use them when you want to copy, forward, or embed a complete CBOR item without
 decoding it into a C++ value and encoding it again.
@@ -341,6 +352,23 @@ if (!out(encoded)) return 1; // re-emits the same encoded array bytes
 
 The encoded view borrows from the decoder input. For contiguous input, `encoded.span()`
 is available. For all supported input buffers, `encoded.bytes()` can be iterated.
+
+Constructing an encoded item, array, or map view directly from a byte range is
+unchecked. The caller must supply a complete item of the stated kind; neither
+construction nor forwarding through the encoder validates that claim. Keep the
+borrowed bytes alive and unchanged.
+
+## Consumed Byte Views
+
+`consumed_bytes_decoder_options` returns an `encoded_byte_view_for<InputBuffer>`
+covering exactly the bytes consumed by a successful typed decode call. Variadic
+calls can consume several items, header-only calls can consume an incomplete
+item prefix, and a call that consumes nothing returns an empty range. This
+option does not scan for an item boundary or validate trailing input.
+
+Iterate the returned byte view directly with `*result`; use `result->span()`
+only for contiguous input. Keep the original input alive and unchanged. See
+[Return Consumed Bytes](options.md#return-consumed-bytes) for a usage example.
 
 ## Lazy Tag Scanning
 
@@ -476,15 +504,25 @@ auto borrowed = borrow_segments(encoded);
 
 ## Wrap Encoded Items In Bstr
 
-Validated encoded item segments can be wrapped as a CBOR byte string without
-flattening first.
+Structurally checked encoded item segments can be wrapped as a CBOR byte string
+without flattening first.
 
 ```cpp
 std::vector<int> values{1, 2};
-auto encoded = encode_item_segments(values);
+auto encode_result = encode_item_segments(values);
 
 std::vector<std::byte> output;
 auto enc = make_encoder(output);
 
-if (!encoded || !enc(as_bstr(*encoded))) return 1;
+if (!encode_result || !enc(as_bstr(*encode_result))) return 1;
 ```
+
+`encode_item_segments` checks that the result contains exactly one complete item.
+For an existing `byte_segments` value, use
+`validate_item_segments(std::move(segments))` to obtain the same
+`encoded_item_segments` wrapper. Empty input, incomplete items, and trailing
+bytes fail this check.
+
+This permissive structural check accepts invalid UTF-8 and the core decoder's
+extended-simple encodings. Use `validate_item` or strict `walk_item` on the
+encoded bytes when those forms must be rejected.

@@ -10,16 +10,19 @@
 
 namespace cbor::tags::detail {
 
+template <typename Encoder, typename RawView>
+concept CanBorrowViewSpan = ByteSpanProvider<const RawView> &&
+                            requires(Encoder &enc, const RawView &value) { enc.appender_.append_borrowed(enc.data_, value.span()); };
+
+// Public construction supports composition of codec mixins.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename T> struct cbor_raw_view_encoder {
     template <typename RawView>
         requires IsEncodedItemView<RawView>
     constexpr void encode_encoded_view(const RawView &value) {
         auto &enc        = underlying<T>(this);
         using range_type = typename std::remove_cvref_t<RawView>::range_type;
-        if constexpr (std::ranges::borrowed_range<range_type> && requires {
-                          { value.span() } -> std::same_as<std::span<const std::byte>>;
-                          enc.appender_.append_borrowed(enc.data_, value.span());
-                      }) {
+        if constexpr (std::ranges::borrowed_range<range_type> && CanBorrowViewSpan<T, RawView>) {
             enc.appender_.append_borrowed(enc.data_, value.span());
         } else {
             append_byte_range(enc.appender_, enc.data_, value.bytes());

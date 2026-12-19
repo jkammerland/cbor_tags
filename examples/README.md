@@ -10,6 +10,10 @@ Example 25 builds a complete signed token with external AAD and receiver validat
 example 26 requires signatures from two independent keys.
 Example 27 chooses application layouts; examples 28–29 keep payload bytes borrowed
 through signing, token encoding, decoding and verification.
+Examples 40–47 introduce resumable operations, from bound containers to coroutine
+consumers, custom hooks, a bounded ring buffer and typed arrays. The two consumer
+examples share a minimal coroutine frame owner in `resumable_consumer.h`. The ring
+example is standalone and uses standard-library storage.
 
 ## Learning order
 
@@ -54,6 +58,16 @@ through signing, token encoding, decoding and verification.
 | [37_experimental_cwt_confirmation.cpp](37_experimental_cwt_confirmation.cpp) | Bind a token to a public key | A confirmation claim identifies the presenter's key. |
 | [38_experimental_cwt_key_thumbprint.cpp](38_experimental_cwt_key_thumbprint.cpp) | Identify public key material | Hash the deterministically encoded required public-key parameters. |
 | [39_experimental_cwt_confirmation_token.cpp](39_experimental_cwt_confirmation_token.cpp) | Verify token and presenter possession | Authenticate the issuer assertion, then verify the presenter's challenge signature. |
+| [40_a_resumable.cpp](40_a_resumable.cpp) | Continue a truncated record | A failed ordinary decode is terminal; a resumable decode keeps its progress and finishes once the missing bytes are appended. |
+| [40_resumable.cpp](40_resumable.cpp) | Decode items as input grows | Append bytes to a deque, resume, and inspect the completed values. |
+| [41_resumable_encoding.cpp](41_resumable_encoding.cpp) | Encode into bounded output | Expose a fixed array in two spans and inspect its committed encoded prefix. |
+| [42_resumable_validation.cpp](42_resumable_validation.cpp) | Validate without constructing values | Validate CBOR structure and UTF-8 one item at a time across chunks; check that no item was cut off when the input stops. |
+| [43_resumable_coroutine.cpp](43_resumable_coroutine.cpp) | Await an operation from a coroutine | A serialized codec resume completes the waiting consumer inline. |
+| [44_resumable_generator.cpp](44_resumable_generator.cpp) | Consume a sequence of top-level items | Copy each yielded value before requesting the next; cancel the wait when the transport ends and check that no item was cut off. |
+| [45_resumable_custom_hook.cpp](45_resumable_custom_hook.cpp) | Customize resumable encoding and decoding | ADL hooks retain progress while choosing an application-specific wire layout. |
+| [46_resumable_ring.cpp](46_resumable_ring.cpp) | Reuse bounded storage through a custom source and output buffer | Absolute positions survive wraparound; reclaim only committed bytes after releasing external borrows; a sink hashes a byte string larger than the ring. |
+| [47_resumable_typed_array.cpp](47_resumable_typed_array.cpp) | Resume typed arrays | Decode into reused, bounded storage as bytes arrive, one whole element at a time; a bound fails on the header, before the payload; a view waits for the whole array, then outlives its operation. |
+| [48_resumable_retry.cpp](48_resumable_retry.cpp) | Delegate from a resumable hook | Retry ordinary double decoding across input deliveries, then reject non-finite values. |
 
 ## CDDL
 
@@ -81,6 +95,10 @@ cmake -S . -B build/examples -G Ninja \
 cmake --build build/examples --parallel
 ctest --test-dir build/examples -L examples --output-on-failure --no-tests=error
 ```
+
+Example targets keep standard `assert` checks enabled in every build configuration.
+When compiling an example manually, leave `NDEBUG` undefined. Encoding, decoding,
+and feeding calls execute separately from their assertions.
 
 Run one example directly:
 

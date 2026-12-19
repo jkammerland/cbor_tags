@@ -41,12 +41,14 @@ The library design is inspired by [zpp_bits](https://github.com/eyalz800/zpp_bit
 - [✅ Requirements](#-requirements)
 - [📦 Installation](#-installation)
   - [Release Artifacts](#release-artifacts)
+  - [Install a CMake Package](#install-a-cmake-package)
 - [💡 CMake Integration](#-cmake-integration)
 - [Project Status](#project-status)
 - [CWT and COSE extensions](#cwt-and-cose-extensions)
 - [📚 Documentation](#-documentation)
   - [IANA Tag Registry](#iana-tag-registry)
 - [ Testing Performance and Benchmarks](#testing-performance-and-benchmarks)
+- [Resumable codecs](#resumable-codecs)
 - [📄 License](#-license)
 
 
@@ -130,11 +132,16 @@ The wire shape is `#6.321([int, tstr])`: tag 321 identifies the application
 payload, followed by the reflected fields. Applications communicating with
 other CBOR implementations agree on that tag and schema.
 
+Passing the fields separately with `encoder(sent.sequence, sent.text)` writes
+two consecutive items. Use `ct::wrap_as_array{sent.sequence, sent.text}` for
+one untagged array. To embed the sequence in a byte string, encode the items
+into a byte buffer first, then encode that buffer.
+
 ### Contracts at a glance
 
 | Concern | Ordinary API contract |
 | --- | --- |
-| Destinations | Growable owning strings and sequences append. Maps follow their insertion policy. Fixed destinations assign elements, and typed-array destination wrappers replace contents. See [destination rules](doc/decoder_resource_limits.md#decoder-contract) and [typed arrays](doc/rfc8746_typed_arrays.md). |
+| Destinations | Growable owning strings and sequences append. Maps use `insert_or_assign` when available for the decoded entry and `insert` otherwise. Fixed destinations assign elements, and typed-array destination wrappers replace contents. See [destination rules](doc/decoder_resource_limits.md#decoder-contract) and [typed arrays](doc/rfc8746_typed_arrays.md). |
 | Trailing bytes | A call reads its requested items and leaves trailing input unread. Compare `tell()` with the supplied end when the message must consume the buffer. |
 | Numeric conversion | Default integer decoding permits narrowing; [strict integer options](doc/options.md#strict-integer-decode) require representability. Floating-point destinations require the matching wire width. |
 | Validation | Typed decoding is distinct from [structural/text validation](doc/traversal.md). Neither implies an application profile or duplicate-key rejection. |
@@ -148,6 +155,7 @@ Choose the next example by task:
 | Fixed storage or bounded destinations | [Decoder resource limits](doc/decoder_resource_limits.md) |
 | Borrow a view | [Byte-view example](examples/20_experimental_byte_view.cpp) |
 | Process consecutive items | [Basic values](examples/01_basic_values.cpp) and [per-call byte counts](doc/options.md#return-byte-counts) |
+| Handle input or output in chunks | [Resumable encoding and decoding](doc/resumable.md) |
 | Add a custom codec | [Codec extensions](doc/codec_extensions.md) |
 
 ### Advanced Type Support
@@ -242,7 +250,7 @@ int main() {
 }
 ```
 > [!NOTE]
-> The encoding is basically just a "tuple cast", that a fold expression apply encode(...) to, for each member. The definition of the struct is what sets the expectation when decoding the data. Any mismatch when decoding will result in a status_code, i.e result.error(). An incomplete decode will result in status_code "incomplete". The primary decoder is still a one-shot API: retry/resume after incomplete input is reserved for a future explicit resumable decoder entry point.
+> By default, a reflected struct with multiple payload members encodes those members as a CBOR array in declaration order. The decoder uses the receiver's member types and order; decode errors are reported through `result.error()`, including `status_code::incomplete` for missing input. A failed decode call is terminal. The [resumable encoder and decoder](doc/resumable.md) bind caller-owned storage once and continue with argument-free `resume()` as more input or output capacity becomes available.
 
 ### Version Handling with Variants
 The example below show how cbor tags can be utilized for version handling. There is no explicit version handling in the protocol, instead a tag can represent a new object, which *you* the application developer can, by your definition, decide to be a new version of an object.
@@ -318,8 +326,20 @@ int main() {
 ```
 
 ### Manual Tag Parsing
-In some cases where more flexability is needed, we can just parse any tag and then switch on it like this:
+
+Use `as_tag_any` to read the tag number and choose how to decode its payload.
+
 ```cpp
+#include <cbor_tags/cbor_decoder.h>
+#include <cbor_tags/cbor_encoder.h>
+
+#include <cstddef>
+#include <iostream>
+#include <string>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
 // Example API structures
 struct Api1 {
     int a;
@@ -433,9 +453,9 @@ int main() {
 Use `walk_item` (below) to check legal break placement, map key/value pairing,
 string chunk types, and nesting limits. A header decode succeeds when the
 header is complete even if its children or payload are missing; later content
-decoding reports truncation. Text and byte-string headers now leave payloads
-unread, so consumers that relied on the former payload skip must explicitly
-read them. See the [header descriptor contract](doc/decoder_resource_limits.md#header-descriptors).
+decoding reports truncation. Text and byte-string headers leave payloads unread;
+decode the payload separately. See the
+[header descriptor contract](doc/decoder_resource_limits.md#header-descriptors).
 
 ### Item traversal and validation
 
@@ -675,7 +695,15 @@ int main() {
 ```
 
 > [!NOTE]
-> You can mix and match these methods above. For example, you can use a free form cbor_tag with member functions for encoding/decoding. Or you could use a static tag with free form encode/decode methods. By not defining a tag or a cbor_tag() function you can also manually encode/decode the tag inside of your encode/decode functions.
+> Choose one customization per direction. For example, a member `encode` can
+> pair with a free `decode`. A `transcode` that handles both directions covers
+> both choices.
+>
+> For automatic tagging, choose one source per class. Use a `cbor_tag` data
+> member, a free `cbor_tag(const T&)` found by argument-dependent lookup, or
+> a specialization of `cbor::tags::cbor_tag<T>()`. Multiple sources cause a
+> compile-time error even if their tag numbers agree. With no source, the
+> customization writes and reads the complete item, including any explicit tag.
 
 More examples on alternative methods can be found in wiki, such as how to handle non-default constructible types.
 
@@ -724,10 +752,8 @@ struct DynamicTagged {
 
 ## 🔄 Automatic Reflection
 
-Reflection is fully automatic, and pre-C++26 a codegen tool (see below) can be used to extend the max number of members (default is 24), with no upper limit.
-Supported aggregate members can be nested. 
-
-The API is the same in both modes:
+The C++20 fallback reflects aggregates with up to 24 members by default.
+Supported aggregate members can be nested. All reflection backends expose the same API.
 
 ```cpp
 struct A42 {
@@ -745,11 +771,21 @@ std::apply([&enc](const auto &...args) { (enc.encode(args), ...); }, tuple);
 
 ```
 > [!IMPORTANT]
-> This manual `std::apply(...)` step is only illustrative; the encoder and decoder call operators do it for you and stop at the first error. For generated C++20 reflection, `CBOR_TAGS_REFLECTION_RANGES` controls the generated aggregate sizes and defaults to `"1:24"`. Use `-DCBOR_TAGS_BUILD_TOOLS=ON -DCBOR_TAGS_REFLECTION_RANGES="..."` if you need larger or custom ranges.
+> The encoder and decoder call operators apply the tuple for you and stop at the first error.
 
-The generated dependency free (c++20) implementation does **not support fixed-size C array members**. But this is also intended, since you would handle raw pointers in a similar way below.
+To reflect up to 32 members with the C++20 fallback, configure and build with a custom range.
 
-Prefer `std::array` when you control the type:
+```sh
+cmake -S . -B build -DCBOR_TAGS_BUILD_TOOLS=ON -DCBOR_TAGS_REFLECTION_RANGES=1:32
+cmake --build build
+```
+
+CMake generates the header in the build directory. Link to `cbor::tags` to use the selected range.
+With `CBOR_TAGS_INSTALL=ON`, the installed package uses the same range.
+The source headers retain the default `1:24` range.
+
+The C++20 fallback does **not support fixed-size C array members**.
+Prefer `std::array` when you control the type.
 
 ```cpp
 struct Record {
@@ -787,86 +823,80 @@ Named-map reflection can also be enabled in C++20 with Boost.PFR field names. Co
 > [!NOTE]
 > Installed **cbor_tags** export the compile definition and Boost dependency only when they were built with the Boost.PFR names option enabled.
 
-CDDL enum value names use native C++26 reflection when `CBOR_TAGS_USE_STD_REFLECTION=ON`, or magic_enum in C++20 builds. For C++20, configure with `-DCBOR_TAGS_USE_MAGIC_ENUM_NAMES=ON`, or define `CBOR_TAGS_USE_MAGIC_ENUM_NAMES=1` before including `cbor_tags/extensions/cbor_visualization.h`. This requires a `magic_enum` package config that exports `magic_enum::magic_enum`; installed packages export the compile definition and dependency only when they were built with the magic_enum names option enabled. Existing schemas keep rendering enums as `uint` or `int` unless `cbor::tags::cddl::options::enum_mode` is set to `cbor::tags::cddl::enum_mode::named_values`.
+CDDL maps enums to their underlying `bool`, `uint` or `int` type. To emit [named enum choices](doc/cddl_handling.md#enum-names), use native C++26 reflection or enable magic_enum in C++20.
+
+For C++20, configure with `-DCBOR_TAGS_USE_MAGIC_ENUM_NAMES=ON`, or define `CBOR_TAGS_USE_MAGIC_ENUM_NAMES=1` before including `cbor_tags/extensions/cbor_visualization.h`. The CMake option requires a `magic_enum` package config that exports `magic_enum::magic_enum`. Installed packages export the compile definition and dependency only when built with this option.
 
 ## 🏷️ Annotating CBOR Buffers
-You can use `buffer_annotate` and `buffer_diagnostic` from `cbor_tags/extensions/cbor_visualization.h` to inspect and visualize CBOR data:
 
-See code examples here:
+Use `buffer_annotate` to see the bytes of each CBOR item and
+`buffer_diagnostic` to see its value in diagnostic notation. Both functions
+append to an output buffer.
+
+In this example, tag 24 wraps a byte string containing the encoded array
+`[1, 2]`. The program prints a plain hex view, then the diagnostic notation
+for the tagged item and its payload separately. The outer brackets on each
+diagnostic line enclose the sequence of top-level items.
+
 ```cpp
-// Data vector of a CWT token
-std::vector<std::byte> data =
-    to_bytes("d28443a10126a104524173796d6d657472696345434453413235365850a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b770"
-                "37818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b7158405427c1ff28d23fbad1f2"
-                "9c4c7c6a555e601d6fa29f9179bc3d7438bacaca5acd08c8d4d4f96131680c429a01f85951ecee743a52b9b63632c57209120e1c9e30");
+#include <cbor_tags/extensions/cbor_visualization.h>
 
-// Annotate the data vector
-fmt::memory_buffer buffer;
-buffer_annotate(data, buffer, {.mode = AnnotationMode::no_annotation}); // Request only hex view
-fmt::format_to(std::back_inserter(buffer), "\n --- \n");
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <span>
+#include <string>
 
-// Diagnostic notation of the data vector
-buffer_diagnostic(data, buffer, {});
-fmt::format_to(std::back_inserter(buffer), "\n --- \n");
+namespace ct = cbor::tags;
 
-// Take the payload map (unwrapping the 3rd bstr element) and make it into diagnostic notation too
-data = to_bytes("a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c696768742e6578616d706c652e6"
-                "36f6d041a5612aeb0051a5610d9f0061a5610d9f007420b71");
+int main() {
+    constexpr std::array<std::uint8_t, 6> data{0xd8, 0x18, 0x43, 0x82, 0x01, 0x02};
 
-buffer_diagnostic(data, buffer, {});
-fmt::print("\n{}\n", fmt::to_string(buffer));
-```
-Should output:
-```
-d2
-   84
-      43
-         a10126
-      a1
-         04
-         52
-            4173796d6d65747269634543445341323536
-      58 50
-         a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b71
-      58 40
-         5427c1ff28d23fbad1f29c4c7c6a555e601d6fa29f9179bc3d7438bacaca5acd08c8d4d4f96131680c429a01f85951ecee743a52b9b63632c57209120e1c9e30
+    std::string output;
+    ct::buffer_annotate(data, output, {.mode = ct::AnnotationMode::no_annotation});
 
- --- 
-[
-18([
-  h'a10126',
-  {
-    4: h'4173796d6d65747269634543445341323536'
-  },
-  h'a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b71',
-  h'5427c1ff28d23fbad1f29c4c7c6a555e601d6fa29f9179bc3d7438bacaca5acd08c8d4d4f96131680c429a01f85951ecee743a52b9b63632c57209120e1c9e30'
-])
-]
- --- 
-[
-{
-  1: "coap://as.example.com",
-  2: "erikw",
-  3: "coap://light.example.com",
-  4: 1444064944,
-  5: 1443944944,
-  6: 1443944944,
-  7: h'0b71'
+    const ct::DiagnosticOptions compact{.row_options = {.format_by_rows = false}};
+    ct::buffer_diagnostic(data, output, compact);
+    output += '\n';
+
+    // In this example the last three bytes are the byte string's payload.
+    ct::buffer_diagnostic(std::span{data}.last<3>(), output, compact);
+    std::cout << output << '\n';
 }
-]
 ```
 
-Smart annotation is the default and adds a semantic right-hand column:
+```text
+d8 18
+   43
+      820102
+[24(h'820102')]
+[[1, 2]]
+```
+
+By default, `buffer_annotate` uses smart mode to add a column describing
+each value. This example starts the comments at column 13 for a small
+indefinite-length map.
+
 ```cpp
-std::vector<std::byte> data = to_bytes("bf6346756ef563416d7421ff");
+#include <cbor_tags/extensions/cbor_visualization.h>
 
-fmt::memory_buffer annotation;
-buffer_annotate(data, annotation, {
-    .annotation_column = 13
-});
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <string>
+
+int main() {
+    constexpr std::array<std::uint8_t, 12> data{
+        0xbf, 0x63, 0x46, 0x75, 0x6e, 0xf5, 0x63, 0x41, 0x6d, 0x74, 0x21, 0xff
+    };
+
+    std::string annotation;
+    cbor::tags::buffer_annotate(data, annotation, {.annotation_column = 13});
+    std::cout << annotation;
+}
 ```
-Output:
-```
+
+```text
 bf           # map(*)
    63        #   text(3)
       46756e #     "Fun"
@@ -876,6 +906,7 @@ bf           # map(*)
    21        #   negative(-2)
    ff        #   break
 ```
+
 In smart mode, headers are padded to `annotation_column`. Text and byte string
 payload bytes wrap before that column so the annotation stays aligned. Malformed
 CBOR, excessive nesting, configured input/output size limits, and layouts too
@@ -908,9 +939,13 @@ cborctl annotate --input base64 -- -n-AAAA
 cborctl annotate --input hex 'bf 63 46756e # "Fun"
 f5 63 416d74 21 ff'
 
-# Validate text-string UTF-8 in diagnostic output
+# Mark invalid text-string UTF-8 in diagnostic output
 cborctl diagnostic --input hex --no-format-by-rows --check-tstr-utf8 62c328
 ```
+
+The last command prints `non-utf8(2)` and exits with status 0. The diagnostic
+option marks invalid text without rejecting it. Use `validate_item` or strict
+`walk_item` when invalid UTF-8 must fail validation.
 
 ## 🤝 CDDL Schema Generation
 Generate a CDDL schema with `cddl::schema_to<T>`, for example for struct `A`:
@@ -1024,7 +1059,7 @@ pattern.
 | C++26 STL-only | `CBOR_TAGS_STL_ONLY=ON` | None |
 
 The built-in expected header also works independently of the codec. See
-[Expected](doc/expected.md) for its C++23 API, examples, and migration notes.
+[Expected](doc/expected.md) for its C++23 API, examples, and backend selection.
 
 The C++26 STL-only mode uses `std::expected`, `std::format`, and `std::meta`.
 It currently requires GCC 16 with `-std=gnu++26 -freflection`; the CMake option
@@ -1065,19 +1100,40 @@ add_executable(my_target main.cpp)
 target_link_libraries(my_target PRIVATE cbor::tags)
 ```
 
-System-wide install:
+### Release Artifacts
 
-```bash
-git clone https://github.com/jkammerland/cbor_tags
-cd cbor_tags
-cmake -B build -DCBOR_TAGS_INSTALL=ON
-cmake --build build
-cmake --install build
+The `cbor_tags-X.Y.Z.tar.gz` and `cbor_tags-X.Y.Z.zip` archives contain the
+source tree for the tagged commit. A signed manifest binds the archives,
+their SHA-256 and SHA-512 checksums, and the SPDX SBOM to that commit.
+See [Releases](doc/releases.md) for the trusted key fingerprint and verification
+instructions.
+
+To build directly from source, extract either archive into your project
+directory and replace `X.Y.Z` with the release version in your `CMakeLists.txt`.
+
+```cmake
+add_subdirectory(cbor_tags-X.Y.Z EXCLUDE_FROM_ALL)
+
+add_executable(my_target main.cpp)
+target_link_libraries(my_target PRIVATE cbor::tags)
 ```
 
-`CBOR_TAGS_INSTALL=ON` requires CMake 3.25 or newer because the install package
-helper is target_install_package.cmake v7. The default C++20 expected backend
-is included in the installed headers and needs no external expected package.
+### Install a CMake Package
+
+To use `find_package(cbor_tags REQUIRED)`, install the library first. Installation
+requires CMake 3.25 or newer and, for the default C++20 build, the CMake
+packages for fmt and nameof. Run these commands in the extracted directory
+or the root of a Git checkout.
+
+```bash
+cmake -S . -B build -DCBOR_TAGS_INSTALL=ON
+cmake --build build
+cmake --install build --prefix "$HOME/.local"
+```
+
+Use this installation prefix when [configuring your application](#-cmake-integration).
+Omit `--prefix` to install to CMake's default location. The default C++20
+expected backend is included in the installed headers.
 
 C++23 `std::expected` return backend:
 
@@ -1118,15 +1174,24 @@ vcpkg install --x-feature=cwt-openssl
 The package features install the optional dependencies; still configure
 `cbor_tags` with the matching CMake option when building an enabled install.
 
-### Release Artifacts
-
-See [Releases](doc/releases.md) for source archives and verification instructions.
-
 ## 💡 CMake Integration
+
+For an [installed package](#install-a-cmake-package), use the exported
+`cbor::tags` target in your application's `CMakeLists.txt`.
 
 ```cmake
 find_package(cbor_tags REQUIRED)
-target_link_libraries(your_target PRIVATE cbor::tags)
+
+add_executable(my_target main.cpp)
+target_link_libraries(my_target PRIVATE cbor::tags)
+```
+
+Point `CMAKE_PREFIX_PATH` at the installation prefix containing the package
+config. The extracted source tree alone has no `cbor_tagsConfig.cmake`.
+
+```bash
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/.local"
+cmake --build build
 ```
 
 For bounded object fields, PMR allocation containment, and their CDDL, see
@@ -1181,9 +1246,6 @@ There are many types of cbor objects defined, the major types are:
 | 5          | map 2N data items       | key/value pairs       |
 | 6          | tag of number N         | 1 data item           |
 | 7          | simple/float            | -                     |
-
-The core decoder preserves text-string bytes. Use `validate_item`, strict
-`walk_item`, or diagnostic UTF-8 checking when text validity is required.
 
 The library name cbor_tags refers to the focus on handling tagged types(6) in a user friendly way. 
 
@@ -1271,6 +1333,17 @@ CBOR_TAGS_TEST_LOGS=1 ./build/test/tests --reporter=console
 ```
 
 Leave the variable unset (default) to keep passing runs quiet while still capturing context on failures.
+
+## Resumable codecs
+
+Bind caller-owned storage once, append input or provide output capacity while
+the codec is suspended, then call `resume()` without arguments. See
+[resumable encoding and decoding](doc/resumable.md) for the storage contract,
+coroutine consumers, generators, validation, and custom sources and output
+buffers. The [standalone ring example](examples/46_resumable_ring.cpp)
+demonstrates encoding and decoding with bounded storage, wraparound and
+committed-prefix reclamation, and passes a byte string larger than the ring
+through a sink.
 
 ## 📄 License
 

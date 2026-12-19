@@ -5,6 +5,7 @@
 #include "cbor_tags/codec.h"
 #include "cbor_tags/detail/cbor_extension_decode.h"
 #include "cbor_tags/detail/cbor_extension_encode.h"
+#include "cbor_tags/detail/cbor_resumable_typed_array.h"
 #include "cbor_tags/detail/cbor_typed_array_range.h"
 #include "cbor_tags/extensions/cddl_traits.h"
 
@@ -801,18 +802,29 @@ class typed_array_view {
     std::size_t payload_size_{};
 };
 
+namespace detail {
+
+// Contiguous input gives spans. Everything else names its own bstr view,
+// resumable decoders too since they have no input buffer.
+template <typename Decoder> struct typed_array_payload_view {
+    using type = typename Decoder::bstr_view_t;
+};
+template <typename Decoder>
+    requires IsContiguous<typename Decoder::input_buffer_type>
+struct typed_array_payload_view<Decoder> {
+    using type = std::span<const std::byte>;
+};
+
+template <typename Decoder> using typed_array_payload_view_t = typename typed_array_payload_view<std::remove_cvref_t<Decoder>>::type;
+
+} // namespace detail
+
 template <IsTypedArrayElement T, typename Decoder>
-using typed_array_view_for =
-    typed_array_view<T, std::conditional_t<IsContiguous<typename std::remove_cvref_t<Decoder>::input_buffer_type>,
-                                           std::span<const std::byte>, typename std::remove_cvref_t<Decoder>::bstr_view_t>>;
+using typed_array_view_for = typed_array_view<T, detail::typed_array_payload_view_t<Decoder>>;
 
 template <typename T, typename Decoder>
     requires IsTypedArrayElementFor<T, typed_array_byte_order::big>
-using typed_array_view_be_for =
-    typed_array_view<T,
-                     std::conditional_t<IsContiguous<typename std::remove_cvref_t<Decoder>::input_buffer_type>, std::span<const std::byte>,
-                                        typename std::remove_cvref_t<Decoder>::bstr_view_t>,
-                     typed_array_byte_order::big>;
+using typed_array_view_be_for = typed_array_view<T, detail::typed_array_payload_view_t<Decoder>, typed_array_byte_order::big>;
 
 template <typename T>
     requires IsTypedArrayElementFor<T, typed_array_byte_order::big>
@@ -919,15 +931,21 @@ template <typename Dimensions> [[nodiscard]] bool dimension_product(const Dimens
     return true;
 }
 
+template <typename Payload>
+concept HasPayloadSize = requires(const Payload &payload) {
+    { payload.size() } -> std::convertible_to<std::size_t>;
+};
+
+template <typename Payload>
+concept HasPayloadValuesSize = requires(const Payload &payload) {
+    { payload.values().size() } -> std::convertible_to<std::size_t>;
+};
+
 template <typename Payload> [[nodiscard]] std::optional<std::size_t> payload_element_count(const Payload &payload) {
     using payload_type = std::remove_cvref_t<Payload>;
-    if constexpr (requires {
-                      { payload.size() } -> std::convertible_to<std::size_t>;
-                  }) {
+    if constexpr (HasPayloadSize<Payload>) {
         return static_cast<std::size_t>(payload.size());
-    } else if constexpr (requires {
-                             { payload.values().size() } -> std::convertible_to<std::size_t>;
-                         }) {
+    } else if constexpr (HasPayloadValuesSize<Payload>) {
         return static_cast<std::size_t>(payload.values().size());
     } else if constexpr (is_homogeneous_array_wrapper<payload_type>::value) {
         return payload_element_count(payload.values());
@@ -1071,6 +1089,62 @@ namespace cbor::tags::codec {
 template <typename Self> struct typed_array : base<Self> {
     using base<Self>::decode;
     using base<Self>::encode;
+
+    template <typename T, rfc8746::typed_array_byte_order ByteOrder>
+    resumable<status_code> resumable_decode(rfc8746::typed_array<T, ByteOrder> &array) {
+        return resumable_decode_values<ByteOrder, false>(array.values(), 0, std::numeric_limits<std::uint64_t>::max());
+    }
+
+    template <typename R, rfc8746::typed_array_byte_order ByteOrder>
+        requires tags::detail::TypedArrayDestinationRange<R>
+    resumable<status_code> resumable_decode(rfc8746::detail::typed_array_range_ref<R, ByteOrder> &array) {
+        return resumable_decode_values<ByteOrder, true>(array.values(), 0, std::numeric_limits<std::uint64_t>::max());
+    }
+
+    template <typename Array, std::size_t Min, std::size_t Max>
+        requires(rfc8746::OwnedTypedArrayTarget<Array> || rfc8746::MutableTypedArrayRangeTarget<Array>)
+    resumable<status_code> resumable_decode(bounded_size<Array, Min, Max> &bounded) {
+        using array_type = std::remove_cvref_t<Array>;
+        rfc8746::detail::validate_static_typed_array_bounds<Min, Max, typename array_type::value_type, array_type::byte_order>();
+        return resumable_decode_bounded(bounded.value(), Min, Max);
+    }
+
+    template <typename Array>
+        requires(rfc8746::OwnedTypedArrayTarget<Array> || rfc8746::MutableTypedArrayRangeTarget<Array>)
+    resumable<status_code> resumable_decode(dynamic_bounded_size<Array> &bounded) {
+        return resumable_decode_bounded(bounded.value(), bounded.min_size(), bounded.max_size());
+    }
+
+    template <typename T, rfc8746::typed_array_byte_order ByteOrder>
+    resumable<status_code> resumable_encode(const rfc8746::typed_array<T, ByteOrder> &array) {
+        return resumable_encode_values<ByteOrder>(array.values());
+    }
+
+    template <typename T, rfc8746::typed_array_byte_order ByteOrder>
+    resumable<status_code> resumable_encode(const rfc8746::typed_array_ref<T, ByteOrder> &array) {
+        // Keep the descriptor in the coroutine while payload transfer is suspended.
+        auto values = array.values();
+        co_return co_await resumable_encode_values<ByteOrder>(values);
+    }
+
+    template <typename R, rfc8746::typed_array_byte_order ByteOrder>
+    resumable<status_code> resumable_encode(const rfc8746::detail::typed_array_range_ref<R, ByteOrder> &array) {
+        return resumable_encode_values<ByteOrder>(array.values());
+    }
+
+    template <typename Array, std::size_t Min, std::size_t Max>
+        requires rfc8746::TypedArrayEncodeTarget<Array>
+    resumable<status_code> resumable_encode(const bounded_size<Array, Min, Max> &bounded) {
+        using array_type = std::remove_cvref_t<Array>;
+        rfc8746::detail::validate_static_typed_array_bounds<Min, Max, typename array_type::value_type, array_type::byte_order>();
+        return resumable_encode_bounded(bounded.value(), Min, Max);
+    }
+
+    template <typename Array>
+        requires rfc8746::TypedArrayEncodeTarget<Array>
+    resumable<status_code> resumable_encode(const dynamic_bounded_size<Array> &bounded) {
+        return resumable_encode_bounded(bounded.value(), bounded.min_size(), bounded.max_size());
+    }
 
     template <typename Array, std::size_t Min, std::size_t Max>
         requires rfc8746::TypedArrayEncodeTarget<Array>
@@ -1418,6 +1492,38 @@ template <typename Self> struct typed_array : base<Self> {
     }
 
   private:
+    // Owning arrays take any length, like ordinary decoding. Other destinations
+    // must fit the payload before anything is written.
+    template <rfc8746::typed_array_byte_order ByteOrder, bool CheckDestination, typename R>
+    resumable<status_code> resumable_decode_values(R &values, std::uint64_t min, std::uint64_t max) {
+        using value_type = std::ranges::range_value_t<R>;
+        return tags::detail::resumable_decode_typed_array<rfc8746::typed_array_traits<value_type, ByteOrder>::tag,
+                                                          rfc8746::detail::native_matches_byte_order<ByteOrder>, CheckDestination>(
+            static_cast<Self &>(*this), values, min, max,
+            [](std::span<const std::byte> bytes) { return rfc8746::detail::from_endian<ByteOrder, value_type>(bytes); });
+    }
+
+    template <typename Array> resumable<status_code> resumable_decode_bounded(Array &array, std::uint64_t min, std::uint64_t max) {
+        using array_type = std::remove_cvref_t<Array>;
+        return resumable_decode_values<array_type::byte_order, rfc8746::MutableTypedArrayRangeTarget<array_type>>(array.values(), min, max);
+    }
+
+    template <rfc8746::typed_array_byte_order ByteOrder, typename Range> resumable<status_code> resumable_encode_values(Range &values) {
+        using value_type = std::ranges::range_value_t<Range>;
+        return tags::detail::resumable_encode_typed_array<rfc8746::typed_array_traits<value_type, ByteOrder>::tag>(
+            static_cast<Self &>(*this), values, [](std::span<std::byte> output, std::span<const value_type> input) {
+                rfc8746::detail::write_endian_payload_to<ByteOrder>(output, input);
+            });
+    }
+
+    // Checked before the header goes out, so nothing is written on a miss
+    template <typename Array> resumable<status_code> resumable_encode_bounded(const Array &array, std::size_t min, std::size_t max) {
+        if (tags::detail::bounded_size_status(typed_array_element_count(array), min, max) != status_code::success) {
+            return status_code::size_limit_exceeded;
+        }
+        return resumable_encode(array);
+    }
+
     template <typename T, rfc8746::typed_array_byte_order ByteOrder>
     [[nodiscard]] static std::uint64_t typed_array_element_count(const rfc8746::typed_array<T, ByteOrder> &array) {
         return static_cast<std::uint64_t>(array.span().size());
@@ -1722,6 +1828,31 @@ template <typename Self> struct typed_array : base<Self> {
 };
 
 } // namespace cbor::tags::codec
+
+namespace cbor::tags {
+
+// Ordinary view decoding only assigns the view once the whole payload is there,
+// so retrying it is safe. Views don't encode.
+template <typename T, rfc8746::detail::TypedArrayPayloadRange ByteRange, rfc8746::typed_array_byte_order ByteOrder, typename Self>
+struct resumable_retry_traits<rfc8746::typed_array_view<T, ByteRange, ByteOrder>, codec::typed_array<Self>> {
+    static constexpr bool encode = false;
+    static constexpr bool decode = true;
+};
+
+// Same with bounds, they're checked before the payload
+template <rfc8746::TypedArrayViewTarget Array, std::size_t Min, std::size_t Max, typename Self>
+struct resumable_retry_traits<bounded_size<Array, Min, Max>, codec::typed_array<Self>> {
+    static constexpr bool encode = false;
+    static constexpr bool decode = true;
+};
+
+template <rfc8746::TypedArrayViewTarget Array, typename Self>
+struct resumable_retry_traits<dynamic_bounded_size<Array>, codec::typed_array<Self>> {
+    static constexpr bool encode = false;
+    static constexpr bool decode = true;
+};
+
+} // namespace cbor::tags
 
 namespace cbor::tags::rfc8746 {
 

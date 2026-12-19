@@ -17,7 +17,8 @@ diagnostic:
 namespace ct = cbor::tags;
 
 bool read_count(const std::vector<std::byte> &input, std::uint64_t &count) {
-    const auto result = ct::make_decoder(input)(count);
+    auto decoder = ct::make_decoder(input);
+    const auto result = decoder(count);
     if (!result) {
         std::cerr << ct::status_message(result.error()) << '\n';
         return false;
@@ -39,13 +40,15 @@ std::uint64_t value{};
 
 // 0x1c is an integer header with reserved additional information.
 const std::vector<std::byte> invalid{std::byte{0x1c}};
-const auto invalid_result = ct::make_decoder(invalid)(value);
+auto invalid_decoder = ct::make_decoder(invalid);
+const auto invalid_result = invalid_decoder(value);
 assert(!invalid_result);
 assert(invalid_result.error() == ct::status_code::invalid_additional_info);
 
 // 0x18 is a valid integer header, but its argument byte is missing.
 const std::vector<std::byte> truncated{std::byte{0x18}};
-const auto truncated_result = ct::make_decoder(truncated)(value);
+auto truncated_decoder = ct::make_decoder(truncated);
+const auto truncated_result = truncated_decoder(value);
 assert(!truncated_result);
 assert(truncated_result.error() == ct::status_code::incomplete);
 ```
@@ -67,7 +70,8 @@ const std::vector<std::byte> input{
     std::byte{0xff},                                  // Break.
 };
 std::string text;
-const auto result = ct::make_decoder(input)(text);
+auto decoder = ct::make_decoder(input);
+const auto result = decoder(text);
 assert(!result);
 assert(result.error() == ct::status_code::malformed_structure);
 assert(text == "ok"); // Partial output remains after failure.
@@ -86,6 +90,8 @@ input ownership and destination behavior.
 | `unexpected_group_size` | An array, map, or payload has the wrong size for a fixed-size destination. |
 | `out_of_memory` | Allocation failed or the destination cannot hold the requested size. |
 | `no_match_for_*` | The input does not match the requested type or tag. A variant may try another compatible alternative. |
+| `cancelled` | A [resumable operation](resumable.md#await-completion-or-cancel) was cancelled, or destroyed while pending. |
+| `capacity_exceeded` | A resumable operation needs more bytes at once than its bounded source or output buffer can hold, as its `at_capacity()` reported. See [reclaiming sources and output buffers](resumable.md#implement-a-reclaiming-source-or-output-buffer). |
 
 Malformed input stops variant decoding. These results describe the requested
 item; successful typed decoding does not validate trailing input.

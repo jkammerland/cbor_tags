@@ -2,6 +2,7 @@
 
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_resumable.h>
 #include <cbor_tags/codec.h>
 #include <cstddef>
 #include <cstdint>
@@ -74,6 +75,44 @@ constexpr static_tag<100> cbor_tag(const adl_static_tagged &) { return {}; }
 
 struct adl_dynamic_tagged : scalar_customization {};
 constexpr dynamic_tag<std::uint64_t> cbor_tag(const adl_dynamic_tagged &) { return {100}; }
+
+struct specialized_tagged : scalar_customization {};
+
+struct private_tagged : scalar_customization {
+  private:
+    friend cbor::tags::Access;
+
+    static_tag<100> cbor_tag;
+};
+
+struct conflicting_tags : scalar_customization {
+    static constexpr std::uint64_t cbor_tag = 100;
+};
+
+[[maybe_unused]] constexpr static_tag<101> cbor_tag(const conflicting_tags &) { return {}; }
+
+// This codec owns the entire item, including its own tag.
+template <typename Self> struct number_codec : codec::base<Self> {
+    using codec::base<Self>::decode;
+    using codec::base<Self>::encode;
+
+    void encode(const conflicting_tags &value) {
+        auto &encoder = static_cast<Self &>(*this);
+        encoder.encode(static_tag<7>{});
+        encoder.encode(value.number);
+    }
+
+    status_code decode(conflicting_tags &value) {
+        const auto result = static_cast<Self &>(*this)(static_tag<7>{}, value.number);
+        return result ? status_code::success : result.error();
+    }
+
+    resumable<status_code> resumable_encode(const conflicting_tags &value) {
+        return static_cast<Self &>(*this)(static_tag<7>{}, value.number);
+    }
+
+    resumable<status_code> resumable_decode(conflicting_tags &value) { return static_cast<Self &>(*this)(static_tag<7>{}, value.number); }
+};
 
 struct function_tagged {
     unsigned number{1};
@@ -156,12 +195,22 @@ struct derived_decoder : decltype(make_decoder(std::declval<const std::vector<st
     static_assert(IsClassWithDecodingOverload<self_t, member_static_tagged>);
 };
 
+static_assert(!IsClassWithTagOverload<scalar_customization>);
+static_assert(!IsClassWithTagOverload<conflicting_tags>);
 static_assert(IsClassWithTagOverload<integral_tagged>);
 static_assert(IsClassWithTagOverload<mutable_conversion_tagged>);
 static_assert(IsClassWithTagOverload<rvalue_conversion_tagged>);
 static_assert(!IsClassWithTagOverload<function_tagged>);
 
 } // namespace
+
+namespace cbor::tags {
+
+template <> constexpr auto cbor_tag<specialized_tagged>() { return static_tag<100>{}; }
+
+} // namespace cbor::tags
+
+static_assert(IsClassWithTagOverload<specialized_tagged>);
 
 TEST_SUITE("cbor_wire/custom_class_tags") {
 
@@ -194,6 +243,46 @@ TEST_SUITE("cbor_wire/custom_class_tags") {
         CHECK_EQ(scalar, 1.5);
         CHECK_EQ(dec.rvalue_tag_decodes, 1U);
         CHECK(dec.tell() == input.cend());
+    }
+
+    TEST_CASE("a class customization without tag metadata writes only its payload") {
+        std::vector<std::byte> output;
+        REQUIRE(make_encoder(output)(scalar_customization{}));
+        CHECK_EQ(to_hex(output), "01");
+
+        const auto           input = to_bytes("01");
+        scalar_customization destination{77};
+        REQUIRE(make_decoder(input)(destination));
+        CHECK_EQ(destination.number, 1U);
+    }
+
+    TEST_CASE("complete item codecs bypass conflicting class tag metadata") {
+        conflicting_tags       source;
+        std::vector<std::byte> output;
+        auto                   input = to_bytes("c701");
+
+        conflicting_tags destination;
+        destination.number = 77;
+
+        SUBCASE("ordinary") {
+            REQUIRE(make_encoder<number_codec>(output)(source));
+            REQUIRE(make_decoder<number_codec>(input)(destination));
+        }
+
+        SUBCASE("resumable") {
+            auto enc     = make_resumable_encoder<number_codec>(output);
+            auto encoded = enc(source);
+            REQUIRE(encoded.done());
+            REQUIRE(encoded.result());
+
+            auto dec     = make_resumable_decoder<number_codec>(input);
+            auto decoded = dec(destination);
+            REQUIRE(decoded.done());
+            REQUIRE(decoded.result());
+        }
+
+        CHECK_EQ(to_hex(output), "c701");
+        CHECK_EQ(destination.number, 1U);
     }
 
     TEST_CASE_TEMPLATE("numeric metadata preserves admitted conversion qualifiers", Tagged, mutable_conversion_tagged,
@@ -330,8 +419,8 @@ TEST_SUITE("cbor_wire/custom_class_tags") {
         }
     }
 
-    TEST_CASE_TEMPLATE("automatic member and adl tag forms preserve tag item dispatch", Tagged, member_static_tagged, member_dynamic_tagged,
-                       adl_integral_tagged, adl_static_tagged, adl_dynamic_tagged, convertible_tagged) {
+    TEST_CASE_TEMPLATE("single tag sources preserve tag item dispatch", Tagged, member_static_tagged, member_dynamic_tagged,
+                       adl_integral_tagged, adl_static_tagged, adl_dynamic_tagged, convertible_tagged, specialized_tagged, private_tagged) {
         std::vector<std::byte> output;
         Tagged                 source;
         REQUIRE(make_encoder(output)(source));

@@ -65,6 +65,21 @@ inline constexpr bool is_bulk_little_endian_scalar_v =
     std::is_floating_point_v<std::remove_cvref_t<T>>;
 
 template <typename T>
+concept Clearable = requires(T &value) { value.clear(); };
+
+template <typename Container, typename Value>
+concept CanPushDecodedValue = requires(Container &container, Value &value) { container.push_back(std::move(value)); };
+
+// Binary payloads pass a named const span. Text payloads pass the temporary returned by as_bytes.
+template <typename Writer>
+concept CanWriteBorrowedSpan = requires(Writer &writer, const std::span<const std::byte> bytes) { writer.write_borrowed_bytes(bytes); };
+
+template <typename Writer>
+concept CanWriteBorrowedText = requires(Writer &writer, const std::string_view text) {
+    writer.write_borrowed_bytes(std::as_bytes(std::span{text.data(), text.size()}));
+};
+
+template <typename T>
 concept ResizableRange = requires(T value, typename std::remove_cvref_t<T>::size_type size) { value.resize(size); };
 
 template <typename T>
@@ -221,7 +236,7 @@ template <typename T> [[nodiscard]] constexpr bool byte_size_overflows(std::uint
 template <typename Writer, typename T> constexpr void encode_bulk_little_endian_range(Writer &writer, const T &value) {
     if constexpr (std::endian::native == std::endian::little) {
         const auto bytes = as_const_bytes(value);
-        if constexpr (requires { writer.write_borrowed_bytes(bytes); }) {
+        if constexpr (CanWriteBorrowedSpan<Writer>) {
             writer.write_borrowed_bytes(bytes);
         } else {
             writer.write_bytes(bytes);
@@ -248,14 +263,8 @@ template <typename T> constexpr std::uint64_t tag_for(const T &value) {
     using type = std::remove_cvref_t<T>;
     if constexpr (IsTaggedTuple<type>) {
         return tag_to_uint64(std::get<0>(value));
-    } else if constexpr (HasInlineTag<type>) {
-        return static_cast<std::uint64_t>(type::cbor_tag);
-    } else if constexpr (HasTagMember<type>) {
-        return tag_to_uint64(Access::cbor_tag(value));
-    } else if constexpr (HasTagNonConstructible<type>) {
-        return tag_to_uint64(cbor_tag<type>());
-    } else if constexpr (HasTagFreeFunction<type>) {
-        return tag_to_uint64(cbor_tag(value));
+    } else if constexpr (class_tag_source_count<type> != 0) {
+        return tag_to_uint64(detail::get_major_6_tag_from_class(value));
     } else {
         static_assert(dependent_false<T>::value, "as_ref(value) requires a CBOR tag; use as_ref(tag, value) for explicit tags");
     }
@@ -272,7 +281,7 @@ template <typename T> constexpr std::remove_cvref_t<T> make_decode_value_for_exi
         return type{};
     } else if constexpr (is_mutable_byte_span_v<type>) {
         return value;
-    } else if constexpr (requires { value.get_allocator(); }) {
+    } else if constexpr (HasAllocator<T>) {
         return std::make_from_tuple<type>(std::uses_allocator_construction_args<type>(value.get_allocator()));
     } else if constexpr (is_std_array_v<type>) {
         return [&]<std::size_t... Indices>(std::index_sequence<Indices...>) {
@@ -329,7 +338,7 @@ template <typename T, typename Allocator> constexpr std::remove_cvref_t<T> make_
 }
 
 template <typename Value, typename Container> constexpr Value make_decode_value_for_container(Container &container) {
-    if constexpr (requires { container.get_allocator(); }) {
+    if constexpr (HasAllocator<Container>) {
         return make_decode_value_with_allocator<Value>(container.get_allocator());
     } else {
         return Value{};
@@ -338,12 +347,12 @@ template <typename Value, typename Container> constexpr Value make_decode_value_
 
 template <typename T> constexpr status_code reserve_decoded_container(T &value, std::uint64_t length, std::uint64_t reservation_length) {
     using type = std::remove_cvref_t<T>;
-    if constexpr (requires { typename type::size_type; }) {
+    if constexpr (HasSizeType<type>) {
         if (length > static_cast<std::uint64_t>(std::numeric_limits<typename type::size_type>::max())) {
             return status_code::error;
         }
     }
-    if constexpr (requires { value.max_size(); }) {
+    if constexpr (HasMaxSize<T>) {
         if (length > static_cast<std::uint64_t>(value.max_size())) {
             return status_code::error;
         }
@@ -565,7 +574,7 @@ template <typename Writer, typename T> constexpr void encode_byte_string(Writer 
     if constexpr (std::ranges::contiguous_range<const T>) {
         const auto bytes =
             std::span<const std::byte>(reinterpret_cast<const std::byte *>(std::ranges::data(value)), std::ranges::size(value));
-        if constexpr (requires { writer.write_borrowed_bytes(bytes); }) {
+        if constexpr (CanWriteBorrowedSpan<Writer>) {
             writer.write_borrowed_bytes(bytes);
         } else {
             writer.write_bytes(bytes);
@@ -624,7 +633,7 @@ template <typename T> constexpr status_code decode_byte_string(span_reader &read
 template <typename Writer, typename T> constexpr void encode_text_string(Writer &writer, const T &value) {
     const auto text = std::string_view(reinterpret_cast<const char *>(value.data()), value.size());
     write_varuint(writer, static_cast<std::uint64_t>(text.size()));
-    if constexpr (requires { writer.write_borrowed_bytes(std::as_bytes(std::span{text.data(), text.size()})); }) {
+    if constexpr (CanWriteBorrowedText<Writer>) {
         writer.write_borrowed_bytes(std::as_bytes(std::span{text.data(), text.size()}));
     } else {
         writer.write_bytes(text);
@@ -803,7 +812,7 @@ template <typename T> constexpr status_code decode_map(span_reader &reader, T &v
     if (status != status_code::success) {
         return status;
     }
-    if constexpr (requires { value.clear(); }) {
+    if constexpr (Clearable<T>) {
         value.clear();
     }
     status = reserve_decoded_container(value, length, bounded_reservation_length(length, reader.remaining()));
@@ -858,12 +867,12 @@ template <typename Writer, typename T> constexpr void encode_range(Writer &write
 
 template <typename T> constexpr status_code resize_decoded_range(T &value, std::uint64_t length) {
     using type = std::remove_cvref_t<T>;
-    if constexpr (requires { typename type::size_type; }) {
+    if constexpr (HasSizeType<type>) {
         if (length > static_cast<std::uint64_t>(std::numeric_limits<typename type::size_type>::max())) {
             return status_code::error;
         }
     }
-    if constexpr (requires { value.max_size(); }) {
+    if constexpr (HasMaxSize<T>) {
         if (length > static_cast<std::uint64_t>(value.max_size())) {
             return status_code::error;
         }
@@ -953,7 +962,7 @@ template <typename T> constexpr status_code decode_range(span_reader &reader, T 
         }
         return status_code::success;
     } else {
-        if constexpr (requires { value.clear(); }) {
+        if constexpr (Clearable<T>) {
             value.clear();
         }
         if constexpr (ResizableRange<T> && is_bulk_little_endian_contiguous_range_v<T>) {
@@ -976,7 +985,7 @@ template <typename T> constexpr status_code decode_range(span_reader &reader, T 
             if (reader.remaining() == remaining_before) {
                 return status_code::size_limit_exceeded;
             }
-            if constexpr (requires { value.push_back(std::move(element)); }) {
+            if constexpr (CanPushDecodedValue<T, decltype(element)>) {
                 value.push_back(std::move(element));
             } else {
                 appender(value, std::move(element));

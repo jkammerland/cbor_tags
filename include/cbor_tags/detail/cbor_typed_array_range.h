@@ -42,6 +42,16 @@ concept TypedArrayAppendableRange = TypedArrayBackAppendableRange<R> || TypedArr
 template <typename R>
 concept TypedArrayDestinationRange = TypedArrayWritableRange<R>;
 
+template <typename R>
+concept TypedArrayCapacityLimitedRange = requires(R &range) {
+    { range.full() } -> std::convertible_to<bool>;
+    static_cast<std::uint64_t>(range.capacity());
+};
+
+// The ordinary decoder passes a converted size, the resumable decoder a named count.
+template <typename Range, typename Count>
+concept ReservableTypedArrayRange = requires(Range &range, Count &&count) { range.reserve(std::forward<Count>(count)); };
+
 template <typename R> [[nodiscard]] constexpr std::uint64_t typed_array_range_size(R &range) {
     return static_cast<std::uint64_t>(std::ranges::distance(range));
 }
@@ -49,17 +59,14 @@ template <typename R> [[nodiscard]] constexpr std::uint64_t typed_array_range_si
 // Validate the declared destination extent before consuming or changing values.
 template <TypedArrayDestinationRange R> [[nodiscard]] status_code typed_array_destination_size_status(R &range, std::uint64_t count) {
     if constexpr (TypedArrayAppendableRange<R>) {
-        if constexpr (requires { range.max_size(); }) {
+        if constexpr (HasMaxSize<R>) {
             if (std::cmp_greater(count, range.max_size())) {
                 return status_code::size_limit_exceeded;
             }
         }
         // Full/capacity sequences can overwrite their oldest elements on
         // push_back. Reject excess values before touching a circular buffer.
-        if constexpr (requires {
-                          { range.full() } -> std::convertible_to<bool>;
-                          static_cast<std::uint64_t>(range.capacity());
-                      }) {
+        if constexpr (TypedArrayCapacityLimitedRange<R>) {
             if (count > static_cast<std::uint64_t>(range.capacity())) {
                 return status_code::size_limit_exceeded;
             }
@@ -111,7 +118,7 @@ template <bool NativeEndian, typename Decoder, TypedArrayDestinationRange R, typ
             // Unsized input must not trigger allocation from its header alone.
             if constexpr (IsContiguous<typename Decoder::input_buffer_type> ||
                           std::ranges::sized_range<const typename Decoder::input_buffer_type>) {
-                if constexpr (requires { range.reserve(std::size_t{}); }) {
+                if constexpr (ReservableTypedArrayRange<R, std::size_t>) {
                     range.reserve(static_cast<std::size_t>(count));
                 }
             }

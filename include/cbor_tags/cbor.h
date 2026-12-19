@@ -55,7 +55,9 @@ enum class status_code : uint8_t {
     invalid_additional_info,
     malformed_structure,
     input_output_aliasing,
-    unsupported_operation
+    unsupported_operation,
+    cancelled,
+    capacity_exceeded
 };
 
 namespace codec {
@@ -88,11 +90,11 @@ constexpr std::string_view status_message(status_code s) {
     case status_code::no_match_for_tag:
         return "Unexpected CBOR tag: no matching decoder found, incase of dynamic tags, they must be correctly assigned before decoding(or "
                "encoding)";
-    case status_code::no_match_for_tag_simple_on_buffer: return "Unexpected CBOR simple value tag: no matching decoder found";
+    case status_code::no_match_for_tag_simple_on_buffer: return "CBOR major type 7 value does not match the requested type";
     case status_code::no_match_for_uint_on_buffer: return "Unexpected value for CBOR major type 0: unsigned integer decode failed";
     case status_code::no_match_for_nint_on_buffer: return "Unexpected value for CBOR major type 1: negative integer decode failed";
     case status_code::no_match_for_int_on_buffer: return "Unexpected integer value in CBOR data: decode failed";
-    case status_code::no_match_for_enum_on_buffer: return "Unexpected enum value in CBOR data: no matching enum constant";
+    case status_code::no_match_for_enum_on_buffer: return "CBOR value cannot be decoded as the enum's underlying integer type";
     case status_code::no_match_for_bstr_on_buffer: return "Unexpected value for CBOR major type 2: byte string decode failed";
     case status_code::no_match_for_tstr_on_buffer: return "Unexpected value for CBOR major type 3: text string decode failed";
     case status_code::no_match_for_array_on_buffer: return "Unexpected value for CBOR major type 4: array decode failed";
@@ -107,6 +109,8 @@ constexpr std::string_view status_message(status_code s) {
     case status_code::malformed_structure: return "Malformed CBOR item structure";
     case status_code::input_output_aliasing: return "CBOR input and output storage overlap";
     case status_code::unsupported_operation: return "Unsupported CBOR operation for the selected type";
+    case status_code::cancelled: return "CBOR operation cancelled";
+    case status_code::capacity_exceeded: return "CBOR data needed at once does not fit the bounded storage";
     default: return "Unknown CBOR status code";
     }
 }
@@ -143,13 +147,13 @@ template <typename Result, typename Count> [[nodiscard]] constexpr Result make_b
 struct wrap_groups {};
 struct strict_integer_decode {};
 struct assume_no_input_output_aliasing {};
-struct return_encoded_item_view {};
+struct return_consumed_bytes {};
 }; // namespace detail
 
 using default_wrapping                = Option<detail::wrap_groups>;
 using strict_integer_decoding         = Option<detail::strict_integer_decode>;
 using assume_no_input_output_aliasing = Option<detail::assume_no_input_output_aliasing>;
-using return_encoded_item_view        = Option<detail::return_encoded_item_view>;
+using return_consumed_bytes           = Option<detail::return_consumed_bytes>;
 
 template <typename V1, typename V2, typename T> struct values_equal : std::bool_constant<std::is_same_v<V1, V2>> {
     using type = T;
@@ -312,8 +316,8 @@ template <typename... T> struct Options {
     static constexpr bool strict_integer_decode = contains<strict_integer_decoding, T...>();
     // When true, mutable string decode checks common input/output storage overlap at runtime.
     static constexpr bool check_input_output_aliasing = !contains<assume_no_input_output_aliasing, T...>();
-    // When true, decoder call operators return a borrowed view of the exact encoded item on success.
-    static constexpr bool return_encoded_item_view = contains<::cbor::tags::return_encoded_item_view, T...>();
+    // When true, decoder call operators return a borrowed view of all bytes consumed on success.
+    static constexpr bool return_consumed_bytes = contains<::cbor::tags::return_consumed_bytes, T...>();
 
     constexpr Options() = default;
 };
@@ -322,30 +326,28 @@ using default_options                    = Options<default_expected, default_wra
 using byte_count_options                 = Options<return_byte_count, default_wrapping>;
 using strict_integer_decoder_options     = Options<default_expected, default_wrapping, strict_integer_decoding>;
 using unchecked_aliasing_decoder_options = Options<default_expected, default_wrapping, assume_no_input_output_aliasing>;
-using encoded_item_view_decoder_options  = Options<default_expected, default_wrapping, return_encoded_item_view>;
+using consumed_bytes_decoder_options     = Options<default_expected, default_wrapping, return_consumed_bytes>;
 
 namespace detail {
 template <typename T>
-concept HasReturnEncodedItemViewOption = requires {
-    { T::return_encoded_item_view } -> std::convertible_to<bool>;
+concept HasReturnConsumedBytesOption = requires {
+    { T::return_consumed_bytes } -> std::convertible_to<bool>;
 };
 
-template <typename T, bool HasOption = HasReturnEncodedItemViewOption<T>> struct return_encoded_item_view_option : std::false_type {};
+template <typename T, bool HasOption = HasReturnConsumedBytesOption<T>> struct return_consumed_bytes_option : std::false_type {};
 
-template <typename T>
-struct return_encoded_item_view_option<T, true> : std::bool_constant<static_cast<bool>(T::return_encoded_item_view)> {};
+template <typename T> struct return_consumed_bytes_option<T, true> : std::bool_constant<static_cast<bool>(T::return_consumed_bytes)> {};
 
-template <typename T> inline constexpr bool return_encoded_item_view_option_v = return_encoded_item_view_option<T>::value;
+template <typename T> inline constexpr bool return_consumed_bytes_option_v = return_consumed_bytes_option<T>::value;
 
-template <typename Options, typename InputBuffer, bool ReturnEncodedItemView = return_encoded_item_view_option_v<Options>>
+template <typename Options, typename InputBuffer, bool ReturnConsumedBytes = return_consumed_bytes_option_v<Options>>
 struct decoder_return_type {
     using type = typename Options::return_type;
 };
 
 template <typename Options, typename InputBuffer> struct decoder_return_type<Options, InputBuffer, true> {
-    static_assert(!returns_byte_count_v<typename Options::return_type>,
-                  "byte-count returns cannot be combined with return_encoded_item_view");
-    using type = expected<encoded_item_view_for<InputBuffer>, status_code>;
+    static_assert(!returns_byte_count_v<typename Options::return_type>, "byte-count returns cannot be combined with return_consumed_bytes");
+    using type = expected<encoded_byte_view_for<InputBuffer>, status_code>;
 };
 } // namespace detail
 // ---------
@@ -473,26 +475,42 @@ struct as_array {
     constexpr as_array(std::uint64_t size) : size_(size) {}
 };
 
+// An lvalue is referenced and a temporary is kept, so the wrapper can outlive
+// the statement that made it. A resumable operation does
 template <typename... T> struct wrap_as_array {
-    std::tuple<T &&...> values_;
-    std::uint64_t       size_{sizeof...(T)};
+    std::tuple<T...> values_;
+    std::uint64_t    size_{sizeof...(T)};
 
     constexpr explicit wrap_as_array(T &&...values) : values_(std::forward<T>(values)...) {}
 };
 
 // Specialization for when a single tuple is passed
-template <typename... TupleArgs> struct wrap_as_array<std::tuple<TupleArgs...>> {
+template <typename... TupleArgs> struct wrap_as_array<std::tuple<TupleArgs...> &> {
     std::tuple<TupleArgs...> &values_;
     std::uint64_t             size_{sizeof...(TupleArgs)};
 
     constexpr explicit wrap_as_array(std::tuple<TupleArgs...> &tuple) : values_(tuple) {}
 };
 
-// Deduction guide for regular arguments
-template <typename... T> wrap_as_array(T &&...) -> wrap_as_array<T &&...>;
+// Deduction guide for regular arguments: T is X & for an lvalue, X for a temporary
+template <typename... T> wrap_as_array(T &&...) -> wrap_as_array<T...>;
 
 // Deduction guide for tuple
-template <typename... TupleArgs> wrap_as_array(std::tuple<TupleArgs...> &) -> wrap_as_array<std::tuple<TupleArgs...>>;
+template <typename... TupleArgs> wrap_as_array(std::tuple<TupleArgs...> &) -> wrap_as_array<std::tuple<TupleArgs...> &>;
+
+namespace detail {
+template <typename T> inline constexpr bool    is_wrap_as_array                      = false;
+template <typename... T> inline constexpr bool is_wrap_as_array<wrap_as_array<T...>> = true;
+
+template <typename T> inline constexpr bool                                   is_borrowing_bound                              = false;
+template <typename T, std::size_t Min, std::size_t Max> inline constexpr bool is_borrowing_bound<bounded_size<T &, Min, Max>> = true;
+template <typename T> inline constexpr bool                                   is_borrowing_bound<dynamic_bounded_size<T &>>   = true;
+
+// A temporary bounds adapter can still write into the caller's lvalue.
+template <typename... T>
+inline constexpr bool wrap_as_array_has_destinations =
+    ((std::is_lvalue_reference_v<T> || is_borrowing_bound<std::remove_cvref_t<T>>) && ...);
+} // namespace detail
 
 struct as_indefinite_array {};
 struct end_array {};

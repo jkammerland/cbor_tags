@@ -42,6 +42,19 @@ struct appending_byte_segment_storage {
     }
 };
 
+struct private_reservation_storage : default_byte_segment_storage<> {
+    explicit private_reservation_storage(std::size_t &reserved) : reserved_(reserved) {}
+
+  private:
+    template <typename Storage>
+        requires cbor::tags::detail::ByteSegmentStorage<Storage>
+    friend class cbor::tags::basic_byte_segments;
+
+    std::size_t &reserved_;
+
+    void reserve_owned_bytes(std::size_t &count) { reserved_ = count; }
+};
+
 struct shared_byte_view : std::ranges::view_base {
     std::shared_ptr<const std::vector<std::byte>> storage;
 
@@ -121,6 +134,14 @@ TEST_SUITE("segments/storage") {
         CHECK_FALSE(borrowed.append_owned(source));
         CHECK_EQ(borrowed.data(), source.data());
         CHECK(std::ranges::equal(borrowed.bytes(), source));
+    }
+
+    TEST_CASE("segment storage can expose a private reservation hook taking an lvalue count") {
+        std::size_t                                      reserved{};
+        basic_byte_segments<private_reservation_storage> segments{private_reservation_storage{reserved}};
+
+        segments.reserve_owned_bytes(123);
+        CHECK_EQ(reserved, 123U);
     }
 
     TEST_CASE("custom storage append hooks coalesce dynamic owned bytes") {

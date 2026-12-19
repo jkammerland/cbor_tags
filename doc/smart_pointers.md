@@ -17,6 +17,11 @@ There are two codecs because the wire formats do different things:
 - `cbor::tags::codec::shared_ptr` writes CBOR shared-reference tags 28 and 29 so repeated
   pointers decode to the same object.
 
+`codec::shared_ptr` works with ordinary encoders and decoders. Resumable ones
+reject it because graph scope updates need to survive suspension without being
+repeated; see
+[resumable codec composition](resumable.md#compose-custom-codecs).
+
 Both codecs use structural concepts rather than matching only the standard
 pointer templates. `IsUniquePointer`, `IsSharedPointer`, and `IsSmartPointer`
 therefore accept compatible user-defined pointer types. For a shared pointer,
@@ -284,11 +289,6 @@ another object of the same pointer type at the same address before resetting
 the scope can produce a stale tag 29 reference. Reset the scope before pointer
 addresses can be reused.
 
-`scoped_shared_ptr<Pointer>` is also a supported pointer value.
-`as_scoped_shared_ptr(pointer)` copies an lvalue pointer or moves an rvalue
-pointer into that value. It uses the codec's current reference table like the
-underlying pointer.
-
 ## User-Owned Reference Tables
 
 Applications may supply their own storage and lookup policy:
@@ -401,7 +401,7 @@ Cycles are rejected. A tag 29 reference may only target a completed tag 28
 entry. The codec does not prewalk the graph and does not roll back after a
 failure.
 
-One-shot decode is terminal as elsewhere in the library. If a pointee decode
+Ordinary decoding is terminal as elsewhere in the library. If a pointee decode
 returns `incomplete`, the allocated pointer and decoded prefix remain in the
 destination, and the scope remains in its terminal failed state. Reset or
 discard both before reuse.
