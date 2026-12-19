@@ -17,10 +17,15 @@ template <typename T, typename Codec = void> struct resumable_retry_traits {
 
 namespace detail {
 
+// Both transcoders pass a named tag. Keep the conservative check
+// for other callable observers alongside that exact call.
 template <typename Codec>
-concept RetryDecodeObserver = requires(Codec &codec) { codec.observe_decoded_cbor_tag(std::uint64_t{}); };
+concept RetryDecodeObserver =
+    HasDecodedCborTagObserver<Codec> || requires(Codec &codec) { codec.observe_decoded_cbor_tag(std::uint64_t{}); };
+
 template <typename Codec>
-concept RetryEncodeObserver = requires(Codec &codec) { codec.observe_encoded_cbor_tag(std::uint64_t{}); };
+concept RetryEncodeObserver =
+    HasEncodedCborTagObserver<Codec> || requires(Codec &codec) { codec.observe_encoded_cbor_tag(std::uint64_t{}); };
 
 template <typename Traits>
 concept HasEncodeRetryFlag = requires { Traits::encode; };

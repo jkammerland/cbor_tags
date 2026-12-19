@@ -635,6 +635,12 @@ optional, variant, tuple, or reflected record.
 The decoder's [entry points](codec_extensions.md#decoder-entry-points)
 also determine which decode form runs when a resumable decoder retries a codec.
 
+For example, an explicit `std::nullptr_t` destination can select a codec for
+that type. When decoding `std::optional<int>`, the decoder consumes a null
+marker directly and clears the optional. It also reads container lengths
+and break markers directly. Codecs for header tokens such as `as_array_any`
+apply when you request those tokens explicitly.
+
 Each operation builds its own mixin objects, one for hooks and one for the
 ordinary codec. A mixin's data members carry nothing from one to the other, or
 from one operation to the next.
