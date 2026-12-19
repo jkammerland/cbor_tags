@@ -60,6 +60,13 @@ template <typename Self> struct hidden_leaf_codec : codec::decoder_base<Self> {
     template <IsUnsigned T> status_code decode(T &, major_type, std::byte) { return status_code::unsupported_operation; }
 };
 
+// A non-template core overload hides even an identical non-template codec.
+template <typename Self> struct hidden_bool_codec : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    status_code decode(bool &, major_type, std::byte) { return status_code::unsupported_operation; }
+};
+
 template <typename Self> struct declared_leaf_codec : hidden_leaf_codec<Self> {};
 
 template <template <typename> typename Codec, typename T>
@@ -120,6 +127,21 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE(operation.done());
         REQUIRE(operation.result());
         CHECK(value == 42U);
+    }
+
+    TEST_CASE("a hidden bool overload cannot impose a retry declaration") {
+        const auto bytes = wire({0xf5});
+        bool       ordinary{};
+        REQUIRE(make_decoder<hidden_bool_codec>(bytes)(ordinary));
+        REQUIRE(ordinary);
+
+        bool decoded{};
+        auto decoder   = make_resumable_decoder<hidden_bool_codec>(bytes);
+        auto operation = decoder(decoded);
+        REQUIRE(operation.done());
+        REQUIRE(operation.result());
+        CHECK(*operation.result() == 1U);
+        CHECK(decoded);
     }
 
     TEST_CASE("bounded float drains reject mismatched widths before touching their payload") {
