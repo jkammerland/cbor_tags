@@ -30,9 +30,6 @@ inline constexpr bool resumable_wrap_array_has_destinations<wrap_as_array<T...>>
 template <typename Key>
 concept AssignableExtensionKey = requires(Key &destination, std::string_view key) { destination.assign(key.data(), key.size()); };
 
-template <typename Decoder, typename T>
-concept HasRvalueTagDecode = requires(Decoder &decoder, T &tag) { decoder.decode(std::move(tag)); };
-
 template <typename Appender, typename T>
 concept HasAppendReservation = requires(Appender &append, T &value, std::uint64_t size) { append.reserve_for_append(value, size); };
 
@@ -85,7 +82,7 @@ template <typename T> struct resume_tag_wrapper {
     T                                                      &tag;
     template <typename Decoder> expected<void, status_code> decode(Decoder &decoder) {
         const auto status = [&] {
-            if constexpr (HasRvalueTagDecode<Decoder, T>)
+            if constexpr (CanDecodeRvalue<Decoder, T>)
                 return decoder.decode(std::move(tag));
             else
                 return decoder.decode(tag);
@@ -537,23 +534,15 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                (plain_codec_decodes<T, Form, Codecs<decoder_type>>() || ...);
     }
 
-    // A mixin without the codec base. accepts() skips those, and an ordinary
-    // decoder calls their decode all the same. One with the base isn't asked
-    // anything here, asking it directly can be an error inside its decode.
+    // accepts() handles decoder_base mixins. Probing those again directly
+    // could instantiate the body of an unused overload with a deduced return type.
     template <typename T, payload_decode_context Form, typename Codec> static consteval bool plain_codec_decodes() {
-        if constexpr (std::is_base_of_v<cbor::tags::codec::decoder_base<decoder_type>, Codec>)
-            return false;
-        else
-            return codec_decode_selected<T, Form, Codec>();
-    }
+        if constexpr (!std::is_base_of_v<cbor::tags::codec::decoder_base<decoder_type>, Codec>) {
+            if constexpr (CanDecodeDirectOrHeader<Codec, T> || CanDecodeTag<Codec, T>)
+                return codec_payload_mixin_customization<decoder_type>::template codec_overload_selected<T, Form, Codec>();
+        }
 
-    // The probe pulls decode in by name, so first see that the mixin has one
-    // for this value.
-    template <typename T, payload_decode_context Form, typename Codec> static consteval bool codec_decode_selected() {
-        if constexpr (RetryDecodeDirect<Codec, T> || RetryDecodeHeader<Codec, T> || RetryDecodeTag<Codec, T>)
-            return codec_payload_mixin_customization<decoder_type>::template codec_overload_selected<T, Form, Codec>();
-        else
-            return false;
+        return false;
     }
 
     // No hook, and nobody asks the ordinary decoder either. A hook must not
@@ -1112,14 +1101,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         co_return is_retriable_variant_mismatch(status) ? status_code::no_match_in_variant_on_buffer : status;
     }
 
-    // Probe one codec at a time so missing overloads remain substitution failures
-    // on MSVC instead of hard errors inside a pack-expanded requires expression.
-    template <typename Codec, typename T> static consteval bool codec_leaf_override() {
-        return requires(Codec &codec, T &value) { codec.decode(value); } ||
-               requires(Codec &codec, T &value) { codec.decode(value, major_type{}, std::byte{}); };
-    }
-
-    template <typename T> static consteval bool codec_overrides_leaf() { return (codec_leaf_override<Codecs<decoder_type>, T>() || ...); }
+    // Keep each codec's requires expressions outside the pack expansion for MSVC.
+    template <typename T> static consteval bool codec_overrides_leaf() { return (CanDecodeDirectOrHeader<Codecs<decoder_type>, T> || ...); }
 
     template <typename T> static consteval bool builtin_leaf() {
         if constexpr (!resumable_builtin_leaf<T> || has_explicit_hook<T>() || has_mixin<T>()) {

@@ -42,12 +42,6 @@ template <typename Self, typename Argument, typename Codec> consteval bool encod
     return false;
 }
 
-template <typename Self, typename Probe, typename T>
-concept DirectPayloadDecoder = requires(Self &self, Probe &codec, T &value) {
-    { self.decode(value) } -> std::same_as<status_code>;
-    { codec.decode(value) } -> std::same_as<status_code>;
-};
-
 template <typename Buffer, IsOptions Options, template <typename> typename... Codecs>
 struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
     using self_type = encoder<Buffer, Options, Codecs...>;
@@ -61,6 +55,26 @@ struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
     }
 
     template <typename T> static consteval bool accepts() { return (accepts_codec<T, Codecs<self_type>>() || ...); }
+};
+
+// These probes check whether a call is well formed. Ordinary overload selection
+// also considers the competing core decoder overloads.
+template <typename Codec, typename T>
+concept CanDecodeRvalue = requires(Codec &codec, T &value) { codec.decode(std::move(value)); };
+template <typename Codec, typename T>
+concept CanDecodeDirect = requires(Codec &codec, T &value) { codec.decode(value); };
+template <typename Codec, typename T>
+concept CanDecodeHeader = requires(Codec &codec, T &value) { codec.decode(value, major_type{}, std::byte{}); };
+template <typename Codec, typename T>
+concept CanDecodeTag = requires(Codec &codec, T &value) { codec.decode(value, std::uint64_t{}); };
+
+template <typename Codec, typename T>
+concept CanDecodeDirectOrHeader = CanDecodeDirect<Codec, T> || CanDecodeHeader<Codec, T>;
+
+template <typename Self, typename Probe, typename T>
+concept DirectPayloadDecoder = requires(Self &self, Probe &codec, T &value) {
+    { self.decode(value) } -> std::same_as<status_code>;
+    { codec.decode(value) } -> std::same_as<status_code>;
 };
 
 template <typename Buffer, IsOptions Options, template <typename> typename... Codecs>
@@ -110,16 +124,17 @@ struct codec_payload_mixin_customization<decoder<Buffer, Options, Codecs...>> {
         return (accepts_codec<T, Context, Codecs<self_type>>() || ...);
     }
 
-    // An installed codec decodes the type from its first byte
-    template <typename T> static consteval bool starts_on_first_byte() {
-        return (codec_overload_selected<T, payload_decode_context::direct, Codecs<self_type>>() || ...);
+    // Ordinary overload resolution also includes mixins without decoder_base.
+    template <typename T, payload_decode_context Context> static consteval bool selects_codec() {
+        return (codec_overload_selected<T, Context, Codecs<self_type>>() || ...);
     }
 
-    // And none takes what the decoder has read by the time it gets there, the
-    // header or the tag. Only asks for the second form when there is a first
+    template <typename T> static consteval bool starts_on_first_byte() { return selects_codec<T, payload_decode_context::direct>(); }
+
+    // Only check the header or tag form if a codec can start at the first byte.
     template <typename T, payload_decode_context Read> static consteval bool wants_first_byte() {
         if constexpr (starts_on_first_byte<T>())
-            return !(codec_overload_selected<T, Read, Codecs<self_type>>() || ...);
+            return !selects_codec<T, Read>();
         else
             return false;
     }
