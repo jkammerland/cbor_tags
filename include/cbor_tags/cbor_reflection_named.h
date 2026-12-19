@@ -453,6 +453,18 @@ constexpr bool decode_named_member_by_key(Decoder &dec, Object &object, std::str
 template <typename Key>
 concept AssignableExtensionKey = requires(Key &destination, std::string_view key) { destination.assign(key.data(), key.size()); };
 
+template <typename Map> constexpr auto make_extension_key(Map &map, std::string_view key) {
+    using key_type = typename Map::key_type;
+    if constexpr (AssignableExtensionKey<key_type>) {
+        // Preserve the destination allocator for owning strings.
+        auto result = make_decode_value_for<key_type>(map);
+        result.assign(key.data(), key.size());
+        return result;
+    } else {
+        return key_type{key};
+    }
+}
+
 template <typename Object, typename Decoder, std::size_t I>
 constexpr bool decode_named_extension_member(Decoder &dec, Object &object, std::string_view key, status_code &status) {
     auto  tuple      = to_tuple(object);
@@ -472,12 +484,14 @@ constexpr bool decode_named_extension_member(Decoder &dec, Object &object, std::
             status = status_code::contiguous_view_on_non_contiguous_data;
             return true;
         }
-        auto extension_key = make_decode_value_for<key_type>(field.value_);
-        if constexpr (AssignableExtensionKey<decltype(extension_key)>) {
-            extension_key.assign(key.data(), key.size());
-        } else {
-            extension_key = key_type{key};
+        if constexpr (is_static_extent_span_v<key_type>) {
+            if (key.size() != key_type::extent) {
+                status = status_code::unexpected_group_size;
+                return true;
+            }
         }
+
+        auto extension_key = make_extension_key(field.value_, key);
         if (field.value_.find(extension_key) != field.value_.end()) {
             status = status_code::unexpected_group_size;
             return true;

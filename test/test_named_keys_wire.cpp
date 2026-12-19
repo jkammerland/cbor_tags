@@ -21,8 +21,8 @@ struct compare_keys {
     bool operator()(key_span left, key_span right) const { return std::ranges::lexicographical_compare(left, right); }
 };
 
-struct extended {
-    as_named_extension<std::map<key_span, unsigned, compare_keys>> extra;
+template <typename Key> struct extended {
+    as_named_extension<std::map<Key, unsigned, compare_keys>> extra;
 };
 
 struct record {
@@ -50,9 +50,10 @@ template <typename Self> struct cbor::tags::resumable_retry_traits<std::string, 
 };
 
 TEST_SUITE("cbor_wire/resumable") {
-    TEST_CASE("named extensions borrow span keys only from contiguous input") {
-        const auto               wire = to_bytes("a1617801");
-        named_key_test::extended view{};
+    TEST_CASE_TEMPLATE("named extensions borrow span keys only from contiguous input", Key, named_key_test::key_span,
+                       std::span<const char, 1>) {
+        const auto                    wire = to_bytes("a1617801");
+        named_key_test::extended<Key> view{};
         REQUIRE(make_decoder(wire)(as_named_map{view}));
         REQUIRE_EQ(view.extra.value_.size(), 1U);
 
@@ -62,9 +63,9 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK_EQ(value, 1U);
 
         // A non-contiguous reader builds the key in temporary storage.
-        std::list<std::byte>     input{wire.begin(), wire.end()};
-        named_key_test::extended target{};
-        auto                     result = make_decoder(input)(as_named_map{target});
+        std::list<std::byte>          input{wire.begin(), wire.end()};
+        named_key_test::extended<Key> target{};
+        auto                          result = make_decoder(input)(as_named_map{target});
         REQUIRE_FALSE(result);
         CHECK(result.error() == status_code::contiguous_view_on_non_contiguous_data);
         CHECK(target.extra.value_.empty());
@@ -75,6 +76,20 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE_FALSE(op.result());
         CHECK(op.result().error() == status_code::contiguous_view_on_non_contiguous_data);
         CHECK(target.extra.value_.empty());
+    }
+
+    TEST_CASE("named extensions check a fixed span extent before borrowing the key") {
+        named_key_test::extended<std::span<const char, 0>> target{};
+        const auto                                         wrong  = to_bytes("a1617801");
+        auto                                               result = make_decoder(wrong)(as_named_map{target});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == status_code::unexpected_group_size);
+        CHECK(target.extra.value_.empty());
+
+        const auto empty = to_bytes("a16001");
+        REQUIRE(make_decoder(empty)(as_named_map{target}));
+        REQUIRE_EQ(target.extra.value_.size(), 1U);
+        CHECK_EQ(target.extra.value_.begin()->second, 1U);
     }
 
     TEST_CASE("first-byte string codecs see definite and indefinite named map keys") {

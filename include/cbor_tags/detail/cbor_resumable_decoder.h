@@ -1068,11 +1068,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if constexpr (IsConstTextView<key_type>) {
                 status = status_code::contiguous_view_on_non_contiguous_data;
             } else {
-                auto extension_key = make_decode_value_for<key_type>(field.value_);
-                if constexpr (AssignableExtensionKey<key_type>)
-                    extension_key.assign(key.data(), key.size());
-                else
-                    extension_key = key_type{key};
+                auto extension_key = make_extension_key(field.value_, key);
                 if (field.value_.find(extension_key) != field.value_.end())
                     status = status_code::unexpected_group_size;
                 else
