@@ -135,6 +135,11 @@ template <typename Self> struct wrap_nullable : codec::encoder_base<Self> {
     void encode(mutable_nullable_member &value) { static_cast<Self &>(*this).encode(wrap_as_array{value.item}); }
 };
 
+template <typename Self> struct plain_wrap_nullable {
+    void        encode(const mutable_nullable_member &value) { static_cast<Self &>(*this).encode(wrap_as_array{value.item}); }
+    status_code decode(mutable_nullable_member &value) { return static_cast<Self &>(*this).decode(wrap_as_array{value.item}); }
+};
+
 struct custom_nullable_member {
     std::optional<int> item;
 };
@@ -826,6 +831,21 @@ TEST_CASE("a const unique pointer can select a mutable pointee encoder") {
     std::array<std::optional<int>, 1> received{42};
     REQUIRE(make_decoder(bytes)(received));
     CHECK_FALSE(received.front());
+}
+
+TEST_CASE("a plain mixin can distinguish a null member from a null pointer") {
+    const auto             sent = std::make_unique<smart_ptr_test::mutable_nullable_member>();
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::unique_ptr, smart_ptr_test::plain_wrap_nullable>(bytes)(sent));
+
+    std::array<std::optional<int>, 1> array{42};
+    REQUIRE(make_decoder(bytes)(array));
+    CHECK_FALSE(array.front());
+
+    std::unique_ptr<smart_ptr_test::mutable_nullable_member> received;
+    REQUIRE(make_decoder<codec::unique_ptr, smart_ptr_test::plain_wrap_nullable>(bytes)(received));
+    REQUIRE(received);
+    CHECK_FALSE(received->item);
 }
 
 TEST_CASE("unique pointer null checks respect a customized aggregate wire type") {

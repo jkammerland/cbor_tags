@@ -34,6 +34,14 @@ struct number {
 struct marker {};
 struct mutable_marker {};
 
+// Ordinary mixins can define the entire item without inheriting a codec base.
+template <typename Self> struct plain_marker {
+    void encode(const marker &) { static_cast<Self &>(*this).encode(19U); }
+
+    unsigned    observed{};
+    status_code decode(marker &) { return static_cast<Self &>(*this).decode(observed); }
+};
+
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
 template <typename Field> struct named_record {
     Field member;
@@ -110,6 +118,25 @@ TEST_SUITE("roundtrip/cwt") {
         REQUIRE(decoder(destination));
         CHECK(second.has_value());
         CHECK(decoder.tell() == buffer.end());
+    }
+
+    TEST_CASE("plain mixins supply complete items for empty field types") {
+        const custom_field_test::marker sent;
+        const auto                      source = cwt::fields(cwt::field<1>(sent));
+        std::vector<std::byte>          bytes;
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::plain_marker>(bytes)(source));
+
+        unsigned value{};
+        auto     numeric = cwt::fields(cwt::field<1>(value));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(numeric));
+        CHECK_EQ(value, 19U);
+
+        custom_field_test::marker received;
+        auto                      destination = cwt::fields(cwt::field<1>(received));
+        auto                      decoder     = make_decoder<codec::cwt, custom_field_test::plain_marker>(bytes);
+        REQUIRE(decoder(destination));
+        CHECK_EQ(decoder.observed, 19U);
+        CHECK(decoder.tell() == bytes.end());
     }
 
     TEST_CASE("field maps preserve mutable bindings and explicit array elements") {

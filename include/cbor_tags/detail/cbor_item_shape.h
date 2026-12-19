@@ -54,15 +54,24 @@ struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
         }
     }
 
-    template <typename Argument> static consteval bool selects_argument() {
-        return (accepts_argument<Argument, Codecs<self_type>>() || ...);
-    }
-
     template <typename T> static consteval bool accepts() {
         if constexpr (std::is_void_v<T>)
             return false;
         else
-            return selects_argument<const T &>();
+            return (accepts_argument<const T &, Codecs<self_type>>() || ...);
+    }
+
+    // Ordinary calls also see plain mixins. The built-in mixins describe the
+    // structure being checked and cannot vouch for their own children.
+    template <typename Argument> static consteval bool selects_argument() {
+        constexpr auto selected = []<typename Codec> {
+            if constexpr (std::same_as<Codec, cbor_header_encoder<self_type>> || std::same_as<Codec, cbor_indefinite_encoder<self_type>> ||
+                          std::same_as<Codec, cbor_optional_encoder<self_type>> || std::same_as<Codec, cbor_variant_encoder<self_type>>)
+                return false;
+            else
+                return encoder_selects_codec<self_type, Argument, Codec>();
+        };
+        return (selected.template operator()<Codecs<self_type>>() || ...);
     }
 };
 
@@ -233,13 +242,18 @@ template <typename Self, typename T, payload_decode_context Context> consteval b
 // After a header or tag, item dispatch can return to a codec's first byte.
 // Keep this separate from the exact-form probes used to select an overload.
 template <typename Self, typename T, payload_decode_context Context> consteval bool codec_payload_has_item_customization() {
-    if constexpr (codec_payload_has_customization<Self, T, Context>()) {
-        return true;
-    } else if constexpr (payload_is_decoder<Self> &&
-                         (Context == payload_decode_context::header || Context == payload_decode_context::tag)) {
-        return codec_payload_mixin_customization<Self>::template accepts<T, payload_decode_context::direct>();
-    } else {
+    using dispatch = codec_payload_mixin_customization<Self>;
+    if constexpr (std::is_void_v<T>) {
         return false;
+    } else if constexpr (payload_is_decoder<Self>) {
+        if constexpr (IsClassWithDecodingOverload<Self, T> || dispatch::template selects_codec<T, Context>())
+            return true;
+        else if constexpr (Context == payload_decode_context::header || Context == payload_decode_context::tag)
+            return dispatch::template starts_on_first_byte<T>();
+        else
+            return false;
+    } else {
+        return IsClassWithEncodingOverload<Self, T> || dispatch::template selects_argument<const T &>();
     }
 }
 
