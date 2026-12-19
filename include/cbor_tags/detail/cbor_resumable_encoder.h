@@ -410,29 +410,30 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return !hooked<const U>() && HasMismatchedResumableEncodeHook<self_type, U>;
     }
 
-    // Reject a type hook that would bypass an ordinary codec. Check the hook
-    // first so unused codec bodies with deduced return types remain uninstantiated.
-    template <typename T, bool Temporary> static consteval bool own_hook_beats_codec() {
-        using U = std::remove_cvref_t<T>;
-        if constexpr (has_mixin<T>() || explicit_hook_kind<T>() == explicit_hook_type::none)
-            return false;
-        else if constexpr (Temporary)
-            return has_codec<T &&>();
-        else if constexpr (std::is_const_v<T>)
-            return has_codec<const U &>();
-        else
-            return has_codec<const U &>() || has_codec<U &>();
-    }
-
-    template <typename Argument> static consteval bool has_codec() {
-        return (encoder_selects_codec<encoder_type, Argument, Codecs<encoder_type>>() || ...);
-    }
-
-    // Structural encoding can bypass an ordinary overload in a plain mixin.
-    template <typename Argument> static consteval bool has_plain_codec() {
-        return ((!std::is_base_of_v<codec::encoder_base<encoder_type>, Codecs<encoder_type>> &&
+    template <typename Argument, bool PlainOnly = false> static consteval bool has_codec() {
+        return (((!PlainOnly || !std::is_base_of_v<codec::encoder_base<encoder_type>, Codecs<encoder_type>>) &&
                  encoder_selects_codec<encoder_type, Argument, Codecs<encoder_type>>()) ||
                 ...);
+    }
+
+    // Ordinary dispatch can use a mutable overload for top-level values.
+    // Forwarded temporaries require a separate check for rvalue overloads.
+    template <typename T, bool Temporary, bool PlainOnly = false> static consteval bool codec_encodes() {
+        using U = std::remove_cvref_t<T>;
+        if constexpr (Temporary)
+            return has_codec<T &&, PlainOnly>();
+        else if constexpr (std::is_const_v<T>)
+            return has_codec<const U &, PlainOnly>();
+        else
+            return has_codec<const U &, PlainOnly>() || has_codec<U &, PlainOnly>();
+    }
+
+    // Check hooks first so unused codecs with deduced return types remain uninstantiated.
+    template <typename T, bool Temporary> static consteval bool own_hook_beats_codec() {
+        if constexpr (has_mixin<T>() || explicit_hook_kind<T>() == explicit_hook_type::none)
+            return false;
+        else
+            return codec_encodes<T, Temporary>();
     }
 
     // item() gives these to the ordinary encoder whole and writes everything
@@ -456,22 +457,13 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     // Structural traversal must not bypass a plain mixin selected by ordinary dispatch.
     template <typename T, bool Temporary> static consteval bool plain_codec_skipped() {
-        using U = std::remove_cvref_t<T>;
-
-        // A hook must not instantiate the ordinary overloads.
-        if constexpr (hooked<T>()) {
+        using ordinary_argument = std::conditional_t<Temporary, const T, T>;
+        if constexpr (hooked<T>())
             return false;
-        } else {
-            using ordinary_argument = std::conditional_t<Temporary, const T, T>;
-            if constexpr (written_in_one_piece<ordinary_argument>())
-                return false;
-            else if constexpr (Temporary)
-                return has_plain_codec<T &&>();
-            else if constexpr (std::is_const_v<T>)
-                return has_plain_codec<const U &>();
-            else
-                return has_plain_codec<const U &>() || has_plain_codec<U &>();
-        }
+        else if constexpr (written_in_one_piece<ordinary_argument>())
+            return false;
+        else
+            return codec_encodes<T, Temporary, true>();
     }
 
     template <bool Temporary = false, typename T> resumable<status_code> item(T &value) {

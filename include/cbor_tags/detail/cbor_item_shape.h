@@ -69,8 +69,17 @@ concept CanDecodeHeader =
 template <typename Codec, typename T>
 concept CanDecodeTag = requires(Codec &codec, T &value, std::uint64_t tag) { codec.decode(value, tag); };
 
-template <typename Codec, typename T>
-concept CanDecodeDirectOrHeader = CanDecodeDirect<Codec, T> || CanDecodeHeader<Codec, T>;
+template <typename Codec, typename T, payload_decode_context Context>
+concept CanDecodeInContext = (Context == payload_decode_context::tag && CanDecodeTag<Codec, T>) ||
+                             (Context == payload_decode_context::header && CanDecodeHeader<Codec, T>) ||
+                             (Context == payload_decode_context::direct && CanDecodeDirect<Codec, T>) ||
+                             (Context == payload_decode_context::temporary && CanDecodeRvalue<Codec, T>);
+
+// A one-argument decode can forward the named destination to the header overload.
+template <typename Codec, typename T, payload_decode_context Context>
+concept CanDecodeFrom =
+    CanDecodeInContext<Codec, T, Context> ||
+    ((Context == payload_decode_context::direct || Context == payload_decode_context::temporary) && CanDecodeHeader<Codec, T>);
 
 template <typename Self, typename Probe, typename Argument>
 concept DirectPayloadDecoder = requires(Self &self, Probe &codec) {
@@ -78,8 +87,10 @@ concept DirectPayloadDecoder = requires(Self &self, Probe &codec) {
     { codec.decode(std::declval<Argument>()) } -> std::same_as<status_code>;
 };
 
-template <typename Self, typename Probe, typename T>
-concept HeaderPayloadDecoder = requires(Self &self, Probe &probe, T &value, major_type major, std::byte info) {
+// A direct decode forwards the const pair returned by read_initial_byte.
+// Paths that have already read the header can pass mutable local copies.
+template <typename Self, typename Probe, typename T, typename Major = major_type, typename Info = std::byte>
+concept HeaderPayloadDecoder = requires(Self &self, Probe &probe, T &value, Major major, Info info) {
     { self.decode(value, major, info) } -> std::same_as<status_code>;
     { probe.decode(value, major, info) } -> std::same_as<status_code>;
 };
@@ -92,7 +103,7 @@ concept TagPayloadDecoder = requires(Self &self, Probe &probe, T &value, std::ui
 
 template <typename Probe, typename Argument>
 concept ForwardsToHeader = requires(Probe &probe) {
-    { probe.decode(std::declval<Argument>()) } -> std::same_as<forwarding_payload_overload>;
+    { probe.decode(std::declval<Argument>()) } -> std::derived_from<forwarding_payload_overload>;
 };
 
 template <typename Buffer, IsOptions Options, template <typename> typename... Codecs>
@@ -125,9 +136,16 @@ struct codec_payload_mixin_customization<decoder<Buffer, Options, Codecs...>> {
                 return HeaderPayloadDecoder<self_type, probe, T>;
             } else if constexpr (DirectPayloadDecoder<self_type, probe, argument>) {
                 return true;
+            } else if constexpr (FollowHeader && ForwardsToHeader<probe, argument>) {
+                // Ask the selected forwarder which header arguments it passes.
+                using result = decltype(std::declval<probe &>().decode(std::declval<argument>()));
+                if constexpr (std::same_as<result, const_header_forwarder>)
+                    return HeaderPayloadDecoder<self_type, probe, T, const major_type, const std::byte>;
+                else
+                    return HeaderPayloadDecoder<self_type, probe, T>;
             } else {
                 // Reflected groups and raw views consume the first byte themselves.
-                return FollowHeader && ForwardsToHeader<probe, argument> && HeaderPayloadDecoder<self_type, probe, T>;
+                return false;
             }
         }
     }
@@ -136,9 +154,16 @@ struct codec_payload_mixin_customization<decoder<Buffer, Options, Codecs...>> {
         return (accepts_codec<T, Context, Codecs<self_type>>() || ...);
     }
 
-    // Ordinary overload resolution also includes mixins without decoder_base.
+    // Structural traversal can bypass a plain mixin. Use the same overload
+    // decision as ordinary dispatch, keeping unused decoder_base bodies lazy.
+    template <typename T, payload_decode_context Context> static consteval bool selects_plain_codec() {
+        return ((!std::is_base_of_v<codec::decoder_base<self_type>, Codecs<self_type>> &&
+                 codec_overload_selected<T, Context, Codecs<self_type>>()) ||
+                ...);
+    }
+
     template <typename T, payload_decode_context Context> static consteval bool selects_codec() {
-        return (codec_overload_selected<T, Context, Codecs<self_type>>() || ...);
+        return accepts<T, Context>() || selects_plain_codec<T, Context>();
     }
 
     template <typename T> static consteval bool starts_on_first_byte() { return selects_codec<T, payload_decode_context::direct>(); }

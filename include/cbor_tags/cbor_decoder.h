@@ -1319,7 +1319,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::error;
     }
 
-    template <typename T> constexpr forwarding_result decode(T &value) {
+    template <typename T> constexpr typename signature::const_header_result decode(T &value) {
         if (reader_.empty(data_)) {
             return status_code::incomplete;
         }
