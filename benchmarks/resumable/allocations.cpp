@@ -54,6 +54,20 @@ namespace ct = cbor::tags;
 
 enum class mode { ordinary, ready, suspended };
 
+// Explicit calls cannot be elided like new-expressions. Check both counters
+// independently of the compiler's choice to allocate coroutine frames.
+bool calibrated() {
+    requests sample;
+    active       = &sample;
+    void *single = ::operator new(7);
+    void *array  = ::operator new[](11);
+    active       = nullptr;
+
+    ::operator delete(single);
+    ::operator delete[](array);
+    return sample.count == 2 && sample.bytes == 18;
+}
+
 template <typename Factory, typename Value, typename Byte>
 bool run(Factory &factory, Value &value, std::span<Byte> bytes, std::vector<std::span<Byte>> &parts) {
     auto operation = factory(value);
@@ -76,10 +90,13 @@ bool run(Factory &factory, Value &value, std::span<Byte> bytes, std::vector<std:
 template <mode Mode, typename Value, typename Byte> bool transfer(Value &value, std::span<Byte> buffer) {
     constexpr bool decode = std::is_const_v<Byte>;
     if constexpr (Mode == mode::ordinary) {
-        if constexpr (decode)
-            return static_cast<bool>(ct::make_decoder(buffer)(value));
-        else
-            return static_cast<bool>(ct::make_encoder(buffer)(value));
+        const auto result = [&] {
+            if constexpr (decode)
+                return ct::make_decoder_with_options<ct::byte_count_options>(buffer)(value);
+            else
+                return ct::make_encoder_with_options<ct::byte_count_options>(buffer)(value);
+        }();
+        return result && *result == buffer.size();
     } else {
         std::vector<std::span<Byte>> parts;
 
@@ -165,6 +182,9 @@ bool check_failures(const std::vector<std::uint32_t> &sent) {
 } // namespace
 
 int main() {
+    if (!calibrated())
+        return 2;
+
     std::vector<std::uint32_t> values(256);
     std::iota(values.begin(), values.end(), std::uint32_t{1});
 
