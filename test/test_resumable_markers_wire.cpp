@@ -124,6 +124,31 @@ struct second_reading {
 
 using nested_reading = std::variant<reading, int>;
 
+// A mixin owns the entire item, including the choice of tag number.
+template <typename Self> struct remapped_reading : ct::codec::base<Self> {
+    using ct::codec::base<Self>::decode;
+    using ct::codec::base<Self>::encode;
+
+    void encode(const reading &record) {
+        auto &encoder = static_cast<Self &>(*this);
+        encoder.encode(ct::static_tag<101>{});
+        encoder.encode(record.value);
+    }
+
+    ct::status_code decode(reading &record) {
+        const auto result = static_cast<Self &>(*this)(ct::static_tag<101>{}, record.value);
+        return result ? ct::status_code::success : result.error();
+    }
+
+    ct::resumable<ct::status_code> resumable_encode(const reading &record) {
+        co_return co_await static_cast<Self &>(*this)(ct::static_tag<101>{}, record.value);
+    }
+
+    ct::resumable<ct::status_code> resumable_decode(reading &record) {
+        co_return co_await static_cast<Self &>(*this)(ct::static_tag<101>{}, record.value);
+    }
+};
+
 // A whole-item codec can run out of input before it sees a tag mismatch.
 template <typename Self> struct late_check : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
@@ -433,6 +458,32 @@ TEST_SUITE("cbor_wire/resumable") {
 
         using wrapped = std::variant<std::optional<record>, int>;
         check_marker_splits<wrapped, marker_test::record_header_codec>("d86507", std::optional{record{7}}, 42);
+    }
+
+    TEST_CASE("a variant lets a mixin hook choose and decline remapped tags") {
+        using namespace marker_test;
+        using other  = ct::static_tag<102>;
+        using choice = std::variant<reading, other, int>;
+
+        const choice           sent{reading{7}};
+        std::vector<std::byte> bytes;
+        auto                   encoder   = ct::make_resumable_encoder<remapped_reading>(bytes);
+        auto                   operation = encoder(sent);
+        REQUIRE(operation.done());
+        REQUIRE(operation.result());
+        REQUIRE(bytes == to_bytes("d86507"));
+
+        std::vector<std::byte> ordinary;
+        REQUIRE(ct::make_encoder<remapped_reading>(ordinary)(sent));
+        CHECK(ordinary == bytes);
+
+        check_marker_splits<choice, remapped_reading>("d86507", sent, 42);
+        check_marker_splits<choice, remapped_reading>("d866", other{}, 42);
+        check_tag_mismatch<choice, remapped_reading>("d864", ct::status_code::no_match_in_variant_on_buffer);
+
+        using nested = std::variant<nested_reading, other>;
+        check_marker_splits<nested, remapped_reading>("d86507", nested_reading{reading{7}});
+        check_marker_splits<nested, remapped_reading>("d866", other{});
     }
 
     TEST_CASE("an incomplete codec candidate cannot delay a complete tag alternative") {

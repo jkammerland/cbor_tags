@@ -1138,10 +1138,14 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         });
     }
 
-    // A selected codec can map a different tag number onto the same type.
-    // Only structural alternatives can be rejected from static metadata alone.
+    // A mixin reads the complete item and may remap the tag. A member or ADL
+    // hook reads only the payload after the library checks the metadata tag.
     template <typename T> static consteval bool codec_selects_tag() {
-        if constexpr (!matches_major_dispatch<T>(major_type::Tag) || has_mixin<T>() || has_explicit_hook<T>())
+        if constexpr (!matches_major_dispatch<T>(major_type::Tag))
+            return false;
+        else if constexpr (has_mixin<T>())
+            return true;
+        else if constexpr (has_explicit_hook<T>())
             return false;
         else if constexpr (IsOptional<T>) {
             // An optional with a codec for itself or its child keeps the header.
