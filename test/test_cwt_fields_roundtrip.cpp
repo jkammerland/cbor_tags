@@ -195,6 +195,35 @@ TEST_SUITE("roundtrip/cwt") {
         CHECK(decoded_flags == flags);
     }
 
+    TEST_CASE("a group encodes a bound range through its const view") {
+        struct projection {
+            static_tag<42> operator()(int &) const { return {}; }
+            int            operator()(const int &x) const { return x; }
+        };
+        auto                   items   = as_array_range(std::views::single(4) | std::views::transform(projection{}));
+        auto                   wrapped = wrap_as_array{items};
+        std::vector<std::byte> bytes;
+        using encoder_type = decltype(make_encoder<codec::cwt>(bytes));
+
+        // A direct field iterates the mutable view. A group reads each field as const.
+        static_assert(!cwt::detail::field_encodes_one_item<encoder_type, decltype(items) &>());
+        auto source = cwt::fields(cwt::field<1>(wrapped));
+        REQUIRE(make_encoder<codec::cwt>(bytes)(source));
+
+        std::vector<int> values;
+        auto             array       = wrap_as_array{values};
+        auto             destination = cwt::fields(cwt::field<1>(array));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(destination));
+        CHECK(values == std::vector<int>{4});
+
+        // A mutable-only codec cannot supply a payload for a const tag.
+        auto tags    = as_array_range(std::views::single(custom_field_test::tag_only{}));
+        auto nested  = wrap_as_array{tags};
+        using custom = decltype(make_encoder<codec::cwt, custom_field_test::codec>(bytes));
+        static_assert(cwt::detail::field_encodes_one_item<custom, decltype(tags) &>());
+        static_assert(!cwt::detail::field_encodes_one_item<custom, decltype(nested) &>());
+    }
+
     TEST_CASE("custom fields check the codec selected for each range argument") {
         using custom_field_test::tag_only;
         auto items   = as_array_range(std::views::single(1) | std::views::transform([](int) { return tag_only{}; }));

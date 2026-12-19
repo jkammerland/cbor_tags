@@ -156,10 +156,6 @@ template <typename Transcoder, typename Argument, typename Codec> consteval bool
            resumable_retry_declared<Argument, Codec, true>();
 }
 
-// A static winner needs no implicit object, even if a core conversion is viable.
-template <typename Encoder, typename Argument>
-concept SelectsStaticEncode = requires { Encoder::encode(std::declval<Argument>()); };
-
 // The encoder a resumable one is made of, without the installed codecs
 template <typename Transcoder> struct encoder_without_codecs;
 
