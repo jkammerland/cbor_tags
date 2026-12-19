@@ -463,8 +463,8 @@ if(NOT CBOR_TAGS_USE_STD_REFLECTION AND NOT CBOR_TAGS_USE_BOOST_PFR_NAMES)
     reflection_generated_range_overflow_compile_fail.cc)
 endif()
 
-function(add_incompatible_codec_result_compile_fail_test TEST_NAME COMPILE_DEFINITION PASS_REGEX)
-  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL incompatible_codec_result_compile_fail.cc)
+function(add_codec_customization_compile_fail_test TEST_NAME SOURCE_FILE COMPILE_DEFINITION PASS_REGEX)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL ${SOURCE_FILE})
   target_compile_definitions(${TEST_NAME} PRIVATE ${COMPILE_DEFINITION})
   target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
   add_test(
@@ -477,6 +477,7 @@ function(add_incompatible_codec_result_compile_fail_test TEST_NAME COMPILE_DEFIN
       "-DPASS_REGEX=${PASS_REGEX}"
       -P
       "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
 endfunction()
 
 function(add_dynamic_bounded_size_compile_fail_test TEST_NAME SOURCE_FILE PASS_REGEX)
@@ -509,22 +510,35 @@ function(add_custom_codec_1_compile_fail_test TEST_NAME SOURCE_FILE PASS_REGEX)
       "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 endfunction()
 
-add_incompatible_codec_result_compile_fail_test(
+add_codec_customization_compile_fail_test(
   incompatible_member_encode_result_compile_fails
+  incompatible_codec_result_compile_fail.cc
   CBOR_TAGS_INCOMPATIBLE_MEMBER_ENCODE
   "custom encode/transcode must return a result")
-add_incompatible_codec_result_compile_fail_test(
+add_codec_customization_compile_fail_test(
   incompatible_member_decode_result_compile_fails
+  incompatible_codec_result_compile_fail.cc
   CBOR_TAGS_INCOMPATIBLE_MEMBER_DECODE
   "custom decode/transcode must return a result")
-add_incompatible_codec_result_compile_fail_test(
+add_codec_customization_compile_fail_test(
   incompatible_free_encode_result_compile_fails
+  incompatible_codec_result_compile_fail.cc
   CBOR_TAGS_INCOMPATIBLE_FREE_ENCODE
   "custom encode/transcode must return a result")
-add_incompatible_codec_result_compile_fail_test(
+add_codec_customization_compile_fail_test(
   incompatible_free_decode_result_compile_fails
+  incompatible_codec_result_compile_fail.cc
   CBOR_TAGS_INCOMPATIBLE_FREE_DECODE
   "custom decode/transcode must return a result")
+
+foreach(DIRECTION IN ITEMS encode decode)
+  string(TOUPPER "${DIRECTION}" MODE)
+  add_codec_customization_compile_fail_test(
+    ambiguous_${DIRECTION}_hooks_compile_fails
+    ambiguous_codec_compile_fail.cc
+    CBOR_TAGS_AMBIGUOUS_${MODE}
+    "provide exactly one ${DIRECTION} or transcode customization")
+endforeach()
 
 add_dynamic_bounded_size_compile_fail_test(
   dynamic_bounded_size_cddl_compile_fails
