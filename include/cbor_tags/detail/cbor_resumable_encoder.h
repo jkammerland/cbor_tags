@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <limits>
 #include <tuple>
-#include <vector>
 
 namespace cbor::tags::detail {
 
@@ -28,7 +27,8 @@ __declspec(noinline) inline status_code resumable_encode_exception_status() noex
 #endif
 
 // Only exact bounded built-in adapters need the empty-header preflight.
-template <typename Source> inline constexpr bool  resumable_bounded_output_buffer                         = false;
+template <typename Source> inline constexpr bool resumable_bounded_output_buffer = false;
+
 template <typename Storage> inline constexpr bool resumable_bounded_output_buffer<output_buffer<Storage>> = !GrowableOutputStorage<Storage>;
 
 // The bounded leaf loop shares the ordinary encoder's cursor. Only its unsigned
@@ -88,18 +88,19 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     static constexpr resume_state waiting_state = resume_state::need_output;
 
     resumable_encode_context(Source &source, resume_control &control) : source_(source), control_(control), encoder_(source) {
-        // What is in the buffer by now is somebody else's, an ordinary
-        // encoder's say. A retry of this operation goes back to here, not over it
+        // A retry must preserve bytes written before this operation.
         source_.commit();
     }
 
-    // Hooks compose values through operator() or retry a complete codec call.
+    /** Composes complete items in order. Await the result before continuing the hook. */
     template <typename... T> resumable<status_code> operator()(T &&...value) {
         return arguments(std::tuple<T...>{std::forward<T>(value)...});
     }
 
-    // A complete normal call is the retry boundary, including nested customizations.
-    // Its writes stay tentative until the whole call succeeds.
+    /**
+     * Retries an ordinary encode call, including nested customizations.
+     * Writes stay tentative until the complete call succeeds.
+     */
     template <typename T> resumable<status_code> retry(T &value) {
         static_assert(resumable_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>(),
                       "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
@@ -111,12 +112,17 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
   private:
     // Other library code uses these through resumable_context_access
-    Source     &source() noexcept { return source_; }
+    Source &source() noexcept { return source_; }
+
     std::size_t offset() const { return source_.committed_position().offset(); }
-    auto        remaining_output() const { return source_.remaining_output(); }
-    auto        wait() noexcept { return control_.wait(); }
-    void        commit() { source_.commit(); }
-    void        rollback() { source_.restore(source_.committed_position()); }
+
+    auto remaining_output() const { return source_.remaining_output(); }
+
+    auto wait() noexcept { return control_.wait(); }
+
+    void commit() { source_.commit(); }
+
+    void rollback() { source_.restore(source_.committed_position()); }
 
     // Payload chunks commit independently, so a long string never has to fit in
     // one output window. Contiguous ranges keep the source's bulk-write path.
@@ -160,11 +166,13 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return resumable_exception_status();
 #endif
         }
+
         assert(count <= bytes.size());
         if (count != 0) {
             commit();
             bytes = bytes.subspan(count);
         }
+
         return bytes.empty() ? status_code::success : status_code::incomplete;
     }
 
@@ -190,12 +198,14 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 encoder_.appender_(source_, *pending);
                 return status_code::success;
             };
+
             const auto status = write_once(write);
             if (status != status_code::success)
                 return status;
             pending.reset();
             ++current;
         }
+
         return status_code::success;
     }
 
@@ -355,6 +365,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     template <explicit_hook_type Kind, typename T> resumable<status_code> explicit_hook(T &value) {
         // Member and ADL hooks keep the ordinary class metadata tag convention.
         // Mixin hooks implement complete items and manage their own tags.
+        check_class_tag_sources<T>();
         if constexpr (IsClassWithTagOverload<std::remove_cvref_t<T>>) {
             auto        tag = get_major_6_tag_from_class(value);
             status_code status;
@@ -381,11 +392,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     template <typename T> static consteval bool hooked() { return explicit_hook_kind<T>() != explicit_hook_type::none || has_mixin<T>(); }
 
-    // A hook that only takes a mutable value is skipped for a const one, and
-    // the bytes would then depend on how the caller passed it. Mixins go
-    // first, so one of those must not leave a const value to the type's own hook.
-    // Only a const value asks. A hook can take whatever it is given, and its
-    // body need not compile for a const value it never gets.
+    // Const arguments must select the same hook as mutable ones. Probe only
+    // for const calls to avoid instantiating an unused const overload.
     template <typename T> static consteval bool const_value_skips_hook() {
         using U = std::remove_cv_t<T>;
         if constexpr (!std::is_const_v<T>)
@@ -394,8 +402,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return (has_mixin<U>() && !has_mixin<T>()) || (hooked<U>() && !hooked<T>());
     }
 
-    // The type has a hook that nothing calls, however the value is passed.
-    // One that runs for a mutable value answers that before a const one is tried.
+    // Diagnose hooks whose signature accepts neither mutable nor const values.
     template <typename U> static consteval bool has_uncalled_hook() {
         if constexpr (hooked<U>())
             return false;
@@ -403,10 +410,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return !hooked<const U>() && HasMismatchedResumableEncodeHook<self_type, U>;
     }
 
-    // The type's own hook would run, and an installed codec has an ordinary
-    // encode for the type. Only looks at the codecs when it has to, a hook must
-    // not make their ordinary overloads instantiate. A value that isn't const
-    // also asks for an encode that only takes a mutable one.
+    // Reject a type hook that would bypass an ordinary codec. Check the hook
+    // first so unused codec bodies with deduced return types remain uninstantiated.
     template <typename T, bool Temporary> static consteval bool own_hook_beats_codec() {
         using U = std::remove_cvref_t<T>;
         if constexpr (has_mixin<T>() || explicit_hook_kind<T>() == explicit_hook_type::none)
@@ -449,11 +454,10 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                      IsMap<U> || IsArray<U> || IsOptional<U> || IsVariant<U> || IsTaggedTuple<U> || IsUntaggedTuple<U> || IsAggregate<U>);
     }
 
-    // The value is written piece by piece, and an ordinary encoder would give
-    // it to a mixin without the codec base. Nobody asks that mixin here, so
-    // the same value would get different bytes.
+    // Structural traversal must not bypass a plain mixin selected by ordinary dispatch.
     template <typename T, bool Temporary> static consteval bool plain_codec_skipped() {
         using U = std::remove_cvref_t<T>;
+
         // A hook must not instantiate the ordinary overloads.
         if constexpr (hooked<T>()) {
             return false;
@@ -480,9 +484,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                       "this type has a resumable encode hook that is never called, an encode member must be const, and every "
                       "hook takes the value as an lvalue and returns resumable<status_code>");
 
-        // Installed codecs first, like the ordinary encoder. One that only has an
-        // ordinary encode for the type would lose to the type's own hook here
-        // and win there, so the same value would get different bytes.
+        // Both modes must agree on whether a mixin or the type owns this item.
         constexpr auto hook = explicit_hook_kind<T>();
         static_assert(!own_hook_beats_codec<T, Temporary>(),
                       "an installed codec defines encode for this type and has no resumable hook, so the type's own hook "
@@ -548,6 +550,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             } else {
                 status = co_await header(count, std::byte{0x80});
             }
+
             if (status != status_code::success)
                 co_return status;
         }
@@ -573,6 +576,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     template <typename T> resumable<status_code> aggregate(T &value) {
         using U = std::remove_cvref_t<T>;
+        check_class_tag_sources<U>();
+
         if constexpr (IsTag<U>)
             return tagged_aggregate(value);
         else
@@ -591,6 +596,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             if (status != status_code::success)
                 co_return status;
         }
+
         co_return co_await group(detail::aggregate_payload<U>(values));
     }
 
@@ -666,6 +672,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             if (status != status_code::success)
                 co_return status;
         }
+
         co_return status_code::success;
     }
 
@@ -692,6 +699,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 if (named_key_matches_fixed_member<Root>(std::string_view{pair_first(entry)}))
                     return true;
             }
+
             return false;
         } else
             return false;
@@ -807,6 +815,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     status_code leaf_window(Iterator &current, const Sentinel &last, std::span<std::byte> window) {
         resumable_leaf_encoder<Options> contiguous(window);
         constexpr auto                  maximum_size = resumable_leaf_encode_size<std::iter_value_t<Iterator>>();
+
         // A local boundary cannot be changed by writes through the output span.
         const auto window_last = last;
         assert(window.size() >= maximum_size);
@@ -854,9 +863,11 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 // cross already supplied chunks before returning to the span loop.
                 status = segmented_leaf_elements(current, last, [first = true]() mutable { return std::exchange(first, false); });
             }
+
             if (status != status_code::success)
                 return status;
         }
+
         return status_code::success;
     }
 
@@ -878,6 +889,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 } catch (const encode_status_exception &error) { status = error.status; } catch (...) {
                     status = resumable_exception_status();
                 }
+
                 resumable_source_access::consume_window(source_, completed);
             } else {
                 auto completed = source_.position();
@@ -888,12 +900,15 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 } catch (const encode_status_exception &error) { status = error.status; } catch (...) {
                     status = resumable_exception_status();
                 }
+
                 source_.restore(completed);
             }
+
             commit();
             if (status != status_code::success)
                 return status;
         }
+
         return status_code::success;
     }
 
@@ -927,6 +942,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                         co_return status;
                     break;
                 }
+
                 co_await wait();
             }
         } else if constexpr (!Map && has_builtin_leaf_elements<Range>()) {
@@ -939,6 +955,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                         co_return status;
                     break;
                 }
+
                 co_await wait();
             }
         } else {
@@ -961,10 +978,12 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                     auto materialized = static_cast<value_type>(std::forward<decltype(element)>(element));
                     status            = co_await item<true>(materialized);
                 }
+
                 if (status != status_code::success)
                     co_return status;
             }
         }
+
         if (indefinite)
             co_return co_await byte(std::byte{0xff});
         co_return status_code::success;
@@ -1001,24 +1020,16 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             if (status != status_code::success)
                 co_return status;
 
-            // Consume single-pass ranges once, retaining just one declared chunk.
-            std::vector<std::byte> chunk;
-            chunk.reserve(chunk_size);
-            auto       current = std::ranges::begin(range);
-            const auto end     = std::ranges::end(range);
-            while (current != end) {
-                chunk.clear();
-                while (current != end && chunk.size() != chunk_size) {
-                    chunk.push_back(static_cast<std::byte>(*current));
-                    ++current;
-                }
-                status = co_await header(chunk.size(), major);
+            string_range_chunks<std::byte, Range> chunks{range, chunk_size, major};
+            while (chunks.next()) {
+                status = co_await header(chunks.bytes.size(), major);
                 if (status != status_code::success)
                     co_return status;
-                status = co_await payload(chunk);
+                status = co_await payload(chunks.bytes);
                 if (status != status_code::success)
                     co_return status;
             }
+
             co_return co_await byte(std::byte{0xff});
         }
     }

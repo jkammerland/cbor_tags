@@ -461,6 +461,10 @@ if(NOT CBOR_TAGS_USE_STD_REFLECTION AND NOT CBOR_TAGS_USE_BOOST_PFR_NAMES)
   add_reflection_compile_fail_test(
     reflection_generated_range_overflow_compile_fails
     reflection_generated_range_overflow_compile_fail.cc)
+
+  # This 25-member fixture exercises the checked-in 24-member limit even
+  # when the build generates a larger range for other consumers.
+  target_include_directories(reflection_generated_range_overflow_compile_fails BEFORE PRIVATE "${PROJECT_SOURCE_DIR}/../include")
 endif()
 
 function(add_codec_customization_compile_fail_test TEST_NAME SOURCE_FILE COMPILE_DEFINITION PASS_REGEX)
@@ -538,6 +542,15 @@ foreach(DIRECTION IN ITEMS encode decode)
     ambiguous_codec_compile_fail.cc
     CBOR_TAGS_AMBIGUOUS_${MODE}
     "provide exactly one ${DIRECTION} or transcode customization")
+endforeach()
+
+foreach(CASE IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE REFLECTED VARIANT CDDL CUSTOM_1)
+  string(TOLOWER "ambiguous_tag_${CASE}_compile_fails" TEST_NAME)
+  add_codec_customization_compile_fail_test(
+    ${TEST_NAME}
+    ambiguous_tag_compile_fail.cc
+    CBOR_TAGS_AMBIGUOUS_TAG_${CASE}
+    "provide at most one cbor_tag source")
 endforeach()
 
 add_dynamic_bounded_size_compile_fail_test(

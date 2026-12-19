@@ -188,13 +188,13 @@ class basic_byte_segments {
     explicit basic_byte_segments(storage_type storage) : storage_(std::move(storage)), segments_(storage_.make_container()) {}
 
     void reserve_segments(std::size_t count) {
-        if constexpr (requires { segments_.reserve(count); }) {
+        if constexpr (can_reserve_segments) {
             segments_.reserve(count);
         }
     }
 
     void reserve_owned_bytes(std::size_t count) {
-        if constexpr (requires(storage_type &storage) { storage.reserve_owned_bytes(count); }) {
+        if constexpr (can_reserve_owned) {
             storage_.reserve_owned_bytes(count);
         }
     }
@@ -202,15 +202,11 @@ class basic_byte_segments {
     void reserve(std::size_t count) { reserve_segments(count); }
 
     void append_owned(std::span<const std::byte> bytes) {
-        if constexpr (requires(storage_type &storage, container_type &segments) {
-                          { storage.try_append_owned(segments, bytes) } -> std::convertible_to<bool>;
-                      }) {
+        if constexpr (can_try_append_owned) {
             if (storage_.try_append_owned(segments_, bytes)) {
                 return;
             }
-        } else if constexpr (requires(storage_type &storage, container_type &segments) {
-                                 { storage.append_owned(segments, bytes) } -> std::same_as<void>;
-                             }) {
+        } else if constexpr (can_append_owned) {
             storage_.append_owned(segments_, bytes);
             return;
         } else {
@@ -265,10 +261,26 @@ class basic_byte_segments {
     }
 
   private:
+    // Keep storage probes in class scope so a storage policy can grant friend access.
+    static constexpr bool can_reserve_segments = requires(container_type &segments, std::size_t count) { segments.reserve(count); };
+
+    static constexpr bool can_reserve_owned = requires(storage_type &storage, std::size_t count) { storage.reserve_owned_bytes(count); };
+
+    static constexpr bool can_try_append_owned =
+        requires(storage_type &storage, container_type &segments, std::span<const std::byte> bytes) {
+            { storage.try_append_owned(segments, bytes) } -> std::convertible_to<bool>;
+        };
+
+    static constexpr bool can_append_owned = requires(storage_type &storage, container_type &segments, std::span<const std::byte> bytes) {
+        { storage.append_owned(segments, bytes) } -> std::same_as<void>;
+    };
+
+    static constexpr bool can_extend_segment = requires(segment_type &segment, std::span<const std::byte> bytes) {
+        { segment.append_owned(bytes) } -> std::convertible_to<bool>;
+    };
+
     bool try_append_to_last_owned_segment(std::span<const std::byte> bytes) {
-        if constexpr (requires(segment_type &segment) {
-                          { segment.append_owned(bytes) } -> std::convertible_to<bool>;
-                      }) {
+        if constexpr (can_extend_segment) {
             if (!segments_.empty() && segments_.back().append_owned(bytes)) {
                 return true;
             }
@@ -414,12 +426,15 @@ template <typename Storage> struct appender<basic_byte_segments<Storage>, false>
     void append_borrowed(segments_type &segments, std::span<const std::byte> values) { segments.append_borrowed(values); }
 };
 
+template <typename Encoder, typename Bytes>
+concept CanAppendSegments = requires(Encoder &enc, Bytes &bytes) {
+    enc.appender_.append_borrowed(enc.data_, bytes);
+    enc.appender_.append_owned(enc.data_, bytes);
+};
+
 template <typename Encoder, typename Segment> void append_segment_to_encoder(Encoder &enc, const Segment &segment) {
     const auto bytes = segment.bytes();
-    if constexpr (requires {
-                      enc.appender_.append_borrowed(enc.data_, bytes);
-                      enc.appender_.append_owned(enc.data_, bytes);
-                  }) {
+    if constexpr (CanAppendSegments<Encoder, decltype(bytes)>) {
         if (segment.is_borrowed()) {
             enc.appender_.append_borrowed(enc.data_, bytes);
         } else {
@@ -579,9 +594,7 @@ template <CborAppendOutputBuffer OutputBuffer, typename RawView>
     requires IsEncodedItemView<RawView>
 constexpr void append_encoded_segments(OutputBuffer &output, const RawView &view) {
     using output_byte = typename std::remove_cvref_t<OutputBuffer>::value_type;
-    if constexpr (requires {
-                      { view.span() } -> std::same_as<std::span<const std::byte>>;
-                  }) {
+    if constexpr (detail::ByteSpanProvider<const RawView>) {
         detail::append_segment_bytes(output, view.span());
     } else {
         for (auto byte : view.bytes()) {
@@ -600,8 +613,11 @@ concept ByteSegmentsOutputBuffer = CborSegmentOutputBuffer<T> && requires(T &seg
     segments.append_borrowed(bytes);
 };
 
+template <typename Segments>
+concept CanAppendOwnedSegment = requires(Segments &segments, std::span<const std::byte> bytes) { segments.append_owned_segment(bytes); };
+
 template <ByteSegmentsOutputBuffer Segments> void append_owned_segment(Segments &segments, std::span<const std::byte> bytes) {
-    if constexpr (requires { segments.append_owned_segment(bytes); }) {
+    if constexpr (CanAppendOwnedSegment<Segments>) {
         segments.append_owned_segment(bytes);
     } else {
         segments.append_owned(bytes);

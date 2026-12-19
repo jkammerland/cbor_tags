@@ -47,7 +47,7 @@ template <typename T, bool IsArray = IsFixedArray<T>>
 struct appender;
 
 template <typename Value, typename Container> constexpr bool uses_container_allocator_for() {
-    if constexpr (requires(Container &container) { container.get_allocator(); }) {
+    if constexpr (HasAllocator<Container>) {
         using allocator_type = decltype(std::declval<Container &>().get_allocator());
         return std::uses_allocator_v<Value, allocator_type>;
     } else {
@@ -89,7 +89,7 @@ template <typename Value, typename Optional> constexpr Value make_decode_value_f
         static_assert(
             always_false<Value>::value,
             "dynamic_bounded_size requires a preconfigured decode destination; generic optional decoding cannot create its bounds");
-    } else if constexpr (requires(Value &value) { value.get_allocator(); }) {
+    } else if constexpr (HasAllocator<Value>) {
         if (optional) {
             return std::make_from_tuple<Value>(std::uses_allocator_construction_args<Value>(optional->get_allocator()));
         }
@@ -128,7 +128,7 @@ template <typename T> struct appender<T, false> : append_cursor<T> {
 
             const auto current_size = container.size();
             const auto maximum_size = [&]() {
-                if constexpr (requires { container.max_size(); }) {
+                if constexpr (has_max_size) {
                     return container.max_size();
                 } else {
                     return std::numeric_limits<size_type>::max();
@@ -192,7 +192,7 @@ template <typename T> struct appender<T, false> : append_cursor<T> {
         }
         const auto *first = reinterpret_cast<const value_type *>(values.data());
         const auto *last  = reinterpret_cast<const value_type *>(values.data() + values.size());
-        if constexpr (requires { container.insert(container.end(), first, last); }) {
+        if constexpr (can_insert_byte_range) {
             container.insert(container.end(), first, last);
         } else {
             for (const auto value : values) {
@@ -211,10 +211,22 @@ template <typename T> struct appender<T, false> : append_cursor<T> {
     }
 
   private:
+    // A destination can grant the appender access to private insertion and capacity operations.
+    static constexpr bool has_max_size = requires(T &container) { container.max_size(); };
+
+    static constexpr bool can_insert_byte_range =
+        requires(T &container, const value_type *first, const value_type *last) { container.insert(container.end(), first, last); };
+
+    template <typename Value>
+    static constexpr bool can_push_back = requires(T &container, Value &&value) { container.push_back(std::forward<Value>(value)); };
+
+    template <typename Value>
+    static constexpr bool can_insert = requires(T &container, Value &&value) { container.insert(std::forward<Value>(value)); };
+
     template <typename Value> constexpr void append_value(T &container, Value &&value) {
-        if constexpr (requires { container.push_back(std::forward<Value>(value)); }) {
+        if constexpr (can_push_back<Value>) {
             container.push_back(std::forward<Value>(value));
-        } else if constexpr (requires { container.insert(std::forward<Value>(value)); }) {
+        } else if constexpr (can_insert<Value>) {
             container.insert(std::forward<Value>(value));
         } else {
             // Find the end of a prepopulated singly linked destination once.
@@ -293,14 +305,21 @@ template <std::ranges::contiguous_range R>
     return std::as_bytes(values);
 }
 
+template <typename R>
+concept ByteSpanProvider = requires(R &range) {
+    { range.span() } -> std::same_as<std::span<const std::byte>>;
+};
+
+template <typename Encoder, typename R>
+concept CanBorrowByteRange =
+    requires(Encoder &enc, R &&range) { enc.appender_.append_borrowed(enc.data_, detail::as_byte_span(std::forward<R>(range))); };
+
 template <typename Appender, typename OutputBuffer, typename R>
     requires ByteLikeRange<R>
 constexpr void append_byte_range(Appender &appender, OutputBuffer &output, R &&range) {
     using output_byte = typename std::remove_cvref_t<OutputBuffer>::value_type;
 
-    if constexpr (requires {
-                      { range.span() } -> std::same_as<std::span<const std::byte>>;
-                  }) {
+    if constexpr (ByteSpanProvider<R>) {
         appender(output, range.span());
     } else if constexpr (std::ranges::contiguous_range<R> && std::ranges::sized_range<R>) {
         appender(output, as_byte_span(std::forward<R>(range)));
@@ -317,7 +336,7 @@ template <typename T, bool IsContiguous = IsContiguous<T>>
     requires CborInputBuffer<T>
 struct reader;
 
-template <typename T, bool HasNestedSize = requires { typename std::remove_cvref_t<T>::size_type; },
+template <typename T, bool HasNestedSize = HasSizeType<std::remove_cvref_t<T>>,
           bool IsSizedRange = std::ranges::sized_range<const std::remove_cvref_t<T>>>
 struct reader_size_type {
     using type = std::size_t;
@@ -513,6 +532,8 @@ template <typename Record> inline constexpr bool aggregate_has_tag_field = IsTag
 // An inline tag is metadata on the type. Only a tag stored in the record
 // occupies an element of the reflected tuple.
 template <typename Record, typename Tuple> constexpr decltype(auto) aggregate_payload(Tuple &fields) {
+    check_class_tag_sources<Record>();
+
     if constexpr (aggregate_has_tag_field<Record>)
         return detail::tuple_tail(fields);
     else
@@ -537,7 +558,7 @@ template <typename T> inline constexpr bool   is_customization_tag_wrapper_v    
 template <IsUnsigned T> inline constexpr bool is_customization_tag_wrapper_v<dynamic_tag<T>> = true;
 
 template <typename T> static constexpr auto get_major_6_tag_from_class(const T &t) {
-    // static_assert(IsClassWithTagOverload<T>, "T must be a class with tag overload");
+    check_class_tag_sources<T>();
 
     if constexpr (HasTagMember<T>) {
         return Access::cbor_tag(t);
@@ -547,12 +568,12 @@ template <typename T> static constexpr auto get_major_6_tag_from_class(const T &
         return cbor_tag(t);
     } else {
         return -1;
-        // return detail::FalseType{}; // This doesn't work so well across compilers
     }
 }
 
 template <typename T> static constexpr auto get_major_6_tag_from_class() {
-    // static_assert(IsClassWithTagOverload<T>, "T must be a class with tag overload");
+    check_class_tag_sources<T>();
+
     if constexpr (HasTagMember<T>) {
         return Access::cbor_tag<T>();
     } else if constexpr (HasTagNonConstructible<T>) {
@@ -566,11 +587,12 @@ template <typename T> static constexpr auto get_major_6_tag_from_class() {
         }
     } else {
         return -1;
-        // return detail::FalseType{}; // This doesn't work so well across compilers
     }
 }
 
 template <typename T> static constexpr auto get_tag_from_any() {
+    check_class_tag_sources<T>();
+
     if constexpr (HasInlineTag<T> || is_static_tag_t<T>::value)
         return T::cbor_tag;
     else if constexpr (HasStaticTag<T> || HasDynamicTag<T>)

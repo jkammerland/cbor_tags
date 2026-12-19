@@ -381,4 +381,44 @@ TEST_CASE("Lazy tag range benchmarks") {
     });
 }
 
+TEST_CASE("lazy tag full traversal benchmarks") {
+    ankerl::nanobench::Bench bench;
+    configure(bench, "lazy tag full traversal");
+
+    // Keep the number of array elements fixed across chains and siblings.
+    auto measure = [&](std::size_t depth, std::size_t siblings) {
+        std::vector<std::byte> buffer;
+        auto                   enc = make_encoder(buffer);
+        const std::vector<int> values(1024 / siblings, 1);
+        for (std::size_t i = 0; i < siblings; ++i) {
+            for (std::size_t n = 0; n < depth; ++n) {
+                REQUIRE(enc(static_tag<100>{}));
+            }
+            REQUIRE(enc(values));
+        }
+
+        auto scan = [&] {
+            auto        view = find_tags<100>(buffer);
+            std::size_t count{};
+            for (const auto &match : view) {
+                ankerl::nanobench::doNotOptimizeAway(match);
+                ++count;
+            }
+            return std::pair{count, view.status()};
+        };
+
+        const auto [count, status] = scan();
+        REQUIRE_EQ(count, depth * siblings);
+        REQUIRE_EQ(status, status_code::success);
+
+        const auto name = "arrays " + std::to_string(siblings) + ", tag depth " + std::to_string(depth);
+        bench.run(name, [&] { ankerl::nanobench::doNotOptimizeAway(scan()); });
+    };
+
+    measure(1, 1);
+    measure(8, 1);
+    measure(32, 1);
+    measure(1, 32);
+}
+
 int main(int argc, char **argv) { return doctest::Context(argc, argv).run(); }

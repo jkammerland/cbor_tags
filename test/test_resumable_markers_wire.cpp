@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -36,15 +37,157 @@ template <typename Self> struct explicit_tokens : ct::codec::decoder_base<Self> 
     ct::status_code decode(ct::as_bstr_any &) { return ct::status_code::unsupported_operation; }
     ct::status_code decode(ct::as_tag_any &) { return ct::status_code::unsupported_operation; }
     ct::status_code decode(ct::indefinite_break &) { return ct::status_code::unsupported_operation; }
+
+    ct::status_code decode(ct::static_tag<100>) { return ct::status_code::unsupported_operation; }
+
+    ct::status_code decode(ct::dynamic_tag<std::uint64_t> &) { return ct::status_code::unsupported_operation; }
 };
 
 // A container must compile even when its header codec has no retry declaration.
 template <typename Self> struct non_retrying_tokens : explicit_tokens<Self> {};
 
+// A variant has already read the number when it selects a tag token.
+template <typename Self> struct reject_tag_header : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code decode(ct::static_tag<100> &, ct::major_type, std::byte) { return ct::status_code::unsupported_operation; }
+};
+
+// A non-aggregate with only a header codec still needs the ordinary forwarding path.
+struct header_record {
+    static constexpr std::uint64_t cbor_tag = 100;
+    int                            value;
+
+    explicit header_record(int n = 0) : value(n) {}
+
+    bool operator==(const header_record &) const = default;
+};
+
+template <typename Self> struct record_header_codec : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code decode(header_record &record, ct::major_type major, std::byte info) {
+        auto      &decoder = static_cast<Self &>(*this);
+        const auto status  = decoder.decode(ct::static_tag<101>{}, major, info);
+        if (status != ct::status_code::success)
+            return status;
+
+        return decoder.decode(record.value);
+    }
+};
+
+// Only the matching argument category accepts tag 101 instead of 100.
+template <typename Self, typename Argument> struct remap_tag : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code decode(Argument) { return static_cast<Self &>(*this).decode(ct::static_tag<101>{}); }
+};
+
+template <typename Self> using lvalue_tag = remap_tag<Self, ct::static_tag<100> &>;
+
+template <typename Self> using temporary_tag = remap_tag<Self, ct::static_tag<100> &&>;
+
+// These overloads have no retry declaration because the opposite argument
+// category must never call them.
+template <typename Self> struct undeclared_lvalue_tag : lvalue_tag<Self> {};
+
+template <typename Self> struct undeclared_temporary_tag : temporary_tag<Self> {};
+
 struct reading {
     static constexpr std::uint64_t cbor_tag = 100;
     int                            value{};
     bool                           operator==(const reading &) const = default;
+};
+
+template <typename Self> struct optional_hook : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    // Looking up the unused ordinary overload would instantiate its deduced body.
+    auto decode(std::optional<reading> &value) { return static_cast<Self &>(*this).ordinary_overload_must_not_be_instantiated(value); }
+
+    ct::resumable<ct::status_code> resumable_decode(std::optional<reading> &value) {
+        reading    decoded;
+        const auto status = co_await static_cast<Self &>(*this)(decoded);
+        if (status == ct::status_code::success)
+            value = decoded;
+
+        co_return status;
+    }
+};
+
+struct second_reading {
+    static constexpr std::uint64_t cbor_tag = 101;
+    int                            value{};
+
+    bool operator==(const second_reading &) const = default;
+};
+
+using nested_reading = std::variant<reading, int>;
+
+// A whole-item codec can run out of input before it sees a tag mismatch.
+template <typename Self> struct late_check : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code decode(nested_reading &) { return ct::status_code::unsupported_operation; }
+
+    ct::status_code decode(reading &record) { return read(record); }
+
+    ct::status_code decode(second_reading &record) { return read(record); }
+
+    template <typename Record> ct::status_code read(Record &record) {
+        ct::as_tag_any tag{};
+        int            payload{};
+        const auto     result = static_cast<Self &>(*this)(tag, payload);
+        if (!result)
+            return result.error();
+        if (tag.tag != Record::cbor_tag)
+            return ct::status_code::no_match_for_tag;
+
+        record.value = payload;
+        return ct::status_code::success;
+    }
+};
+
+struct tagged_field {
+    ct::static_tag<100> cbor_tag;
+    int                 value{};
+
+    bool operator==(const tagged_field &) const = default;
+};
+
+struct hooked_reading {
+    ct::static_tag<100> cbor_tag;
+    int                 value{};
+
+    bool operator==(const hooked_reading &) const = default;
+
+    template <typename Decoder> auto decode(Decoder &decoder) { return decoder(value); }
+
+    template <typename Decoder> ct::resumable<ct::status_code> resumable_decode(Decoder &decoder) { co_return co_await decoder(value); }
+};
+
+struct class_record {
+    static constexpr std::uint64_t cbor_tag = 100;
+    int                            value{};
+
+    bool operator==(const class_record &) const = default;
+
+    template <typename Decoder> auto decode(Decoder &decoder) { return decoder(value); }
+};
+
+template <typename Self> struct direct_record : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code decode(class_record &record) {
+        auto      &decoder = static_cast<Self &>(*this);
+        int        value{};
+        const auto result = decoder(ct::static_tag<100>{}, value);
+        if (!result)
+            return result.error();
+
+        record.value = value + 10;
+        return ct::status_code::success;
+    }
 };
 
 struct named_value {
@@ -57,15 +200,36 @@ namespace cbor::tags {
 template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::explicit_tokens<Self>> {
     static constexpr bool decode = true;
 };
+
+template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::late_check<Self>> {
+    static constexpr bool decode = true;
+};
+
+template <> struct resumable_retry_traits<marker_test::class_record> {
+    static constexpr bool decode = true;
+};
+
+template <typename Self> struct resumable_retry_traits<marker_test::class_record, marker_test::direct_record<Self>> {
+    static constexpr bool decode = true;
+};
+
+template <typename Self> struct resumable_retry_traits<marker_test::header_record, marker_test::record_header_codec<Self>> {
+    static constexpr bool decode = true;
+};
+
+template <typename Self, typename Argument> struct resumable_retry_traits<static_tag<100>, marker_test::remap_tag<Self, Argument>> {
+    static constexpr bool decode = true;
+};
 } // namespace cbor::tags
 
 namespace {
 using marker_test::explicit_tokens;
 
-template <typename T> void check_marker_splits(std::string_view hex, const T &expected, T initial = {}) {
+template <typename T, template <typename> typename Codec = explicit_tokens>
+void check_marker_splits(std::string_view hex, const T &expected, T initial = {}) {
     const auto wire     = to_bytes(hex);
     auto       ordinary = initial;
-    REQUIRE(ct::make_decoder<explicit_tokens>(wire)(ordinary));
+    REQUIRE(ct::make_decoder<Codec>(wire)(ordinary));
     CHECK(ordinary == expected);
 
     for (std::size_t split = 0; split <= wire.size(); ++split) {
@@ -73,7 +237,7 @@ template <typename T> void check_marker_splits(std::string_view hex, const T &ex
         CAPTURE(split);
         auto                                  actual = initial;
         std::list<std::span<const std::byte>> input{std::span{wire}.first(split)};
-        auto                                  decoder   = ct::make_resumable_decoder<explicit_tokens>(input);
+        auto                                  decoder   = ct::make_resumable_decoder<Codec>(input);
         auto                                  operation = decoder(actual);
         if (split != wire.size()) {
             REQUIRE_FALSE(operation.done());
@@ -85,6 +249,35 @@ template <typename T> void check_marker_splits(std::string_view hex, const T &ex
         REQUIRE(operation.result());
         CHECK(*operation.result() == wire.size());
         CHECK(actual == expected);
+    }
+}
+
+template <typename T, template <typename> typename Codec = explicit_tokens>
+void check_tag_mismatch(std::string_view hex, ct::status_code expected) {
+    const auto wire = to_bytes(hex);
+    T          ordinary{};
+    const auto result = ct::make_decoder<Codec>(wire)(ordinary);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error() == expected);
+
+    for (std::size_t split = 0; split <= wire.size(); ++split) {
+        CAPTURE(hex);
+        CAPTURE(split);
+
+        T                                     actual{};
+        std::list<std::span<const std::byte>> input{std::span{wire}.first(split)};
+        auto                                  decoder   = ct::make_resumable_decoder<Codec>(input);
+        auto                                  operation = decoder(actual);
+        if (split != wire.size()) {
+            REQUIRE_FALSE(operation.done());
+            input.emplace_back(std::span{wire}.subspan(split));
+            operation.resume();
+        }
+
+        REQUIRE(operation.done());
+        REQUIRE_FALSE(operation.result());
+        CHECK(operation.result().error() == expected);
+        CHECK(operation.committed_bytes() == 0);
     }
 }
 } // namespace
@@ -151,6 +344,134 @@ TEST_SUITE("cbor_wire/resumable") {
     TEST_CASE("variant lookahead does not decode an explicit tag header") {
         using choice = std::variant<marker_test::reading, int>;
         check_marker_splits<choice>("d86407", marker_test::reading{7}, 42);
+    }
+
+    TEST_CASE("tagged tuples and records after a header compare the tag number directly") {
+        using namespace marker_test;
+        using dynamic_tuple = std::tuple<ct::dynamic_tag<std::uint64_t>, int>;
+
+        check_marker_splits<std::tuple<ct::static_tag<100>, int>, non_retrying_tokens>("d86407", {ct::static_tag<100>{}, 7});
+        check_marker_splits<dynamic_tuple>("d86407", {{100}, 7}, {{100}, 0});
+
+        check_marker_splits<std::optional<reading>>("d86407", reading{7});
+        check_marker_splits<std::optional<tagged_field>>("d86407", tagged_field{{}, 7});
+        check_marker_splits<std::variant<tagged_field, int>>("d86407", tagged_field{{}, 7}, 42);
+        check_marker_splits<std::variant<hooked_reading, int>>("d86407", hooked_reading{{}, 7}, 42);
+    }
+
+    TEST_CASE("a variant passes the tag through an optional to a record with its own hook") {
+        using record = marker_test::hooked_reading;
+        using choice = std::variant<std::optional<record>, int>;
+
+        check_marker_splits<choice>("d86407", std::optional{record{{}, 7}}, 42);
+        check_marker_splits<choice>("f6", std::optional<record>{}, 42);
+    }
+
+    TEST_CASE("direct records dispatch inline tags as temporaries and tag fields as lvalues") {
+        using namespace marker_test;
+
+        check_marker_splits<reading, lvalue_tag>("d86407", reading{7});
+        check_marker_splits<reading, temporary_tag>("d86507", reading{7});
+
+        check_marker_splits<tagged_field, lvalue_tag>("d86507", tagged_field{{}, 7});
+        check_marker_splits<tagged_field, temporary_tag>("d86407", tagged_field{{}, 7});
+        check_marker_splits<ct::static_tag<100>, lvalue_tag>("d865", {});
+        check_marker_splits<ct::static_tag<100>, temporary_tag>("d864", {});
+    }
+
+    TEST_CASE("tag retries ignore inactive reference categories") {
+        using namespace marker_test;
+        check_marker_splits<reading, undeclared_lvalue_tag>("d86407", reading{7});
+        check_marker_splits<tagged_field, undeclared_temporary_tag>("d86407", tagged_field{{}, 7});
+    }
+
+    TEST_CASE("a static tag alternative bypasses the header overload and honors a direct codec") {
+        using tag    = ct::static_tag<100>;
+        using choice = std::variant<tag, int>;
+
+        check_marker_splits<choice, marker_test::reject_tag_header>("d864", tag{}, 42);
+        check_marker_splits<choice, marker_test::lvalue_tag>("d865", tag{}, 42);
+        check_tag_mismatch<choice, marker_test::lvalue_tag>("d864", ct::status_code::no_match_in_variant_on_buffer);
+    }
+
+    TEST_CASE("variant selection skips the ordinary overload of an optional with a resumable hook") {
+        using record    = marker_test::reading;
+        using choice    = std::variant<std::optional<record>, int>;
+        const auto wire = to_bytes("d86407");
+
+        for (std::size_t split = 0; split <= wire.size(); ++split) {
+            CAPTURE(split);
+            std::list<std::span<const std::byte>> input{std::span{wire}.first(split)};
+            choice                                decoded{42};
+            auto                                  decoder   = ct::make_resumable_decoder<marker_test::optional_hook>(input);
+            auto                                  operation = decoder(decoded);
+
+            if (split != wire.size()) {
+                REQUIRE_FALSE(operation.done());
+                input.emplace_back(std::span{wire}.subspan(split));
+                operation.resume();
+            }
+
+            REQUIRE(operation.done());
+            REQUIRE(operation.result());
+            CHECK(*operation.result() == wire.size());
+            CHECK(decoded == choice{record{7}});
+        }
+    }
+
+    TEST_CASE("a direct codec takes priority over automatic class tagging inside wrappers") {
+        using record = marker_test::class_record;
+        using choice = std::variant<record, int>;
+        check_marker_splits<choice, marker_test::direct_record>("d86407", record{17}, 42);
+        check_marker_splits<std::optional<record>, marker_test::direct_record>("d86407", record{17});
+    }
+
+    TEST_CASE("a tagged alternative without a number overload reaches its header codec") {
+        using record = marker_test::header_record;
+        using choice = std::variant<record, int>;
+        check_marker_splits<choice, marker_test::record_header_codec>("d86507", record{7}, 42);
+
+        using wrapped = std::variant<std::optional<record>, int>;
+        check_marker_splits<wrapped, marker_test::record_header_codec>("d86507", std::optional{record{7}}, 42);
+    }
+
+    TEST_CASE("an incomplete codec candidate cannot delay a complete tag alternative") {
+        using record = marker_test::reading;
+        using other  = ct::static_tag<102>;
+        using choice = std::variant<record, other>;
+        check_marker_splits<choice, marker_test::late_check>("d866", other{});
+        check_marker_splits<choice, marker_test::late_check>("d86407", record{7});
+    }
+
+    TEST_CASE("optional and nested variants defer a speculative wait to the outer choice") {
+        using record   = marker_test::reading;
+        using other    = ct::static_tag<102>;
+        using optional = std::variant<std::optional<record>, other>;
+        using nested   = std::variant<marker_test::nested_reading, other>;
+        check_marker_splits<optional, marker_test::late_check>("d866", other{});
+        check_marker_splits<nested, marker_test::late_check>("d866", other{});
+        check_marker_splits<nested, marker_test::late_check>("d86407", marker_test::nested_reading{record{7}});
+    }
+
+    TEST_CASE("one resume retries all incomplete tag candidates in declaration order") {
+        using choice = std::variant<marker_test::reading, marker_test::second_reading>;
+        check_marker_splits<choice, marker_test::late_check>("d86407", marker_test::reading{7});
+        check_marker_splits<choice, marker_test::late_check>("d86508", marker_test::second_reading{8});
+    }
+
+    TEST_CASE("a remapping tag codec can decline a later alternative without consuming its tag") {
+        using other  = ct::static_tag<102>;
+        using choice = std::variant<ct::static_tag<100>, other>;
+        check_marker_splits<choice, marker_test::lvalue_tag>("d866", other{});
+    }
+
+    TEST_CASE("structural tag mismatches preserve the ordinary decoder status") {
+        using tuple = std::tuple<ct::static_tag<100>, int>;
+
+        check_tag_mismatch<tuple>("07", ct::status_code::no_match_for_tag_on_buffer);
+        check_tag_mismatch<tuple>("d865", ct::status_code::no_match_for_tag);
+        check_tag_mismatch<std::optional<marker_test::reading>>("d865", ct::status_code::no_match_for_tag);
+        check_tag_mismatch<std::variant<marker_test::reading, int>>("d865", ct::status_code::no_match_in_variant_on_buffer);
     }
 
     TEST_CASE("sink headers and indefinite delimiters bypass explicit token codecs") {

@@ -1115,15 +1115,35 @@ TEST_SUITE("Classes") {
 struct TrulyTagged4 {
     static constexpr uint64_t cbor_tag = 5u;
 };
+
+struct external_tags {};
+
+constexpr auto cbor_tag(const external_tags &) { return static_tag<5>{}; }
+
+struct three_tags {
+    static constexpr std::uint64_t cbor_tag = 5;
+};
+
+constexpr auto cbor_tag(const three_tags &) { return static_tag<6>{}; }
+
 namespace cbor::tags {
+
 template <> constexpr auto cbor_tag<TrulyTagged4>() { return static_tag<5u>{}; }
+
+template <> constexpr auto cbor_tag<external_tags>() { return static_tag<6>{}; }
+
+template <> constexpr auto cbor_tag<three_tags>() { return static_tag<7>{}; }
+
 } // namespace cbor::tags
 
-TEST_CASE("Is tagged negative, dual tagged") {
-    static_assert(!HasTagFreeFunction<TrulyTagged4>);
+TEST_CASE("multiple tag sources are ambiguous even when the numbers agree") {
+    static_assert(HasTagMember<TrulyTagged4> && HasTagNonConstructible<TrulyTagged4> && !HasTagFreeFunction<TrulyTagged4>);
     static_assert(!IsClassWithTagOverload<TrulyTagged4>);
-    static_assert(!IsClassWithTagOverload<TrulyTagged4>);
+    static_assert(!IsClassWithTagOverload<const TrulyTagged4>);
 
-    // This one should still be true
-    static_assert(HasTagNonConstructible<TrulyTagged4>);
+    static_assert(!HasTagMember<external_tags> && HasTagFreeFunction<external_tags> && HasTagNonConstructible<external_tags>);
+    static_assert(!IsClassWithTagOverload<external_tags>);
+
+    static_assert(HasTagMember<three_tags> && HasTagFreeFunction<three_tags> && HasTagNonConstructible<three_tags>);
+    static_assert(!IsClassWithTagOverload<three_tags>);
 }

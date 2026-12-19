@@ -8,7 +8,9 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <ranges>
+#include <type_traits>
 
 namespace cbor::tags::detail {
 
@@ -37,6 +39,11 @@ struct cbor_item_reader {
     }
 
     template <typename Iterator> static bool advance_bytes(Iterator &cursor, Iterator end, std::uint64_t length, status_code &status) {
+        return advance_payload(cursor, end, length, status);
+    }
+
+    // Keep the remaining length when a fragmented payload runs out of input.
+    template <typename Iterator> static bool advance_payload(Iterator &cursor, Iterator end, std::uint64_t &length, status_code &status) {
         if constexpr (std::random_access_iterator<Iterator>) {
             const auto remaining = end - cursor;
             if (remaining < 0) {
@@ -49,15 +56,17 @@ struct cbor_item_reader {
                 return false;
             }
             cursor += static_cast<std::iter_difference_t<Iterator>>(length);
+            length = 0;
             return true;
         }
 
-        for (std::uint64_t index = 0; index < length; ++index) {
+        while (length != 0) {
             if (cursor == end) {
                 status = status_code::incomplete;
                 return false;
             }
             ++cursor;
+            --length;
         }
         return true;
     }
@@ -124,6 +133,13 @@ template <std::size_t MaxDepth, typename Iterator> class cbor_item_walker {
     [[nodiscard]] constexpr bool        failed() const noexcept { return status_ != status_code::success; }
     [[nodiscard]] constexpr bool        done() const noexcept { return done_; }
     [[nodiscard]] constexpr std::size_t stack_depth() const noexcept { return stack_size_; }
+
+    // Called after next_tag when the payload scan has validated the item
+    // and reported no more tags inside it.
+    constexpr void finish_tag(Iterator payload_end) {
+        cursor_ = payload_end;
+        stack_pop_back();
+    }
 
     constexpr bool next_tag(cbor_tag_event<Iterator> &event) {
         if (done_) {
@@ -351,167 +367,155 @@ template <std::size_t MaxDepth, typename Iterator> class cbor_item_walker {
     bool                                  done_{};
 };
 
-template <std::size_t MaxDepth = 256> struct cbor_item_skipper {
+template <std::size_t MaxDepth = 256> class cbor_item_skipper {
+  public:
     template <typename Iterator> static bool skip_item(Iterator &cursor, Iterator end, status_code &status, std::size_t initial_depth = 0) {
+        cbor_item_skipper scan;
+        return scan.resume(cursor, end, status, initial_depth);
+    }
+
+    // Only incomplete scans may resume. The caller retains the working cursor
+    // and supplies a fresh end after more input becomes available.
+    template <typename Iterator, typename TagObserver = std::nullptr_t>
+    bool resume(Iterator &cursor, Iterator end, status_code &status, std::size_t initial_depth = 0, TagObserver observe_tag = nullptr) {
         if (initial_depth > MaxDepth) {
             status = status_code::size_limit_exceeded;
             return false;
         }
-        std::array<cbor_item_frame, MaxDepth> stack{};
-        std::size_t                           stack_size{};
-        bool                                  root_started{};
 
-        auto stack_empty = [&] { return stack_size == 0; };
-        auto stack_back  = [&]() -> cbor_item_frame  &{ return stack[stack_size - 1]; };
-        auto pop_frame   = [&] { --stack_size; };
-        auto push_frame  = [&](cbor_item_frame frame) {
-            if (initial_depth + stack_size == stack.size()) {
-                status = status_code::size_limit_exceeded;
+        for (;;) {
+            if (payload_left_ && !cbor_item_reader::advance_payload(cursor, end, payload_left_, status))
                 return false;
-            }
-            stack[stack_size++] = frame;
-            return true;
-        };
 
-        while (true) {
-            while (!stack_empty() && !stack_back().indefinite && stack_back().remaining == 0) {
-                pop_frame();
-            }
-            if (root_started && stack_empty()) {
-                return true;
-            }
-
-            if (!stack_empty() && stack_back().indefinite) {
-                if (cursor == end) {
-                    status = status_code::incomplete;
-                    return false;
+            // Finish a split argument before accounting for another child
+            // or popping its parent, even if it is the parent's last item.
+            if (argument_left_ == 0) {
+                if (!chunk_major_) {
+                    while (depth_ && !top().indefinite && top().remaining == 0)
+                        --depth_;
+                    if (started_ && depth_ == 0)
+                        return true;
                 }
-                if (is_cbor_break_byte(cbor_byte_to_u8(*cursor))) {
-                    if (stack_back().major == major_type::Map && stack_back().map_expects_value) {
-                        status = status_code::malformed_structure;
+
+                if (!cbor_item_reader::read_header(cursor, end, header_, status))
+                    return false;
+                if (header_.major == major_type::Simple && header_.additional_info == 31U) {
+                    if (!end_indefinite(status))
                         return false;
-                    }
-                    ++cursor;
-                    pop_frame();
                     continue;
                 }
+                if (!begin_item(status))
+                    return false;
             }
 
-            if (cursor == end) {
-                status = status_code::incomplete;
-                return false;
+            while (argument_left_) {
+                std::uint8_t byte{};
+                if (!cbor_item_reader::read_byte(cursor, end, byte, status))
+                    return false;
+                header_.argument = (header_.argument << 8U) | byte;
+                --argument_left_;
             }
-            if (is_cbor_break_byte(cbor_byte_to_u8(*cursor))) {
+
+            if (!finish_header(initial_depth, status, observe_tag))
+                return false;
+        }
+    }
+
+  private:
+    cbor_item_frame &top() { return stack_[depth_ - 1]; }
+
+    bool end_indefinite(status_code &status) {
+        if (chunk_major_) {
+            chunk_major_.reset();
+        } else if (depth_ && top().indefinite && !top().map_expects_value) {
+            --depth_;
+        } else {
+            status = status_code::malformed_structure;
+            return false;
+        }
+        return true;
+    }
+
+    bool begin_item(status_code &status) {
+        // Indefinite strings contain only definite chunks of the same kind.
+        // They occupy a single slot in the parent and no extra stack frame.
+        if (chunk_major_) {
+            if (header_.major != *chunk_major_ || header_.additional_info == 31U) {
                 status = status_code::malformed_structure;
                 return false;
             }
+        } else if (depth_ == 0) {
+            started_ = true;
+        } else if (!top().indefinite) {
+            --top().remaining;
+        } else if (top().major == major_type::Map) {
+            top().map_expects_value = !top().map_expects_value;
+        }
 
-            if (stack_empty()) {
-                root_started = true;
-            } else if (auto &frame = stack_back(); frame.indefinite) {
-                if (frame.major == major_type::Map) {
-                    frame.map_expects_value = !frame.map_expects_value;
-                }
-            } else {
-                if (frame.remaining == 0) {
-                    // Exhausted definite frames are popped at the top of the loop.
-                    status = status_code::error;
-                    return false;
-                }
-                --frame.remaining;
-            }
+        const auto info = header_.additional_info;
+        if (info == 31U) {
+            if (header_.major == major_type::Array || header_.major == major_type::Map || header_.major == major_type::TextString ||
+                header_.major == major_type::ByteString)
+                return true;
+        }
+        if (!is_valid_cbor_argument_info(info)) {
+            status = status_code::invalid_additional_info;
+            return false;
+        }
+        if (info < 24U)
+            header_.argument = info;
+        else if (header_.major != major_type::Simple)
+            argument_left_ = cbor_argument_payload_size(info);
+        return true;
+    }
 
-            cbor_item_header header{};
-            if (!cbor_item_reader::read_header(cursor, end, header, status)) {
+    template <typename TagObserver> bool finish_header(std::size_t initial_depth, status_code &status, TagObserver &observe_tag) {
+        const bool indefinite = header_.additional_info == 31U;
+        auto       count      = header_.argument;
+        switch (header_.major) {
+        case major_type::UnsignedInteger:
+        case major_type::NegativeInteger: return true;
+        case major_type::Simple: payload_left_ = cbor_argument_payload_size(header_.additional_info); return true;
+        case major_type::ByteString:
+        case major_type::TextString:
+            if (indefinite)
+                chunk_major_ = header_.major;
+            else
+                payload_left_ = count;
+            return true;
+        case major_type::Array: break;
+        case major_type::Map:
+            if (count > std::numeric_limits<std::uint64_t>::max() / 2U) {
+                status = status_code::size_limit_exceeded;
                 return false;
             }
-
-            switch (header.major) {
-            case major_type::UnsignedInteger:
-            case major_type::NegativeInteger:
-                if (header.additional_info == 31U) {
-                    status = status_code::invalid_additional_info;
-                    return false;
-                }
-                if (!cbor_item_reader::read_argument(cursor, end, header.additional_info, header.argument, status)) {
-                    return false;
-                }
-                break;
-            case major_type::ByteString:
-            case major_type::TextString:
-                if (header.additional_info == 31U) {
-                    if (!cbor_item_reader::skip_indefinite_string(cursor, end, header.major, status)) {
-                        return false;
-                    }
-                } else {
-                    if (!cbor_item_reader::read_argument(cursor, end, header.additional_info, header.argument, status)) {
-                        return false;
-                    }
-                    if (!cbor_item_reader::advance_bytes(cursor, end, header.argument, status)) {
-                        return false;
-                    }
-                }
-                break;
-            case major_type::Array:
-                if (header.additional_info == 31U) {
-                    if (!push_frame(cbor_item_frame{.indefinite = true, .major = major_type::Array})) {
-                        return false;
-                    }
-                } else {
-                    if (!cbor_item_reader::read_argument(cursor, end, header.additional_info, header.argument, status)) {
-                        return false;
-                    }
-                    if (header.argument > 0U && !push_frame(cbor_item_frame{.major = major_type::Array, .remaining = header.argument})) {
-                        return false;
-                    }
-                }
-                break;
-            case major_type::Map:
-                if (header.additional_info == 31U) {
-                    if (!push_frame(cbor_item_frame{.indefinite = true, .major = major_type::Map})) {
-                        return false;
-                    }
-                } else {
-                    if (!cbor_item_reader::read_argument(cursor, end, header.additional_info, header.argument, status)) {
-                        return false;
-                    }
-                    if (header.argument > (std::numeric_limits<std::uint64_t>::max() / 2U)) {
-                        status = status_code::size_limit_exceeded;
-                        return false;
-                    }
-                    const auto item_count = header.argument * 2U;
-                    if (item_count > 0U && !push_frame(cbor_item_frame{.major = major_type::Map, .remaining = item_count})) {
-                        return false;
-                    }
-                }
-                break;
-            case major_type::Tag:
-                if (header.additional_info == 31U) {
-                    status = status_code::invalid_additional_info;
-                    return false;
-                }
-                if (!cbor_item_reader::read_argument(cursor, end, header.additional_info, header.argument, status)) {
-                    return false;
-                }
-                if (!push_frame(cbor_item_frame{.major = major_type::Tag, .remaining = 1})) {
-                    return false;
-                }
-                break;
-            case major_type::Simple:
-                if (is_reserved_simple_argument(header.additional_info)) {
-                    status = status_code::invalid_additional_info;
-                    return false;
-                }
-                if (header.additional_info >= 24U &&
-                    !cbor_item_reader::advance_bytes(cursor, end, std::uint64_t{1U << (header.additional_info - 24U)}, status)) {
-                    return false;
-                }
-                break;
-            // Header extraction produces only the eight CBOR major types.
-            default: status = status_code::error; return false;
+            count *= 2U;
+            break;
+        case major_type::Tag:
+            if constexpr (!std::is_same_v<TagObserver, std::nullptr_t>) {
+                observe_tag(depth_);
             }
+            count = 1;
+            break;
         }
+
+        if (!indefinite && count == 0)
+            return true;
+        if (depth_ == MaxDepth - initial_depth) {
+            status = status_code::size_limit_exceeded;
+            return false;
+        }
+        stack_[depth_++] = cbor_item_frame{.indefinite = indefinite, .major = header_.major, .remaining = count};
+        return true;
     }
+
+    std::array<cbor_item_frame, MaxDepth> stack_{};
+    std::size_t                           depth_{};
+    bool                                  started_{};
+    std::optional<major_type>             chunk_major_;
+    cbor_item_header                      header_{};
+    std::uint8_t                          argument_left_{};
+    std::uint64_t                         payload_left_{};
 };
 
 } // namespace cbor::tags::detail

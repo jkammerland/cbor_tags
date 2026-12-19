@@ -17,8 +17,6 @@
 #include <cstdint>
 #include <limits>
 #include <new>
-// #include <fmt/base.h>
-// #include <nameof.hpp>
 #include <ranges>
 #include <type_traits>
 #include <utility>
@@ -26,19 +24,27 @@
 
 namespace cbor::tags {
 
-// Public construction supports composition of codec mixins.
+// Public constructors let the encoder compose these mixins.
 // NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename T> struct cbor_header_encoder;
-// Public construction supports composition of codec mixins.
+
 // NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename T> struct cbor_indefinite_encoder;
-// Public construction supports composition of codec mixins.
+
 // NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename T> struct cbor_optional_encoder;
-// Public construction supports composition of codec mixins.
+
 // NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename T> struct cbor_variant_encoder;
 
+/**
+ * Writes CBOR values to a caller-owned buffer. Keep the buffer alive for the lifetime of the encoder.
+ * Fixed buffers start at offset zero. Growable buffers retain their contents and receive new bytes at the end.
+ * Synchronize concurrent access to the encoder and its output.
+ *
+ * Use `operator()` to encode values. Codec implementations can call `encode()` directly and let exceptions
+ * propagate to `operator()`.
+ */
 template <typename OutputBuffer, IsOptions Options, template <typename> typename... Encoders>
     requires CborOutputBuffer<OutputBuffer>
 struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
@@ -54,6 +60,16 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
 
     constexpr explicit encoder(OutputBuffer &data) : data_(data) {}
 
+    /**
+     * Encodes each argument in order. Returns `expected<void, status_code>` by default. Options can request
+     * the number of bytes written on success.
+     *
+     * Keep source values separate from appendable output and clear of the bytes written to fixed output.
+     * Segmented output can borrow payloads. Keep those bytes valid while the segments are in use.
+     *
+     * Reports `std::bad_alloc` as `status_code::out_of_memory` and other unclassified exceptions as
+     * `status_code::error`. Discard the encoder after a failure. The buffer may hold a partially written value.
+     */
     template <typename... T> expected_type operator()(T &&...args) noexcept {
         try {
             // Each public call measures its own complete write, including nested customizations.
@@ -74,25 +90,24 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
             }
         } catch (const detail::encode_status_exception &e) { return unexpected<status_code>(e.status); } catch (const std::bad_alloc &) {
             return unexpected<status_code>(status_code::out_of_memory);
-        } catch (...) {
-            // std::rethrow_exception(std::current_exception()); // for debugging, this handling is TODO!
-            return unexpected<status_code>(status_code::error);
-        }
+        } catch (...) { return unexpected<status_code>(status_code::error); }
     }
 
-    // Preserve the caller's constant major type through the shared writer.
-    // Otherwise bulk loops can pay a generic helper call for every element.
+    /** Writes a CBOR argument. Pass the major type in the high three bits of `majorType` with the remaining bits clear. */
 #if defined(__GNUC__) || defined(__clang__)
+    // Inlining preserves the constant major type inside element loops.
     [[gnu::always_inline]]
 #endif
     constexpr void encode_major_and_size(std::uint64_t value, byte_type majorType) {
         detail::append_cbor_major_argument(appender_, data_, value, majorType);
     }
 
+    /** Writes a tag header after notifying any tag observer. The caller supplies the tagged value separately. */
     constexpr void encode_tag_argument(std::uint64_t value) {
         if constexpr (detail::HasEncodedCborTagObserver<self_t>) {
             static_cast<self_t &>(*this).observe_encoded_cbor_tag(value);
         }
+
         encode_major_and_size(value, static_cast<byte_type>(0xC0));
     }
 
@@ -119,7 +134,8 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     }
 
     template <std::uint64_t N> constexpr void encode(static_tag<N>) { encode_tag_argument(N); }
-    template <IsUnsigned T> constexpr void    encode(dynamic_tag<T> value) { encode_tag_argument(value.cbor_tag); }
+
+    template <IsUnsigned T> constexpr void encode(dynamic_tag<T> value) { encode_tag_argument(value.cbor_tag); }
 
     template <IsString T, std::size_t Min, std::size_t Max> constexpr void encode(const bounded_size<T, Min, Max> &value) {
         encode_bounded_size(value);
@@ -147,10 +163,10 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
 
     template <IsString T> constexpr void encode(const T &value) {
         encode_major_and_size(value.size(), static_cast<byte_type>(get_major_3_bit_tag<T>()));
+
         if constexpr (IsBinaryString<T> && std::ranges::borrowed_range<std::remove_cvref_t<T>> &&
                       std::ranges::contiguous_range<const std::remove_cvref_t<T>> &&
-                      std::ranges::sized_range<const std::remove_cvref_t<T>> &&
-                      requires { appender_.append_borrowed(data_, detail::as_byte_span(value)); }) {
+                      std::ranges::sized_range<const std::remove_cvref_t<T>> && detail::CanBorrowByteRange<self_t, decltype(value)>) {
             appender_.append_borrowed(data_, detail::as_byte_span(value));
         } else {
             detail::append_byte_range(appender_, data_, value);
@@ -159,6 +175,8 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
 
     template <IsArray T> constexpr void encode(const T &value) {
         encode_major_and_size(value.size(), static_cast<byte_type>(0x80));
+
+        // An installed codec can change how each element is encoded.
         if constexpr (detail::is_owning_float_array<T>::value &&
                       std::same_as<self_t, encoder<OutputBuffer, Options, cbor_header_encoder, cbor_indefinite_encoder,
                                                    cbor_optional_encoder, cbor_variant_encoder>>) {
@@ -166,6 +184,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
                 return;
             }
         }
+
         auto       current = std::ranges::begin(value);
         const auto last    = std::ranges::end(value);
         detail::encode_array_elements(*this, current, last);
@@ -173,6 +192,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
 
     template <IsMap T> constexpr void encode(const T &value) {
         encode_major_and_size(value.size(), static_cast<byte_type>(0xA0));
+
         auto       current = std::ranges::begin(value);
         const auto last    = std::ranges::end(value);
         bool       key_complete{};
@@ -197,6 +217,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         requires(IsAggregate<T> && !IsClassWithEncodingOverload<self_t, T> && !HasIncompatibleEncodingCustomization<self_t, T>)
     constexpr void encode(const T &value) {
         const auto fields = to_tuple(value);
+
         if constexpr (HasInlineTag<T>) {
             encode_tag_argument(T::cbor_tag);
         } else if constexpr (detail::aggregate_has_tag_field<T>) {
@@ -220,11 +241,11 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         static_assert(has_transcode + has_encode + has_free_encode + has_free_transcode == 1,
                       "provide exactly one encode or transcode customization, either a member or a free function");
 
-        // Automatic tag encoding
+        detail::check_class_tag_sources<C>();
         if constexpr (IsClassWithTagOverload<C>) {
             auto tag = detail::get_major_6_tag_from_class(value);
 
-            // Metadata names a tag number; explicit tag wrappers keep their dispatch.
+            // Preserve codec dispatch for tag wrappers. Other metadata supplies a numeric tag.
             if constexpr (detail::is_customization_tag_wrapper_v<std::remove_cvref_t<decltype(tag)>>) {
                 this->encode(std::move(tag));
             } else {
@@ -237,10 +258,9 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         } else if constexpr (has_encode) {
             detail::throw_on_encode_error(Access::encode(*this, value));
         } else if constexpr (has_free_encode) {
-            /* This requires an indirect call in order for some compilers to find the overload. */
+            // Call outside the class so the member overloads do not suppress argument-dependent lookup.
             detail::throw_on_encode_error(detail::adl_indirect_encode(*this, value));
         } else if constexpr (has_free_transcode) {
-            /* Transcode does not require an indirect call, because no other methods exist with the same name (encode)*/
             detail::throw_on_encode_error(transcode(*this, value));
         }
     }
@@ -279,7 +299,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
 
     constexpr void encode(simple value) { encode_major_and_size(value.value, static_cast<byte_type>(0xE0)); }
 
-    // Variadic friends only in c++26, must be public
+    // Codec mixins need access to the output state. C++20 cannot befriend a pack of mixins.
     detail::appender<OutputBuffer> appender_;
     OutputBuffer                  &data_;
 
@@ -328,6 +348,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
             if (count == 0) {
                 return true;
             }
+
             const auto position = [&]() {
                 if constexpr (IsFixedArray<OutputBuffer>) {
                     return appender_.head_;
@@ -345,15 +366,18 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
             if (count > available / width) {
                 return false;
             }
+
             const auto bytes = count * width;
             if constexpr (!IsFixedArray<OutputBuffer>) {
-                // Restrict this to owning sources and the default allocator: resizing
-                // must neither overwrite borrowed input nor add allocator callbacks.
+                // Restrict resizing to owning sources and the default allocator to avoid
+                // overwriting borrowed input or invoking custom allocator hooks.
                 data_.resize(position + bytes);
             }
+
             auto *output = data_.data() + position;
             for (const auto &item : value) {
                 const auto bits = std::bit_cast<bits_type>(item);
+
                 // Copy the complete payload so byte packing can become a single wide store.
                 const auto encoded = [&]() {
                     if constexpr (std::same_as<float_type, float>) {
@@ -370,6 +394,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
                 *output++ = static_cast<byte_type>(std::same_as<float_type, float> ? 0xFA : 0xFB);
                 output    = std::copy(encoded.begin(), encoded.end(), output);
             }
+
             if constexpr (IsFixedArray<OutputBuffer>) {
                 appender_.head_ += bytes;
             }
@@ -394,6 +419,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
 
         static_assert(std::ranges::sized_range<decltype(sized_value)>,
                       "bounded_size<T, Min, Max> requires a sized range; materialize non-sized input before encoding it");
+
         const auto range_size = std::ranges::size(sized_value);
         if (std::cmp_greater(range_size, std::numeric_limits<std::uint64_t>::max())) {
             throw detail::encode_status_exception{status_code::size_limit_exceeded};
@@ -401,6 +427,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         if (detail::bounded_size_status(static_cast<std::uint64_t>(range_size), min, max) != status_code::success) {
             throw detail::encode_status_exception{status_code::size_limit_exceeded};
         }
+
         encode(wrapped);
     }
 
@@ -411,15 +438,18 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
                 if constexpr (detail::group_has_array_header<Options>(size_)) {
                     this->encode(as_array{size_});
                 }
+
                 (this->encode(args), ...);
             },
             std::forward<Tuple>(tuple));
     }
 };
 
+/** Encodes an indefinite-length string, array or map through its closing break. */
 template <typename T> struct cbor_indefinite_encoder {
     template <typename U> constexpr void encode(as_indefinite<U> value) {
         auto &enc = detail::underlying<T>(this);
+
         if constexpr (IsBinaryString<U> && !IsBinaryHeader<U>) {
             enc.appender_(enc.data_, static_cast<typename T::byte_type>(get_indefinite_start<as_indefinite_byte_string>()));
             enc.encode(value.value_);
@@ -430,16 +460,20 @@ template <typename T> struct cbor_indefinite_encoder {
             enc.appender_(enc.data_, static_cast<typename T::byte_type>(0xFF));
         } else if constexpr (IsMap<U> && !IsMapHeader<U>) {
             enc.appender_(enc.data_, static_cast<typename T::byte_type>(get_indefinite_start<as_indefinite_map>()));
+
             auto       current = std::ranges::begin(value.value_);
             const auto last    = std::ranges::end(value.value_);
             bool       key_complete{};
             detail::encode_map_elements(enc, current, last, key_complete);
+
             enc.appender_(enc.data_, static_cast<typename T::byte_type>(0xFF));
         } else if constexpr (IsArray<U> && !IsArrayHeader<U>) {
             enc.appender_(enc.data_, static_cast<typename T::byte_type>(get_indefinite_start<as_indefinite_array>()));
+
             for (const auto &item : value.value_) {
                 enc.encode(item);
             }
+
             enc.appender_(enc.data_, static_cast<typename T::byte_type>(0xFF));
         } else {
             throw detail::encode_status_exception{status_code::unsupported_operation};
@@ -447,13 +481,14 @@ template <typename T> struct cbor_indefinite_encoder {
     }
 };
 
+/** Encodes the active alternative without storing its variant index. */
 template <typename T> struct cbor_variant_encoder {
     template <IsVariant Variant> constexpr void encode(const Variant &value) {
-        // encoding a variant is less strict than decoding
         detail::variant_visit([this](const auto &v) { detail::underlying<T>(this).encode(v); }, value);
     }
 };
 
+/** Encodes the contained value or CBOR null for an empty optional. */
 template <typename T> struct cbor_optional_encoder {
     template <typename U> constexpr void encode(const std::optional<U> &value) {
         if (value.has_value()) {
@@ -464,26 +499,31 @@ template <typename T> struct cbor_optional_encoder {
     }
 };
 
+/** Writes container headers and the fields of explicit array groups. */
 template <typename T> struct cbor_header_encoder : cbor_range_encoder<T> {
     using cbor_range_encoder<T>::encode;
 
     constexpr void encode(const as_array &value) {
         detail::underlying<T>(this).encode_major_and_size(value.size_, static_cast<typename T::byte_type>(0x80));
     }
+
     template <typename... Ts> constexpr void encode(const wrap_as_array<Ts...> &value) {
         detail::underlying<T>(this).encode_major_and_size(value.size_, static_cast<typename T::byte_type>(0x80));
         std::apply([this](const auto &...args) { (detail::underlying<T>(this).encode(args), ...); }, value.values_);
     }
+
     constexpr void encode(const as_map &value) {
         detail::underlying<T>(this).encode_major_and_size(value.size_, static_cast<typename T::byte_type>(0xA0));
     }
 };
 
+/** Returns an encoder that borrows the supplied buffer and uses the built-in codecs and default options. */
 template <CborOutputBuffer OutputBuffer> inline auto make_encoder(OutputBuffer &buffer) {
     return encoder<OutputBuffer, default_options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder,
                    cbor_variant_encoder>(buffer);
 }
 
+/** Returns an encoder that borrows the supplied buffer and adds `Extensions` to the built-in codecs. */
 template <template <typename> typename... Extensions, CborOutputBuffer OutputBuffer>
     requires(sizeof...(Extensions) > 0)
 inline auto make_encoder(OutputBuffer &buffer) {
@@ -491,9 +531,11 @@ inline auto make_encoder(OutputBuffer &buffer) {
                    Extensions...>(buffer);
 }
 
+/** Returns an encoder that borrows the supplied buffer and uses `EncoderOptions` with any requested codec extensions. */
 template <IsOptions EncoderOptions, template <typename> typename... Extensions, CborOutputBuffer OutputBuffer>
 inline auto make_encoder_with_options(OutputBuffer &buffer) {
     return encoder<OutputBuffer, EncoderOptions, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder, cbor_variant_encoder,
                    Extensions...>(buffer);
 }
+
 } // namespace cbor::tags

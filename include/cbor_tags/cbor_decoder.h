@@ -22,15 +22,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-// #include <fmt/base.h>
-// #include <fmt/ranges.h>
 #include <exception>
 #include <functional>
-// #include <fmt/base.h>
 #include <iterator>
 #include <new>
-// #include <magic_enum/magic_enum.hpp>
-// #include <nameof.hpp>
+
+// The generated configuration supplies debug::println.
 #include "cbor_tags/cbor_tags_config.h"
 
 #include <limits>
@@ -52,7 +49,7 @@ namespace detail {
 struct walk_token_access;
 struct observed_tag_access;
 
-// One address per type, to tell types apart without RTTI
+// Each type has a distinct address for comparisons without RTTI.
 template <typename T> inline constexpr char decoded_type_token{};
 
 template <typename T> constexpr bool unsigned_value_fits(std::uint64_t value) {
@@ -82,11 +79,8 @@ constexpr status_code skip_sized_string_payload(Reader &reader, const InputBuffe
 
     const auto needed = static_cast<size_type>(length);
 
-    // The caller owns the input range's extent promise; this decoder owns
-    // parsing the declared segment. A contiguous or sized input can use its
-    // range-provided extent without an explicit decoder prewalk. For unsized
-    // non-contiguous input, consume in place below: incomplete input is
-    // terminal, not transactional.
+    // Only an extent supplied by the range can establish availability up front.
+    // Consume unsized non-contiguous input once and report a short payload at the end.
     if constexpr (IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer>) {
         if (reader.empty(data, needed - 1)) {
             return status_code::incomplete;
@@ -99,6 +93,7 @@ constexpr status_code skip_sized_string_payload(Reader &reader, const InputBuffe
         if (std::cmp_greater(needed, std::numeric_limits<std::ptrdiff_t>::max())) {
             return status_code::size_limit_exceeded;
         }
+
         reader.position_ = std::next(reader.position_, static_cast<std::ptrdiff_t>(needed));
         reader.current_offset_ += needed;
     } else {
@@ -135,10 +130,23 @@ constexpr status_code require_minimum_container_payload(Reader &reader, const In
 
 } // namespace detail
 
+/**
+ * Reads successive CBOR values from a caller-owned range. Keep it alive and stable while decoding.
+ * Keep the backing storage and iterators valid for the lifetime of any borrowed views.
+ * Synchronize concurrent access to the decoder.
+ *
+ * Use `operator()` to read values. Codec implementations can call `decode()` directly and must propagate
+ * its status. Reader exceptions propagate to `operator()` for conversion to a status code.
+ */
 template <typename InputBuffer, IsOptions Options, template <typename> typename... Decoders>
     requires CborInputBuffer<InputBuffer>
 struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... {
   private:
+    using signature            = detail::decode_signature<decoder>;
+    using customization_target = typename signature::target;
+    using decode_result        = typename signature::result;
+    using forwarding_result    = typename signature::forwarding_result;
+
     struct decode_size_bounds {
         std::uint64_t min_size{};
         std::uint64_t max_size{std::numeric_limits<std::uint64_t>::max()};
@@ -169,6 +177,15 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     explicit decoder(const InputBuffer &data) : data_(data), reader_(data) {}
 
+    /**
+     * Decodes arguments in order, leaving trailing input unread. Use separate storage for mutable destinations.
+     * The built-in codecs append to growable sequences. Map decoding uses `insert_or_assign`
+     * when available for the entry and `insert` otherwise.
+     *
+     * By default, returns `expected<void, status_code>`. Options can request the number of bytes consumed
+     * or a borrowed view of those bytes on success. Discard the decoder after any failure, including
+     * `status_code::incomplete`. The reader may have advanced and destinations may hold a decoded prefix.
+     */
     template <typename... T> expected_type operator()(T &&...args) noexcept {
         try {
             if constexpr (detail::return_consumed_bytes_option_v<Options>) {
@@ -185,12 +202,11 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 }();
 
                 status_collector<self_t> collect_status{*this};
-
-                auto success = (collect_status(std::forward<T>(args)) && ...);
-
+                auto                     success = (collect_status(std::forward<T>(args)) && ...);
                 if (!success) {
                     return unexpected<decltype(collect_status.result)>(collect_status.result);
                 }
+
                 if constexpr (detail::returns_byte_count_v<expected_type>) {
                     return detail::make_byte_count_result<expected_type>(current_offset() - start);
                 } else {
@@ -210,7 +226,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         } catch (...) { return unexpected<status_code>(status_code::error); }
     }
 
-    constexpr status_code decode(integer &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(integer &value, major_type major, byte additionalInfo) {
         if (major == major_type::UnsignedInteger) {
             value = integer(decode_unsigned(additionalInfo));
         } else if (major == major_type::NegativeInteger) {
@@ -225,11 +241,10 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     template <IsSigned T>
         requires(!std::is_same_v<T, integer>)
-    constexpr status_code decode(T &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(T &value, major_type major, byte additionalInfo) {
+        // Strict decoding checks representability before the default narrowing conversion.
         if (major == major_type::UnsignedInteger) {
             const auto decoded = decode_unsigned(additionalInfo);
-            // Default native integer decode intentionally slices through the target type.
-            // strict_integer_decode keeps this check enabled for users that need representability.
             if constexpr (detail::strict_integer_decode_option_v<Options>) {
                 if (!detail::unsigned_value_fits<T>(decoded)) {
                     return status_code::no_match_for_int_on_buffer;
@@ -238,8 +253,6 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             value = static_cast<T>(decoded);
         } else if (major == major_type::NegativeInteger) {
             const auto decoded = decode_unsigned(additionalInfo);
-            // Default native integer decode intentionally slices through the target type.
-            // strict_integer_decode keeps this check enabled for users that need representability.
             if constexpr (detail::strict_integer_decode_option_v<Options>) {
                 if (!detail::negative_argument_fits<T>(decoded)) {
                     return status_code::no_match_for_int_on_buffer;
@@ -253,11 +266,11 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::success;
     }
 
-    template <IsEnum U> constexpr status_code decode(U &value, major_type major, std::byte additionalInfo) {
+    template <IsEnum U> constexpr decode_result decode(U &value, major_type major, std::byte additionalInfo) {
         using underlying_type = std::underlying_type_t<U>;
         underlying_type result;
 
-        // The encoder writes the number through its codecs, so read it through them
+        // Apply the same codecs to the underlying integer as the encoder does.
         auto status = this->decode_after_header(result, major, additionalInfo);
         if (status != status_code::success) {
             // Keep enum mismatch diagnostics, but let incomplete and codec failures propagate.
@@ -265,36 +278,38 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                        ? status_code::no_match_for_enum_on_buffer
                        : status;
         }
+
         value = static_cast<U>(result);
         return status_code::success;
     }
 
-    template <IsEnum U> constexpr status_code decode(U &value) {
+    template <IsEnum U> constexpr forwarding_result decode(U &value) {
         auto [major, additionalInfo] = read_initial_byte();
         return decode(value, major, additionalInfo);
     }
 
-    template <IsUnsigned T> constexpr status_code decode(T &value, major_type major, byte additionalInfo) {
+    template <IsUnsigned T> constexpr decode_result decode(T &value, major_type major, byte additionalInfo) {
         if (major != major_type::UnsignedInteger) {
             return status_code::no_match_for_uint_on_buffer;
         }
+
+        // Narrowing is allowed by default.
         const auto decoded = decode_unsigned(additionalInfo);
-        // Default native integer decode intentionally slices through the target type.
-        // strict_integer_decode keeps this check enabled for users that need representability.
         if constexpr (detail::strict_integer_decode_option_v<Options>) {
             if (!detail::unsigned_value_fits<T>(decoded)) {
                 return status_code::no_match_for_uint_on_buffer;
             }
         }
-        value = static_cast<T>(decoded);
 
+        value = static_cast<T>(decoded);
         return status_code::success;
     }
 
-    constexpr status_code decode(negative &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(negative &value, major_type major, byte additionalInfo) {
         if (major != major_type::NegativeInteger) {
             return status_code::no_match_for_nint_on_buffer;
         }
+
         const auto decoded = decode_unsigned(additionalInfo);
         value              = negative(decoded + 1);
 
@@ -302,50 +317,48 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <IsBinaryString T, std::size_t Min, std::size_t Max>
-    constexpr status_code decode(bounded_size<T, Min, Max> &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(bounded_size<T, Min, Max> &value, major_type major, byte additionalInfo) {
         return decode_bounded_bstr(value.value(), major, additionalInfo, Min, Max);
     }
 
     template <IsTextString T, std::size_t Min, std::size_t Max>
-    constexpr status_code decode(bounded_size<T, Min, Max> &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(bounded_size<T, Min, Max> &value, major_type major, byte additionalInfo) {
         return decode_bounded_tstr(value.value(), major, additionalInfo, Min, Max);
     }
 
     template <IsArray T, std::size_t Min, std::size_t Max>
-    constexpr status_code decode(bounded_size<T, Min, Max> &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(bounded_size<T, Min, Max> &value, major_type major, byte additionalInfo) {
         return decode_bounded_array(value.value(), major, additionalInfo, Min, Max);
     }
 
     template <IsMap T, std::size_t Min, std::size_t Max>
-    constexpr status_code decode(bounded_size<T, Min, Max> &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(bounded_size<T, Min, Max> &value, major_type major, byte additionalInfo) {
         return decode_bounded_map(value.value(), major, additionalInfo, Min, Max);
     }
 
-    template <IsBinaryString T> constexpr status_code decode(dynamic_bounded_size<T> &value, major_type major, byte additionalInfo) {
+    template <IsBinaryString T> constexpr decode_result decode(dynamic_bounded_size<T> &value, major_type major, byte additionalInfo) {
         return decode_bounded_bstr(value.value(), major, additionalInfo, value.min_size(), value.max_size());
     }
 
-    template <IsTextString T> constexpr status_code decode(dynamic_bounded_size<T> &value, major_type major, byte additionalInfo) {
+    template <IsTextString T> constexpr decode_result decode(dynamic_bounded_size<T> &value, major_type major, byte additionalInfo) {
         return decode_bounded_tstr(value.value(), major, additionalInfo, value.min_size(), value.max_size());
     }
 
-    template <IsArray T> constexpr status_code decode(dynamic_bounded_size<T> &value, major_type major, byte additionalInfo) {
+    template <IsArray T> constexpr decode_result decode(dynamic_bounded_size<T> &value, major_type major, byte additionalInfo) {
         return decode_bounded_array(value.value(), major, additionalInfo, value.min_size(), value.max_size());
     }
 
-    template <IsMap T> constexpr status_code decode(dynamic_bounded_size<T> &value, major_type major, byte additionalInfo) {
+    template <IsMap T> constexpr decode_result decode(dynamic_bounded_size<T> &value, major_type major, byte additionalInfo) {
         return decode_bounded_map(value.value(), major, additionalInfo, value.min_size(), value.max_size());
     }
 
-    template <IsBinaryString T> constexpr status_code decode(T &t, major_type major, byte additionalInfo) {
+    template <IsBinaryString T> constexpr decode_result decode(T &t, major_type major, byte additionalInfo) {
         static_assert(!IsView<T> || IsConstView<T>, "if T is a view, it must be const, e.g std::span<const std::byte>");
 
-        // Early return for incompatible view/buffer combination, before waiting on the payload
         if constexpr (IsConstView<T> && (!IsContiguous<InputBuffer> && IsContiguous<T>)) {
             return status_code::contiguous_view_on_non_contiguous_data;
         }
 
-        // Early validation
         if (major != major_type::ByteString) {
             return status_code::no_match_for_bstr_on_buffer;
         }
@@ -371,11 +384,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             }
         }
 
-        // Contiguous or sized input can validate this from its range-provided
-        // extent without an explicit decoder prewalk. Unsized input deliberately
-        // consumes and appends in one pass below; do not reserve from this
-        // header alone. Incomplete decodes are terminal and may retain an
-        // output prefix.
+        // Only a range-provided extent can justify reservation. An unsized non-contiguous
+        // range is consumed once and can leave an appended prefix on incomplete input.
         const auto payload_size = require_bytes(bstring_size);
         if constexpr (!IsConstView<T>) {
             if (string_target_aliases_input(t)) {
@@ -406,26 +416,18 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         auto bstring = take_bstring_payload(payload_size);
 
-        // Now handle the target assignment based on contiguity constraints
         if constexpr (std::is_same_v<T, decltype(bstring)>) {
-            // Direct assignment for same types
             t = std::move(bstring);
         } else if constexpr (IsConstView<T> && !IsContiguous<decltype(bstring)>) {
-            // Can't directly construct a contiguous container from non-contiguous data
-            // Either return an error or implement a copy-based approach
-
-            // Error approach:
+            // A borrowed view must refer to the original input storage.
             return status_code::contiguous_view_on_non_contiguous_data;
-
-            // Copy approach (if ownership semantics allow):
-            // std::vector<typename T::value_type> temp(bstring.begin(), bstring.end());
-            // t = T(...); // Construct from temp somehow
         } else if constexpr (IsConstView<T>) {
             t = T(std::ranges::data(bstring), std::ranges::size(bstring));
         } else if constexpr (IsFixedArray<T>) {
             if (bstring_size == 0U) {
                 return status_code::success;
             }
+
             if constexpr (IsContiguous<T> && IsContiguous<decltype(bstring)>) {
                 if (std::is_constant_evaluated()) {
                     std::ranges::copy(bstring, t.begin());
@@ -444,15 +446,13 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::success;
     }
 
-    template <IsTextString T> constexpr status_code decode(T &t, major_type major, byte additionalInfo) {
+    template <IsTextString T> constexpr decode_result decode(T &t, major_type major, byte additionalInfo) {
         static_assert(!IsView<T> || IsConstView<T>, "if T is a view, it must be const, e.g tstr_view<std::deque<char>>");
 
-        // Early return for incompatible view/buffer combination
         if constexpr (IsConstView<T> && (!IsContiguous<InputBuffer> && IsContiguous<T>)) {
             return status_code::contiguous_view_on_non_contiguous_data;
         }
 
-        // Type check
         if (major != major_type::TextString) {
             return status_code::no_match_for_tstr_on_buffer;
         }
@@ -477,15 +477,14 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             }
         }
 
-        // Match definite bstr handling: only a range-provided availability
-        // check can justify a reservation. Unsized input consumes once below
-        // and retains a prefix if it reaches the end.
+        // Reserve only after verifying the payload against the input extent, as for byte strings.
         const auto payload_size = require_bytes(text_size);
         if constexpr (!IsConstView<T>) {
             if (string_target_aliases_input(t)) {
                 return status_code::input_output_aliasing;
             }
         }
+
         if constexpr (!IsConstView<T> && !IsContiguous<InputBuffer>) {
             if constexpr (!IsFixedArray<T> && std::ranges::sized_range<const InputBuffer>) {
                 detail::appender<T>{}.reserve_for_append(t, text_size);
@@ -522,10 +521,11 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             detail::appender<T> append;
             detail::append_byte_range(append, t, text);
         }
+
         return status_code::success;
     }
 
-    template <IsRangeOfCborValues T> constexpr status_code decode(T &value, major_type major, byte additionalInfo) {
+    template <IsRangeOfCborValues T> constexpr decode_result decode(T &value, major_type major, byte additionalInfo) {
         // Only the unbounded count-driven route needs this guard. Fixed targets
         // and bounded_size routes already have an application-selected count cap.
         if constexpr (IsMap<T>) {
@@ -566,12 +566,11 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 return status_code::unexpected_group_size;
             }
         }
+
         if constexpr (HasReserve<T>) {
             if constexpr (std::ranges::sized_range<const InputBuffer>) {
-                // A known input size permits this lower-bound check without traversing
-                // the input. A map entry has a key and a value, whereas an array
-                // element has only one child. Do not walk an unsized range merely to
-                // reserve from an untrusted container header.
+                // This reservation guard counts at least one byte per element or two per map pair.
+                // The element loop still needs to check each item.
                 auto minimum_payload_length = length;
                 if constexpr (IsMap<T>) {
                     if (length > std::numeric_limits<std::uint64_t>::max() / 2U) {
@@ -584,6 +583,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 if (payload_status != status_code::success) {
                     return payload_status;
                 }
+
                 if (std::cmp_greater(length, std::numeric_limits<typename T::size_type>::max())) {
                     throw std::length_error("CBOR array length exceeds target container size_type");
                 }
@@ -592,9 +592,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 throw std::length_error("CBOR array length exceeds target container size_type");
             }
         }
-        // A header declares the segment to parse; it does not prove that an
-        // unsized input contains it. Keep the element loop one-pass rather
-        // than adding a validation traversal.
+
+        // Consume unsized input once, checking availability as each element is decoded.
         detail::appender<T> appender_;
         if constexpr (!IsMap<T>) {
             return detail::decode_array_elements(*this, value, appender_, length);
@@ -609,10 +608,11 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::success;
     }
 
-    template <std::uint64_t N> constexpr status_code decode(static_tag<N>, major_type major, byte additionalInfo) {
+    template <std::uint64_t N> constexpr decode_result decode(static_tag<N>, major_type major, byte additionalInfo) {
         if (major != major_type::Tag) {
             return status_code::no_match_for_tag_on_buffer;
         }
+
         std::uint64_t tag{};
         const auto    status = decode_tag_argument(additionalInfo, tag);
         if (status != status_code::success) {
@@ -624,19 +624,19 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::success;
     }
 
-    template <std::uint64_t N> constexpr status_code decode(static_tag<N>, std::uint64_t tag) {
+    template <std::uint64_t N> constexpr decode_result decode(static_tag<N>, std::uint64_t tag) {
         if (tag != N) {
             return status_code::no_match_for_tag;
         }
         return status_code::success;
     }
 
-    template <std::uint64_t N> constexpr status_code decode(static_tag<N> value) {
+    template <std::uint64_t N> constexpr forwarding_result decode(static_tag<N> value) {
         auto [major, additionalInfo] = read_initial_byte();
         return decode(value, major, additionalInfo);
     }
 
-    template <IsUnsigned T> constexpr status_code decode(dynamic_tag<T> &value, major_type major, byte additionalInfo) {
+    template <IsUnsigned T> constexpr decode_result decode(dynamic_tag<T> &value, major_type major, byte additionalInfo) {
         if (major != major_type::Tag) {
             return status_code::no_match_for_tag_on_buffer;
         }
@@ -653,12 +653,12 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::success;
     }
 
-    template <IsUnsigned T> constexpr status_code decode(dynamic_tag<T> &value) {
+    template <IsUnsigned T> constexpr forwarding_result decode(dynamic_tag<T> &value) {
         auto [major, additionalInfo] = read_initial_byte();
         return decode(value, major, additionalInfo);
     }
 
-    template <IsTaggedTuple T> constexpr status_code decode(T &t, major_type major, byte additionalInfo) {
+    template <IsTaggedTuple T> constexpr decode_result decode(T &t, major_type major, byte additionalInfo) {
         if (major != major_type::Tag) {
             return status_code::no_match_for_tag_on_buffer;
         }
@@ -675,7 +675,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return decode_group_fields(detail::tuple_tail(t));
     }
 
-    template <IsTaggedTuple T> constexpr status_code decode(T &t, std::uint64_t tag) {
+    template <IsTaggedTuple T> constexpr decode_result decode(T &t, std::uint64_t tag) {
         if (tag != std::get<0>(t)) {
             return status_code::no_match_for_tag;
         }
@@ -684,8 +684,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename T>
-        requires(IsAggregate<T> && !IsClassWithDecodingOverload<self_t, T> && !HasIncompatibleDecodingCustomization<self_t, T>)
-    constexpr status_code decode(T &value) {
+        requires(IsAggregate<T> && !IsClassWithDecodingOverload<customization_target, T> &&
+                 !HasIncompatibleDecodingCustomization<customization_target, T>)
+    constexpr decode_result decode(T &value) {
         auto &&tuple = to_tuple(value);
 
         if constexpr (HasInlineTag<T>) {
@@ -702,8 +703,11 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename T>
-        requires(IsAggregate<T> && !IsClassWithDecodingOverload<self_t, T> && !HasIncompatibleDecodingCustomization<self_t, T>)
-    constexpr status_code decode(T &value, major_type major, byte additionalInfo) {
+        requires(IsAggregate<T> && !IsClassWithDecodingOverload<customization_target, T> &&
+                 !HasIncompatibleDecodingCustomization<customization_target, T>)
+    constexpr decode_result decode(T &value, major_type major, byte additionalInfo) {
+        detail::check_class_tag_sources<T>();
+
         if constexpr (IsTag<T>) {
             if (major != major_type::Tag) {
                 return status_code::no_match_for_tag_on_buffer;
@@ -722,27 +726,22 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename T>
-        requires(IsAggregate<T> && !IsClassWithDecodingOverload<self_t, T> && !HasIncompatibleDecodingCustomization<self_t, T>)
-    constexpr status_code decode(T &value, std::uint64_t tag) {
+        requires(IsAggregate<T> && !IsClassWithDecodingOverload<customization_target, T> &&
+                 !HasIncompatibleDecodingCustomization<customization_target, T>)
+    constexpr decode_result decode(T &value, std::uint64_t tag) {
         auto &&tuple = to_tuple(value);
         return this->decode_tagged_aggregate(value, tag, tuple);
     }
 
     template <typename T>
-        requires IsClassWithTagOverload<T> && IsClassWithDecodingOverload<self_t, T> && (!HasIncompatibleDecodingCustomization<self_t, T>)
-    constexpr status_code decode(T &value, std::uint64_t tag) {
-        std::uint64_t class_tag;
-        if constexpr (HasTagMember<T>) {
-            class_tag = Access::cbor_tag(value);
-        } else if constexpr (HasTagNonConstructible<T>) {
-            class_tag = cbor_tag<T>();
-        } else if constexpr (HasTagFreeFunction<T>) {
-            class_tag = cbor_tag(value);
-        }
-
-        if (static_cast<decltype(tag)>(class_tag) != tag) {
+        requires(detail::class_tag_source_count<T> != 0 && IsClassWithDecodingOverload<customization_target, T> &&
+                 !HasIncompatibleDecodingCustomization<customization_target, T>)
+    constexpr decode_result decode(T &value, std::uint64_t tag) {
+        const auto class_tag = static_cast<std::uint64_t>(detail::get_major_6_tag_from_class(value));
+        if (class_tag != tag) {
             return status_code::no_match_for_tag;
         }
+
         return this->decode_without_tag(value);
     }
 
@@ -760,80 +759,85 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return decode_group_fields(detail::aggregate_payload<T>(tuple));
     }
 
-    template <IsUntaggedTuple T> constexpr status_code decode(T &value) { return decode_group_fields(value); }
+    template <IsUntaggedTuple T> constexpr decode_result decode(T &value) { return decode_group_fields(value); }
 
-    template <IsUntaggedTuple T> constexpr status_code decode(T &value, major_type major, byte additionalInfo) {
+    template <IsUntaggedTuple T> constexpr decode_result decode(T &value, major_type major, byte additionalInfo) {
         return decode_group_from_header(value, major, additionalInfo);
     }
 
-    constexpr status_code decode(bool &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(bool &value, major_type major, byte additionalInfo) {
         if (major != major_type::Simple) {
             return status_code::no_match_for_simple_on_buffer;
         }
+
         if (additionalInfo == static_cast<byte>(20)) {
             value = false;
         } else if (additionalInfo == static_cast<byte>(21)) {
             value = true;
         } else {
-
             return status_code::no_match_for_tag_simple_on_buffer;
         }
+
         return status_code::success;
     }
 
-    constexpr status_code decode(std::nullptr_t &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(std::nullptr_t &value, major_type major, byte additionalInfo) {
         if (major != major_type::Simple) {
             return status_code::no_match_for_simple_on_buffer;
         } else if (additionalInfo != static_cast<byte>(22)) {
             return status_code::no_match_for_tag_simple_on_buffer;
         }
+
         value = nullptr;
         return status_code::success;
     }
 
-    constexpr status_code decode(float16_t &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(float16_t &value, major_type major, byte additionalInfo) {
         if (major != major_type::Simple) {
             return status_code::no_match_for_simple_on_buffer;
         } else if (additionalInfo != static_cast<byte>(25)) {
             return status_code::no_match_for_tag_simple_on_buffer;
         }
+
         value = read_float16();
         return status_code::success;
     }
 
-    constexpr status_code decode(float &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(float &value, major_type major, byte additionalInfo) {
         if (major != major_type::Simple) {
             return status_code::no_match_for_simple_on_buffer;
         } else if (additionalInfo != static_cast<byte>(26)) {
             return status_code::no_match_for_tag_simple_on_buffer;
         }
+
         value = read_float();
         return status_code::success;
     }
 
-    constexpr status_code decode(double &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(double &value, major_type major, byte additionalInfo) {
         if (major != major_type::Simple) {
             return status_code::no_match_for_simple_on_buffer;
         } else if (additionalInfo != static_cast<byte>(27)) {
             return status_code::no_match_for_tag_simple_on_buffer;
         }
+
         value = read_double();
         return status_code::success;
     }
 
-    constexpr status_code decode(std::string &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(std::string &value, major_type major, byte additionalInfo) {
         if (major != major_type::TextString) {
             return status_code::no_match_for_tstr_on_buffer;
         }
         if (additionalInfo == static_cast<byte>(31)) {
             return decode_indef_tstr(value);
         }
+
         return decode_definite_tstr(value, decode_unsigned(additionalInfo));
     }
 
     constexpr status_code decode_definite_tstr(std::string &value, std::uint64_t text_size) {
-        // Match the generic text-string path: do not prewalk an unsized input
-        // to validate this header or justify reservation.
+        // An unsized non-contiguous range can only establish availability during the append loop.
         const auto payload_size = require_bytes(text_size);
         if (string_target_aliases_input(value)) {
             return status_code::input_output_aliasing;
@@ -878,7 +882,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename Traits>
-    constexpr status_code decode(std::basic_string_view<std::byte, Traits> &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(std::basic_string_view<std::byte, Traits> &value, major_type major, byte additionalInfo) {
         if constexpr (!IsContiguous<InputBuffer>) {
             return status_code::contiguous_view_on_non_contiguous_data;
         } else {
@@ -920,7 +924,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
-    constexpr status_code decode(std::string_view &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(std::string_view &value, major_type major, byte additionalInfo) {
         if constexpr (!IsContiguous<InputBuffer>) {
             return status_code::contiguous_view_on_non_contiguous_data;
         } else {
@@ -943,7 +947,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
-    template <typename T> constexpr status_code decode(std::optional<T> &value, major_type major, byte additionalInfo) {
+    template <typename T> constexpr decode_result decode(std::optional<T> &value, major_type major, byte additionalInfo) {
         if (major == major_type::Simple && additionalInfo == static_cast<byte>(22)) {
             value = std::nullopt;
             return status_code::success;
@@ -959,7 +963,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::no_match_for_optional_on_buffer;
     }
 
-    template <typename U> constexpr status_code decode([[maybe_unused]] as_named_map<U> value) {
+    template <typename U> constexpr decode_result decode([[maybe_unused]] as_named_map<U> value) {
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
         return detail::decode_named_map(*this, value.value_);
 #else
@@ -969,7 +973,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 #endif
     }
 
-    template <IsVariant Variant> constexpr status_code decode(Variant &value, major_type major, byte additionalInfo) {
+    template <IsVariant Variant> constexpr decode_result decode(Variant &value, major_type major, byte additionalInfo) {
         std::optional<std::uint64_t> tag;
         return decode_variant(value, major, additionalInfo, tag);
     }
@@ -982,56 +986,64 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::success;
     }
 
-    constexpr status_code decode(as_text_any &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(as_text_any &value, major_type major, byte additionalInfo) {
         if (major != major_type::TextString) {
             return status_code::no_match_for_tstr_on_buffer;
         }
         return decode_size_header(value, additionalInfo);
     }
+
     constexpr status_code decode_definite_tstr(as_text_any &value, std::uint64_t text_size) {
         value = {.size = text_size, .indefinite = false};
         return status_code::success;
     }
-    constexpr status_code decode(as_bstr_any &value, major_type major, byte additionalInfo) {
+
+    constexpr decode_result decode(as_bstr_any &value, major_type major, byte additionalInfo) {
         if (major != major_type::ByteString) {
             return status_code::no_match_for_bstr_on_buffer;
         }
         return decode_size_header(value, additionalInfo);
     }
+
     constexpr status_code decode_definite_bstr(as_bstr_any &value, std::uint64_t bstring_size) {
         value = {.size = bstring_size, .indefinite = false};
         return status_code::success;
     }
-    constexpr status_code decode(as_array_any &value, major_type major, byte additionalInfo) {
+
+    constexpr decode_result decode(as_array_any &value, major_type major, byte additionalInfo) {
         if (major != major_type::Array) {
             return status_code::no_match_for_array_on_buffer;
         }
         return decode_size_header(value, additionalInfo);
     }
-    constexpr status_code decode(as_map_any &value, major_type major, byte additionalInfo) {
+
+    constexpr decode_result decode(as_map_any &value, major_type major, byte additionalInfo) {
         if (major != major_type::Map) {
             return status_code::no_match_for_map_on_buffer;
         }
         return decode_size_header(value, additionalInfo);
     }
-    constexpr status_code decode(as_tag_any &value, major_type major, byte additionalInfo) {
+
+    constexpr decode_result decode(as_tag_any &value, major_type major, byte additionalInfo) {
         if (major != major_type::Tag) {
             return status_code::no_match_for_tag_on_buffer;
         }
         return decode_tag_argument(additionalInfo, value.tag);
     }
-    constexpr status_code decode(as_tag_any &value, std::uint64_t tag) {
+
+    constexpr decode_result decode(as_tag_any &value, std::uint64_t tag) {
         value.tag = tag;
         return status_code::success;
     }
 
-    constexpr status_code decode(indefinite_break &, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(indefinite_break &, major_type major, byte additionalInfo) {
         if (major != major_type::Simple) {
             return status_code::no_match_for_simple_on_buffer;
         }
         return additionalInfo == static_cast<byte>(31) ? status_code::success : status_code::no_match_for_tag_simple_on_buffer;
     }
 
+    /** Borrows the bytes of one encoded item, including its header. Returns `major_mismatch` if the requested major type differs. */
     template <typename RawView>
         requires IsEncodedItemView<RawView>
     constexpr status_code decode_encoded_view(RawView &value, std::optional<major_type> expected_major, status_code major_mismatch) {
@@ -1060,20 +1072,20 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     template <typename RawView>
         requires IsEncodedItemView<RawView>
-    constexpr status_code decode(RawView &value) {
+    constexpr decode_result decode(RawView &value) {
         if constexpr (IsEncodedArrayView<RawView>) {
             return decode_encoded_view(value, major_type::Array, status_code::no_match_for_array_on_buffer);
         } else if constexpr (IsEncodedMapView<RawView>) {
             return decode_encoded_view(value, major_type::Map, status_code::no_match_for_map_on_buffer);
         } else {
-            // No expected major: the mismatch status is never used.
+            // Any major type is allowed here, so the mismatch status is unused.
             return decode_encoded_view(value, std::nullopt, status_code::error);
         }
     }
 
     template <typename RawView>
         requires IsEncodedItemView<RawView>
-    constexpr status_code decode(RawView &value, major_type major, byte) {
+    constexpr decode_result decode(RawView &value, major_type major, byte) {
         if constexpr (IsEncodedArrayView<RawView>) {
             if (major != major_type::Array) {
                 return status_code::no_match_for_array_on_buffer;
@@ -1083,11 +1095,12 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 return status_code::no_match_for_map_on_buffer;
             }
         }
+
         reader_.seek(-1);
         return decode(value);
     }
 
-    constexpr status_code decode(simple &value, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(simple &value, major_type major, byte additionalInfo) {
         if (major != major_type::Simple) {
             return status_code::no_match_for_simple_on_buffer;
         } else if (additionalInfo < static_cast<byte>(24)) {
@@ -1101,30 +1114,32 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::success;
     }
 
-    template <typename F> constexpr status_code decode(bstr_sink<F> &sink, major_type major, byte additionalInfo) {
+    template <typename F> constexpr decode_result decode(bstr_sink<F> &sink, major_type major, byte additionalInfo) {
         return decode_string_sink<major_type::ByteString>(sink, major, additionalInfo);
     }
 
     template <typename T>
         requires(IsAnyBoundedSizeWrapper<T> && detail::IsSink<typename T::value_type>)
-    constexpr status_code decode(T &, major_type, byte) {
+    constexpr decode_result decode(T &, major_type, byte) {
         static_assert(always_false<T>::value, "sinks take no size bounds, return a status_code from the callback instead");
         return status_code::error;
     }
 
-    template <typename F> constexpr status_code decode(tstr_sink<F> &sink, major_type major, byte additionalInfo) {
+    template <typename F> constexpr decode_result decode(tstr_sink<F> &sink, major_type major, byte additionalInfo) {
         return decode_string_sink<major_type::TextString>(sink, major, additionalInfo);
     }
 
-    template <typename T, typename F> constexpr status_code decode(array_sink<T, F> &sink, major_type major, byte additionalInfo) {
+    template <typename T, typename F> constexpr decode_result decode(array_sink<T, F> &sink, major_type major, byte additionalInfo) {
         static_assert(!detail::builtin_decode_consumes_zero_bytes<self_t, T>(),
                       "as_array_sink elements must consume input, or a large count never ends");
+
         if (major != major_type::Array) {
             return status_code::no_match_for_array_on_buffer;
         }
 
         const bool indefinite = additionalInfo == static_cast<byte>(31);
         const auto size       = indefinite ? std::uint64_t{} : decode_unsigned(additionalInfo);
+
         for (std::uint64_t index = 0; indefinite || index != size; ++index) {
             T           element{};
             status_code status{};
@@ -1150,15 +1165,17 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename K, typename V, typename F>
-    constexpr status_code decode(map_sink<K, V, F> &sink, major_type major, byte additionalInfo) {
+    constexpr decode_result decode(map_sink<K, V, F> &sink, major_type major, byte additionalInfo) {
         static_assert(!detail::builtin_decode_consumes_zero_bytes<self_t, K>() || !detail::builtin_decode_consumes_zero_bytes<self_t, V>(),
                       "as_map_sink entries must consume input, or a large count never ends");
+
         if (major != major_type::Map) {
             return status_code::no_match_for_map_on_buffer;
         }
 
         const bool indefinite = additionalInfo == static_cast<byte>(31);
         const auto size       = indefinite ? std::uint64_t{} : decode_unsigned(additionalInfo);
+
         for (std::uint64_t index = 0; indefinite || index != size; ++index) {
             K           key{};
             V           value{};
@@ -1173,7 +1190,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                     return status;
                 }
 
-                // A break between a key and its value is malformed
+                // An indefinite map can end only between complete pairs.
                 const auto [value_major, value_info] = read_initial_byte();
                 if (value_major == major_type::Simple && value_info == static_cast<byte>(31)) {
                     return status_code::malformed_structure;
@@ -1209,17 +1226,16 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         static_assert(has_transcode + has_decode + has_free_decode + has_free_transcode == 1,
                       "provide exactly one decode or transcode customization, either a member or a free function");
 
-        // Automatic tag decoding - only performed if NOT in a variant context
-        // In a variant context the tag is already decoded. The reason is that
-        // a variant can hold multiple tags, and the tag is decoded once, then we find a matching type among the variant
-        // alternatives. If we are here, then we have already checked that this is the right tag.
+        detail::check_class_tag_sources<C>();
+
+        // Variant dispatch sets DecodeTag to false after matching the tag.
         if constexpr (DecodeTag && IsClassWithTagOverload<C>) {
             auto        tag = detail::get_major_6_tag_from_class(value);
             status_code tag_status;
 
             // Numeric metadata must validate both the tag major type and its value.
             if constexpr (detail::is_customization_tag_wrapper_v<std::remove_cvref_t<decltype(tag)>>) {
-                if constexpr (requires { this->decode(std::move(tag)); }) {
+                if constexpr (detail::CanDecodeRvalue<self_t, decltype(tag)>) {
                     tag_status = this->decode(std::move(tag));
                 } else {
                     // Core dynamic-tag decoding takes a mutable expected-tag wrapper.
@@ -1242,20 +1258,19 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             auto result = Access::decode(*this, value);
             return result.has_value() ? status_code::success : result.error();
         } else if constexpr (has_free_decode) {
-            /* This requires an indirect call in order for some compilers to find the overload. */
+            // Call outside the class so the member overloads do not suppress argument-dependent lookup.
             auto result = detail::adl_indirect_decode(*this, std::forward<C>(value));
             return result.has_value() ? status_code::success : result.error();
         } else {
             static_assert(has_free_transcode);
-            /* Transcode does not require an indirect call, because no other methods exist with the same name (decode) */
             auto result = transcode(*this, std::forward<C>(value));
             return result.has_value() ? status_code::success : result.error();
         }
     }
 
     template <typename C>
-        requires(IsClassWithDecodingOverload<self_t, C> && !HasIncompatibleDecodingCustomization<self_t, C>)
-    constexpr status_code decode(C &value) {
+        requires(IsClassWithDecodingOverload<customization_target, C> && !HasIncompatibleDecodingCustomization<customization_target, C>)
+    constexpr decode_result decode(C &value) {
         return decode_class_impl<C, true>(value);
     }
 
@@ -1266,15 +1281,15 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename C>
-        requires(IsClassWithDecodingOverload<self_t, C> && !HasIncompatibleDecodingCustomization<self_t, C>)
-    constexpr status_code decode(C &value, major_type, byte) {
+        requires(IsClassWithDecodingOverload<customization_target, C> && !HasIncompatibleDecodingCustomization<customization_target, C>)
+    constexpr decode_result decode(C &value, major_type, byte) {
         reader_.seek(-1);
         return this->decode(value);
     }
 
     template <typename C>
-        requires HasIncompatibleDecodingCustomization<self_t, C>
-    constexpr status_code decode(C &) {
+        requires HasIncompatibleDecodingCustomization<customization_target, C>
+    constexpr decode_result decode(C &) {
         static_assert(always_false<C>::value,
                       "custom decode/transcode must return a result with has_value() convertible to bool and error() convertible to "
                       "cbor::tags::status_code");
@@ -1282,8 +1297,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename C>
-        requires HasIncompatibleDecodingCustomization<self_t, C>
-    constexpr status_code decode(C &, major_type, byte) {
+        requires HasIncompatibleDecodingCustomization<customization_target, C>
+    constexpr decode_result decode(C &, major_type, byte) {
         static_assert(always_false<C>::value,
                       "custom decode/transcode must return a result with has_value() convertible to bool and error() convertible to "
                       "cbor::tags::status_code");
@@ -1291,25 +1306,27 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename C>
-        requires HasIncompatibleDecodingCustomization<self_t, C>
-    constexpr status_code decode(C &, std::uint64_t) {
+        requires HasIncompatibleDecodingCustomization<customization_target, C>
+    constexpr decode_result decode(C &, std::uint64_t) {
         static_assert(always_false<C>::value,
                       "custom decode/transcode must return a result with has_value() convertible to bool and error() convertible to "
                       "cbor::tags::status_code");
         return status_code::error;
     }
 
-    template <typename T> constexpr status_code decode(T &value) {
+    template <typename T> constexpr forwarding_result decode(T &value) {
         if (reader_.empty(data_)) {
             return status_code::incomplete;
         }
+
         const auto [majorType, additionalInfo] = read_initial_byte();
         return decode(value, majorType, additionalInfo);
     }
 
-    // The header of this value is read. A codec that only has decode(T &) for
-    // the type reads the header itself, so step back the one byte and call
-    // that, the same as for a type with its own decode
+    /**
+     * Dispatches from immediately after the initial byte. Pass its major type and additional information unchanged.
+     * If the codec reads its own initial byte, the decoder backs up one byte. Returns the codec status.
+     */
     template <typename T> constexpr status_code decode_after_header(T &value, major_type major, byte additionalInfo) {
         using customization = detail::codec_payload_mixin_customization<self_t>;
         if constexpr (customization::template wants_first_byte<std::remove_cvref_t<T>, detail::payload_decode_context::header>()) {
@@ -1320,8 +1337,10 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
-    // The tag of this variant alternative is read. A codec with nothing that
-    // takes the tag reads it itself, so go back to where the tag starts
+    /**
+     * Dispatches from immediately after a tag number. Pass the original additional information to preserve the tag width.
+     * A codec that reads its own tag gets the entire header without a second observer notification. Returns the codec status.
+     */
     template <typename T> constexpr status_code decode_after_tag(T &value, std::uint64_t tag, byte additionalInfo) {
         using customization = detail::codec_payload_mixin_customization<self_t>;
         if constexpr (customization::template wants_first_byte<std::remove_cvref_t<T>, detail::payload_decode_context::tag>()) {
@@ -1351,6 +1370,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         if (min != 0 || std::cmp_less(max, std::numeric_limits<std::uint64_t>::max())) {
             return status_code::size_limit_exceeded;
         }
+
         value = {.size = 0, .indefinite = true};
         return status_code::success;
     }
@@ -1392,6 +1412,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             if (status != status_code::success) {
                 return status;
             }
+
             return decode_definite_bstr(wrapped, size);
         }
     }
@@ -1399,6 +1420,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     template <IsTextString T>
     constexpr status_code decode_bounded_tstr(T &wrapped, major_type major, byte additionalInfo, std::size_t min, std::size_t max) {
         static_assert(!IsView<T> || IsConstView<T>, "if T is a view, it must be const, e.g tstr_view<std::deque<char>>");
+
         if constexpr (IsConstView<T> && (!IsContiguous<InputBuffer> && IsContiguous<T>)) {
             return status_code::contiguous_view_on_non_contiguous_data;
         }
@@ -1434,6 +1456,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             if (status != status_code::success) {
                 return status;
             }
+
             return decode_definite_tstr(wrapped, size);
         }
     }
@@ -1470,6 +1493,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             if (status != status_code::success) {
                 return status;
             }
+
             if constexpr (IsArrayHeader<std::remove_cvref_t<T>>) {
                 wrapped = {.size = size, .indefinite = false};
                 return status_code::success;
@@ -1506,6 +1530,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             if (status != status_code::success) {
                 return status;
             }
+
             if constexpr (IsMapHeader<std::remove_cvref_t<T>>) {
                 wrapped = {.size = size, .indefinite = false};
                 return status_code::success;
@@ -1515,9 +1540,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
-// Keep the scalar reader chain inline as more container codecs share it;
-// an out-of-line adapter adds a call for every integer in synchronous loops.
+    /** Decodes an unsigned argument. Throws on invalid additional information or incomplete input. */
 #if defined(__GNUC__) || defined(__clang__)
+    // Inlining avoids a separate call for every integer in a container.
     [[gnu::always_inline]]
 #endif
     constexpr uint64_t decode_unsigned(byte additionalInfo) {
@@ -1527,6 +1552,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return read_unsigned(additionalInfo);
     }
 
+    /** Reads a tag number after its initial byte. Returns the observer status or success. Throws on an invalid argument. */
     constexpr status_code decode_tag_argument(byte additionalInfo, std::uint64_t &tag) {
         tag = decode_unsigned(additionalInfo);
         if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
@@ -1543,12 +1569,16 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return -1 - static_cast<int64_t>(value);
     }
 
+    /** Reads a definite byte string after its initial byte and returns a view into the input. */
     constexpr auto decode_bstring(byte additionalInfo) { return decode_bstring_payload(decode_unsigned(additionalInfo)); }
 
+    /** Borrows `length` bytes at the current position and advances past them. Throws on incomplete input. */
     constexpr auto decode_bstring_payload(std::uint64_t length) { return take_bstring_payload(require_bytes(length)); }
 
+    /** Reads a definite text string after its initial byte and returns a view into the input. */
     constexpr auto decode_text(byte additionalInfo) { return decode_text_payload(decode_unsigned(additionalInfo)); }
 
+    /** Borrows `length` bytes of text at the current position and advances past them. Throws on incomplete input. */
     constexpr auto decode_text_payload(std::uint64_t length) { return take_text_payload(require_bytes(length)); }
 
     template <bool CheckBounds = false, typename T> constexpr status_code decode_indef_bstr(T &out, decode_size_bounds bounds = {}) {
@@ -1558,6 +1588,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         detail::appender<T>            appender_;
         [[maybe_unused]] std::uint64_t size{};
+
         while (true) {
             auto [major, additionalInfo] = read_initial_byte();
             if (major == major_type::Simple && additionalInfo == static_cast<byte>(31)) {
@@ -1577,6 +1608,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                     return status_code::size_limit_exceeded;
                 }
             }
+
             if constexpr (!IsContiguous<InputBuffer>) {
                 const auto payload_size = require_bytes(chunk_size);
                 for (auto remaining = payload_size; remaining != 0; --remaining) {
@@ -1591,6 +1623,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 auto chunk = decode_bstring_payload(chunk_size);
                 appender_(out, chunk);
             }
+
             if constexpr (CheckBounds) {
                 size += chunk_size;
             }
@@ -1604,6 +1637,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         detail::appender<T>            appender_;
         [[maybe_unused]] std::uint64_t size{};
+
         while (true) {
             auto [major, additionalInfo] = read_initial_byte();
             if (major == major_type::Simple && additionalInfo == static_cast<byte>(31)) {
@@ -1623,6 +1657,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                     return status_code::size_limit_exceeded;
                 }
             }
+
             if constexpr (!IsContiguous<InputBuffer>) {
                 const auto payload_size = require_bytes(chunk_size);
                 for (auto remaining = payload_size; remaining != 0; --remaining) {
@@ -1638,6 +1673,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 auto chunk = decode_text_payload(chunk_size);
                 appender_(out, chunk);
             }
+
             if constexpr (CheckBounds) {
                 size += chunk_size;
             }
@@ -1652,7 +1688,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             return decode_sink_payload(sink, decode_unsigned(additionalInfo));
         }
 
-        // Indefinite strings are definite chunks of the same type up to a break
+        // Only definite chunks of the same major type may appear before the break.
         while (true) {
             const auto [chunk_major, chunk_info] = read_initial_byte();
             if (chunk_major == major_type::Simple && chunk_info == static_cast<byte>(31)) {
@@ -1661,6 +1697,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             if (chunk_major != Major || chunk_info == static_cast<byte>(31)) {
                 return status_code::malformed_structure;
             }
+
             const auto status = decode_sink_payload(sink, decode_unsigned(chunk_info));
             if (status != status_code::success) {
                 return status;
@@ -1668,15 +1705,17 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
-    // Contiguous input hands over the payload in place, anything else in copied pieces
+    /** Delivers a string payload to a sink and stops on its first error. Callback views are valid only during the call. */
     template <typename Sink> constexpr status_code decode_sink_payload(Sink &sink, std::uint64_t length) {
         const auto payload_size = require_bytes(length);
         if (payload_size == 0) {
             return status_code::success;
         }
+
         if constexpr (IsContiguous<InputBuffer>) {
             return sink.deliver(take_bstring_payload(payload_size));
         } else {
+            // Reuse a bounded scratch buffer across callbacks for non-contiguous input.
             std::array<byte, 256> piece{};
             for (auto remaining = payload_size; remaining != 0;) {
                 const auto count = static_cast<std::size_t>(std::min<size_type>(remaining, piece.size()));
@@ -1716,21 +1755,28 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                                                               bounds.max_size);
     }
 
+    /**
+     * Converts a payload length to `size_type` and throws if it does not fit. For contiguous or sized input,
+     * also throws on a short payload. For unsized non-contiguous input, check for the end as each byte is read.
+     */
     constexpr size_type require_bytes(std::uint64_t length) {
         if constexpr (std::numeric_limits<size_type>::max() < std::numeric_limits<std::uint64_t>::max()) {
             if (length > static_cast<std::uint64_t>(std::numeric_limits<size_type>::max())) {
                 throw detail::decode_status_exception{status_code::size_limit_exceeded};
             }
         }
+
         const auto needed = static_cast<size_type>(length);
         if (needed == 0) {
             return 0;
         }
+
         if constexpr (IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer>) {
             if (reader_.empty(data_, needed - 1)) {
                 throw parse_incomplete_exception("Unexpected end of input");
             }
         }
+
         return needed;
     }
 
@@ -1754,6 +1800,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             if (payload_size == 0U) {
                 return info;
             }
+
             const auto   *payload = std::ranges::data(data_) + reader_.position_;
             std::uint64_t value{};
             if (info < 26U) {
@@ -1769,6 +1816,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                     value = detail::load_cbor_big_endian<std::uint64_t>(payload);
                 }
             }
+
             reader_.position_ += payload_size;
             return value;
         }
@@ -1803,8 +1851,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return static_cast<uint8_t>(reader_.read(data_));
     }
 
-    // Keep fixed-width floating-point payload reads in the scalar loop, as with
-    // integer arguments; an outlined read would add a call for every element.
+    // Inlining avoids a separate call for every floating-point element.
     template <typename UInt>
 #if defined(__GNUC__) || defined(__clang__)
     [[gnu::always_inline]]
@@ -1845,7 +1892,6 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return simple{static_cast<simple::value_type>(reader_.read(data_))};
     }
 
-    // CBOR Float16 decoding function
     constexpr float16_t read_float16() { return float16_t{read_uint16()}; }
 
     constexpr float read_float() {
@@ -1858,6 +1904,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return std::bit_cast<double>(bits);
     }
 
+    /** Consumes the initial byte and returns its major type and additional information. Throws on empty input. */
 #if defined(__GNUC__) || defined(__clang__)
     [[gnu::always_inline]]
 #endif
@@ -1878,12 +1925,12 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         [[maybe_unused]] size_t      index{0};
         [[maybe_unused]] status_code result{status_code::success};
 
-        template <typename U> constexpr bool operator()(U &&arg) /* TODO: missing forward, or just by ref */ {
+        template <typename U> constexpr bool operator()(U &&arg) {
             if constexpr (std::is_same_v<void, decltype(dec_.decode(arg))>) {
                 dec_.decode(arg);
             } else {
                 result = dec_.decode(arg);
-                index++; // TODO: Will be used later
+                index++;
                 return result == status_code::success;
             }
             return false;
@@ -1917,8 +1964,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 return status;
             return std::apply([this](auto &&...args) { return this->applier(args...); }, tuple);
         } else {
-            // Single-field and unwrapped groups pass the header to their first
-            // field, a codec that starts on the first byte gets it stepped back.
+            // Without a group header, the initial byte belongs to the first field.
             const auto status = decode_after_header(std::get<0>(tuple), major, additional_info);
             if (status != status_code::success) {
                 return status;
@@ -1951,21 +1997,21 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return expected_type{encoded_byte_view{byte_range{start, cursor, size}}};
     }
 
+    /** Returns an iterator to the next unread byte or the end of the input. */
     constexpr auto tell() const noexcept {
         if constexpr (IsContiguous<InputBuffer>) {
-            return /* Iterator */ std::ranges::begin(data_) + static_cast<std::ptrdiff_t>(reader_.position_);
+            return std::ranges::begin(data_) + static_cast<std::ptrdiff_t>(reader_.position_);
         } else {
-            return /* Iterator */ reader_.position_; // TODO: actual Iterator
+            return reader_.position_;
         }
     }
 
-    // Internal reference, must be public, variadic friends only in c++26
+    // Codec mixins need access to the reader. C++20 cannot befriend a pack of mixins.
     const InputBuffer &data_;
     reader_type        reader_;
 
   private:
-    // The tag, if present, has already been consumed. The payload still
-    // starts at its first byte, unlike decode_group_from_header().
+    // Any tag has been consumed. The reader is at the start of the group payload.
     template <typename Tuple> constexpr status_code decode_group_fields(Tuple &&fields) {
         const auto status = decode_wrapped_group(fields);
         if (status != status_code::success)
@@ -1977,22 +2023,22 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     // Decoders without a tag observer need no replay state or storage.
     struct no_tag_observer {};
+
     [[no_unique_address]] std::conditional_t<(detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...), std::optional<size_type>,
                                              no_tag_observer> reread_tag_end_{};
 
-    // Lives while a tag number that was read and observed is read once more
-    // from its first byte. The observers hear of that tag once
+    // Restore the outer observer state when a codec finishes rereading a tag.
     struct [[nodiscard]] tag_observed_once {
         std::optional<size_type> &slot;
         std::optional<size_type>  previous;
+
         constexpr ~tag_observed_once() { slot = previous; }
     };
 
-    // For the resumable decoder, which peeks at the tag of a variant to pick
-    // the alternative and then reads the item from its first byte, again after
-    // every wait. tag_end is where the peeked tag number ends, or nothing when
-    // there was no tag to peek at
     friend struct detail::observed_tag_access;
+
+    // A resumable decoder can peek at a variant tag and reread it after each wait.
+    // When present, tag_end marks the end of the tag already reported to observers.
     constexpr auto observe_tag_once(std::optional<size_type> tag_end) noexcept {
         if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
             const auto previous = reread_tag_end_;
@@ -2006,25 +2052,25 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
-    // One item as it is on the wire, for walk_item and validate_item. A codec
-    // that only has decode(T &) says what a value means, the wire stays as it is
     friend struct detail::walk_token_access;
+
+    // walk_item and validate_item inspect the original wire type. Skip codecs that read their own initial byte.
     template <IsVariant Variant> constexpr status_code decode_wire_token(Variant &value, major_type major, byte additionalInfo) {
         std::optional<std::uint64_t> tag;
         return decode_variant<false>(value, major, additionalInfo, tag);
     }
 
-    // A decode(T &) codec the decoder stepped back for and that is still running
+    // Track active decode(T &) calls that started by rereading the initial byte.
     struct first_byte_call {
         const void            *type;
         size_type              offset;
         const first_byte_call *outer;
     };
+
     const first_byte_call *first_byte_calls_{};
 
-    // The reader stands on the value's first byte again. A codec that asks for
-    // its own type at the byte it started on, through an optional or a variant
-    // say, would be called from here without end
+    // Requesting the same type at the same offset through an optional or variant
+    // would otherwise reenter the codec indefinitely.
     template <typename T> constexpr status_code decode_from_first_byte(T &value) {
         const first_byte_call call{&detail::decoded_type_token<std::remove_cvref_t<T>>, current_offset(), first_byte_calls_};
         for (const auto *outer = call.outer; outer != nullptr; outer = outer->outer) {
@@ -2036,37 +2082,34 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         struct restore_calls {
             const first_byte_call *&slot;
             const first_byte_call  *previous;
+
             constexpr ~restore_calls() { slot = previous; }
         } guard{first_byte_calls_, std::exchange(first_byte_calls_, &call)};
 
         return this->decode(value);
     }
 
-    // 24 to 27 say the tag number takes 1, 2, 4 or 8 more bytes
+    // Additional information values 24 through 27 encode tag numbers in 1, 2, 4 or 8 extra bytes.
     [[nodiscard]] static constexpr size_type tag_number_bytes(byte additionalInfo) noexcept {
         const auto info = static_cast<unsigned>(additionalInfo);
         return info < 24U ? size_type{0} : size_type{1} << (info - 24U);
     }
 
-    // Where the reader stood when a variant was entered, and whether one of
-    // its alternatives has given up since
+    // Record the position at variant entry and whether a previous alternative failed to match.
     struct variant_start {
         size_type offset;
         bool      has_tag;
         bool      gave_up;
     };
 
-    // Whether a variant has to know where its alternatives start. Only a codec
-    // that has decode(T &) alone looks at bytes again, and it can sit anywhere
-    // below an alternative: inside an optional, behind another codec. So with
-    // codecs installed every variant keeps track, and without any none does
+    // A codec nested inside an alternative can reread its initial byte. Track the
+    // starting position only when an extension could require that dispatch.
     static constexpr bool variant_alternatives_step_back = detail::codec_payload_mixin_customization<self_t>::has_codecs;
 
-    // Back to where the alternatives of a variant start: after the first byte,
-    // or after the tag number once that is read. An alternative that gave up
-    // partway left the reader inside its payload
+    // A failed alternative may have consumed part of its payload. The next one
+    // starts after the initial byte or after the tag number if already read.
     constexpr void rewind_variant(const variant_start &start, byte additionalInfo, const std::optional<std::uint64_t> &tag) {
-        // The tag number may have been read since the variant was entered
+        // Account for tags read since entering this variant.
         const auto offset = !start.has_tag && tag ? start.offset + tag_number_bytes(additionalInfo) : start.offset;
         if (const auto now = current_offset(); now != offset) {
             reader_.seek(static_cast<std::ptrdiff_t>(offset) - static_cast<std::ptrdiff_t>(now));
@@ -2098,6 +2141,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                     ++reader_.current_offset_;
                 }
             }
+
             return bstr_view_t{subrange(start, reader_.position_)};
         }
     }
@@ -2127,6 +2171,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                     ++reader_.current_offset_;
                 }
             }
+
             return tstr_view_t{subrange(start, reader_.position_)};
         }
     }
@@ -2168,16 +2213,6 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
-    // A mixin that only observes tags can still use the shared tag path.
-    // Preserve header dispatch when a codec handles the optional or its child.
-    template <typename T> static consteval bool variant_codec_applies() {
-        using customization = detail::codec_payload_mixin_customization<self_t>;
-        using detail::payload_decode_context;
-        return customization::template starts_on_first_byte<T>() ||
-               customization::template selects_codec<T, payload_decode_context::header>() ||
-               customization::template selects_codec<T, payload_decode_context::tag>();
-    }
-
     // The tag belongs to the whole variant, including alternatives inside an
     // optional. Keep the same argument when trying the next alternative.
     template <bool FirstByteCodecs, typename T>
@@ -2203,8 +2238,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         } else {
             if constexpr (IsOptional<T> && detail::matches_major_dispatch<T>(major_type::Tag)) {
                 if (major == major_type::Tag) {
-                    if constexpr (detail::is_optional_v<T> && !variant_codec_applies<T>() &&
-                                  !variant_codec_applies<typename T::value_type>()) {
+                    using customization = detail::codec_payload_mixin_customization<self_t>;
+                    if constexpr (customization::template optional_uses_variant_tag<T>()) {
                         auto       child  = detail::make_decode_value_for_optional<typename T::value_type>(value);
                         const auto status = decode_variant_alternative<FirstByteCodecs>(child, major, info, tag, hard_error);
                         if (status == status_code::success)
@@ -2224,201 +2259,88 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
     }
 
-    // Keep std::variant on the original pack-based fast path; generic trait-backed variant dispatch is slower here.
-    // FirstByteCodecs is off for walk_item and validate_item, see decode_wire_token
+    // Keep the std::variant pack expansion and assignment fast path. Trait-backed
+    // variants assign by index, but both use the same matching and error policy.
     template <bool FirstByteCodecs = true, typename... T>
-    constexpr status_code decode_variant(std::variant<T...> &value, major_type major, byte additionalInfo,
-                                         std::optional<std::uint64_t> &tag) {
-        using namespace detail;
-        static_assert(
-            (!IsDynamicBoundedSizeWrapper<T> && ...),
-            "dynamic_bounded_size cannot be decoded as a variant alternative because variant decoding creates a new unconfigured value");
-        static_assert((IsCborMajor<T> && ...),
-                      "All types must be CBOR major types, most likely you have a struct or class without a \"cbor_tag\" in the variant.");
-
-        // TODO: Remove this requirement
-        static_assert((std::is_default_constructible_v<T> && ...), "All types must be default constructible. Because in order to "
-                                                                   "decode into the type, it must be default constructed first.");
-
-        // Check ambiguous types in the variant.
-        using Variant = std::variant<T...>;
-        require_unambiguous_variant_dispatch<Variant>();
-        // TODO: Revisit variant validity as a separate check from dispatch ambiguity.
-        // Do not restore this as an unmatched-only guard; it misses invalid nested containers
-        // and can drift from IsCborMajor/decoder overload truth.
-        // static_assert(matching_major_types[MajorIndex::Unmatched] == 0, "Unmatched major types in variant");
-
-        bool        saw_incomplete = false;
-        status_code hard_error     = status_code::success;
-
-        // Where the alternatives start, for when one gives up partway. A
-        // variant inside a variant gets here with the tag number already read
-        constexpr bool steps_back = FirstByteCodecs && variant_alternatives_step_back;
-        variant_start  start{steps_back ? current_offset() : size_type{0}, steps_back && tag.has_value(), false};
-
-        auto try_decode = [this, major, additionalInfo, &start, &value, &tag, &saw_incomplete,
-                           &hard_error]<bool CatchAllPass, typename U>() -> bool {
-            using raw_type = std::remove_cvref_t<U>;
-            if (hard_error != status_code::success) {
-                return false;
-            }
-            if (!matches_major_dispatch<raw_type>(major)) {
-                return false;
-            }
-
-            if (major == major_type::Simple && !detail::matches_simple_dispatch<CatchAllPass, raw_type>(additionalInfo)) {
-                return false;
-            }
-
-            // Every alternative reads the same bytes
-            if constexpr (steps_back) {
-                if (start.gave_up) {
-                    rewind_variant(start, additionalInfo, tag);
-                }
-            } else {
-                static_cast<void>(start);
-            }
-
-            raw_type   decoded_value;
-            const auto result =
-                this->template decode_variant_alternative<FirstByteCodecs>(decoded_value, major, additionalInfo, tag, hard_error);
-            if (result == status_code::success) {
-                value = std::move(decoded_value);
-                return true;
-            }
-            if constexpr (steps_back) {
-                start.gave_up = true;
-            }
-            if (result == status_code::incomplete) {
-                saw_incomplete = true;
-                return false;
-            } else if (!detail::is_retriable_variant_mismatch(result)) {
-                hard_error = result;
-                return false;
-            } else {
-                return false;
-            }
-        };
-
-        bool found = false;
-        if (major == major_type::Simple) {
-            found = (try_decode.template operator()<false, T>() || ...);
-            if (!found) {
-                found = (try_decode.template operator()<true, T>() || ...);
-            }
-        } else {
-            found = (try_decode.template operator()<false, T>() || ...);
-        }
-        if (!found) {
-            if (hard_error != status_code::success) {
-                return hard_error;
-            }
-            if (saw_incomplete) {
-                return status_code::incomplete;
-            }
-            return status_code::no_match_in_variant_on_buffer;
-        }
-        return status_code::success;
+    constexpr status_code decode_variant(std::variant<T...> &value, major_type major, byte info, std::optional<std::uint64_t> &tag) {
+        return decode_variant_candidates<FirstByteCodecs, std::variant<T...>, T...>(value, major, info, tag);
     }
 
     template <bool FirstByteCodecs = true, IsVariant Variant>
-    constexpr status_code decode_variant(Variant &value, major_type major, byte additionalInfo, std::optional<std::uint64_t> &tag) {
-        using namespace detail;
-        using variant_type = std::remove_cvref_t<Variant>;
+    constexpr status_code decode_variant(Variant &value, major_type major, byte info, std::optional<std::uint64_t> &tag) {
+        return detail::with_variant_alternatives<Variant>(
+            [&]<typename... T> { return decode_variant_candidates<FirstByteCodecs, Variant, T...>(value, major, info, tag); });
+    }
 
+    template <bool FirstByteCodecs, typename Variant, typename... Alternatives>
+    constexpr status_code decode_variant_candidates(Variant &value, major_type major, byte info, std::optional<std::uint64_t> &tag) {
         static_assert(
-            detail::with_variant_alternatives<variant_type>([]<typename... Alternatives>() { return (IsCborMajor<Alternatives> && ...); }),
-            "All variant alternatives must be CBOR major types, most likely you have a struct or class without a \"cbor_tag\" in the "
-            "variant.");
+            (!IsDynamicBoundedSizeWrapper<Alternatives> && ...),
+            "dynamic_bounded_size cannot be decoded as a variant alternative because variant decoding creates a new unconfigured value");
+        static_assert((IsCborMajor<Alternatives> && ...), "All variant alternatives must be CBOR major types");
+        static_assert((std::is_default_constructible_v<Alternatives> && ...),
+                      "Variant decoding requires default-constructible alternatives");
+        detail::require_unambiguous_variant_dispatch<Variant>();
 
-        // TODO: Remove this requirement
-        static_assert(
-            detail::with_variant_alternatives<variant_type>(
-                []<typename... Alternatives>() { return (std::is_default_constructible_v<Alternatives> && ...); }),
-            "All variant alternatives must be default constructible. Because in order to decode into the type, each alternative must be "
-            "default constructed first.");
-
-        // Check ambiguous types in the variant.
-        require_unambiguous_variant_dispatch<variant_type>();
-        // TODO: Revisit variant validity as a separate check from dispatch ambiguity.
-        // Do not restore this as an unmatched-only guard; it misses invalid nested containers
-        // and can drift from IsCborMajor/decoder overload truth.
-        // static_assert(matching_major_types[MajorIndex::Unmatched] == 0, "Unmatched major types in variant");
-
-        bool        saw_incomplete = false;
-        status_code hard_error     = status_code::success;
-
-        // Where the alternatives start, see the std::variant overload
+        // An inner variant may inherit a tag already read by the outer variant.
+        // Wire-token validation never invokes first-byte codecs.
         constexpr bool steps_back = FirstByteCodecs && variant_alternatives_step_back;
         variant_start  start{steps_back ? current_offset() : size_type{0}, steps_back && tag.has_value(), false};
+        bool           saw_incomplete = false;
+        status_code    hard_error     = status_code::success;
 
-        auto try_decode = [this, major, additionalInfo, &start, &value, &tag, &saw_incomplete,
-                           &hard_error]<bool CatchAllPass, std::size_t I>() -> bool {
-            using raw_type = detail::variant_alternative_t<I, variant_type>;
-            if (hard_error != status_code::success) {
+        auto try_decode = [&]<bool CatchAllPass, typename T, std::size_t Index = 0>() {
+            if (hard_error != status_code::success || !detail::matches_major_dispatch<T>(major))
                 return false;
-            }
-            if (!matches_major_dispatch<raw_type>(major)) {
-                return false;
-            }
 
-            if (major == major_type::Simple && !detail::matches_simple_dispatch<CatchAllPass, raw_type>(additionalInfo)) {
+            if (major == major_type::Simple && !detail::matches_simple_dispatch<CatchAllPass, T>(info))
                 return false;
-            }
 
-            // Every alternative reads the same bytes
+            // Every viable candidate must start from the same input position.
             if constexpr (steps_back) {
-                if (start.gave_up) {
-                    rewind_variant(start, additionalInfo, tag);
-                }
-            } else {
-                static_cast<void>(start);
+                if (start.gave_up)
+                    rewind_variant(start, info, tag);
             }
 
-            raw_type   decoded_value;
-            const auto result =
-                this->template decode_variant_alternative<FirstByteCodecs>(decoded_value, major, additionalInfo, tag, hard_error);
+            T          decoded;
+            const auto result = decode_variant_alternative<FirstByteCodecs>(decoded, major, info, tag, hard_error);
             if (result == status_code::success) {
-                detail::variant_assign<I>(value, std::move(decoded_value));
+                if constexpr (detail::is_std_variant<Variant>::value)
+                    value = std::move(decoded);
+                else
+                    detail::variant_assign<Index>(value, std::move(decoded));
+
                 return true;
             }
-            if constexpr (steps_back) {
+
+            if constexpr (steps_back)
                 start.gave_up = true;
-            }
-            if (result == status_code::incomplete) {
+
+            if (result == status_code::incomplete)
                 saw_incomplete = true;
-                return false;
-            } else if (!detail::is_retriable_variant_mismatch(result)) {
+            else if (!detail::is_retriable_variant_mismatch(result))
                 hard_error = result;
-                return false;
+
+            return false;
+        };
+
+        auto try_pass = [&]<bool CatchAllPass> {
+            if constexpr (detail::is_std_variant<Variant>::value) {
+                return (try_decode.template operator()<CatchAllPass, std::remove_cvref_t<Alternatives>>() || ...);
             } else {
-                return false;
+                return detail::with_variant_alternative_indices<Variant>(
+                    [&]<std::size_t... Indices> { return (try_decode.template operator()<CatchAllPass, Alternatives, Indices>() || ...); });
             }
         };
 
-        auto try_decode_alternatives = [&]<bool CatchAllPass, std::size_t... Is>(std::index_sequence<Is...>) {
-            return (try_decode.template operator()<CatchAllPass, Is>() || ...);
-        };
+        // Give exact simple values priority over catch-all alternatives.
+        if (try_pass.template operator()<false>() || (major == major_type::Simple && try_pass.template operator()<true>()))
+            return status_code::success;
 
-        bool found = false;
-        if (major == major_type::Simple) {
-            found = try_decode_alternatives.template operator()<false>(std::make_index_sequence<detail::variant_size_v<variant_type>>{});
-            if (!found) {
-                found = try_decode_alternatives.template operator()<true>(std::make_index_sequence<detail::variant_size_v<variant_type>>{});
-            }
-        } else {
-            found = try_decode_alternatives.template operator()<false>(std::make_index_sequence<detail::variant_size_v<variant_type>>{});
-        }
-        if (!found) {
-            if (hard_error != status_code::success) {
-                return hard_error;
-            }
-            if (saw_incomplete) {
-                return status_code::incomplete;
-            }
-            return status_code::no_match_in_variant_on_buffer;
-        }
-        return status_code::success;
+        if (hard_error != status_code::success)
+            return hard_error;
+
+        return saw_incomplete ? status_code::incomplete : status_code::no_match_in_variant_on_buffer;
     }
 
     template <typename RawView, typename Iterator>
@@ -2442,7 +2364,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 };
 
-// Public construction supports composition of codec mixins.
+/** Decodes `as_indefinite` only when the input uses the indefinite-length form. */
 // NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename T> struct cbor_indefinite_decoder {
     using byte = std::byte;
@@ -2450,6 +2372,7 @@ template <typename T> struct cbor_indefinite_decoder {
     template <typename U>
     constexpr status_code decode_indefinite_with_major(as_indefinite<U> value, major_type major, byte additionalInfo) {
         auto &dec = detail::underlying<T>(this);
+
         if constexpr (IsBinaryString<U> && !IsBinaryHeader<U> && !IsConstView<U>) {
             if (major != major_type::ByteString || additionalInfo != static_cast<byte>(31)) {
                 return status_code::no_match_for_bstr_on_buffer;
@@ -2487,7 +2410,7 @@ template <typename T> struct cbor_indefinite_decoder {
         }
     }
 
-    template <typename U> constexpr status_code decode(as_indefinite<U> value) {
+    template <typename U> constexpr typename detail::decode_signature<T>::result decode(as_indefinite<U> value) {
         auto &dec = detail::underlying<T>(this);
         if (dec.reader_.empty(dec.data_)) {
             return status_code::incomplete;
@@ -2497,12 +2420,13 @@ template <typename T> struct cbor_indefinite_decoder {
         return decode_indefinite_with_major(value, major, additionalInfo);
     }
 
-    template <typename U> constexpr status_code decode(as_indefinite<U> value, major_type major, byte additionalInfo) {
+    template <typename U>
+    constexpr typename detail::decode_signature<T>::result decode(as_indefinite<U> value, major_type major, byte additionalInfo) {
         return decode_indefinite_with_major(value, major, additionalInfo);
     }
 };
 
-// Public construction supports composition of codec mixins.
+/** Checks definite array and map counts. For `wrap_as_array`, also decodes the fields in order. */
 // NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename T> struct cbor_header_decoder {
     constexpr auto get_and_validate_header(major_type expectedMajorType) {
@@ -2518,12 +2442,14 @@ template <typename T> struct cbor_header_decoder {
         if (additionalInfo == std::byte{31}) {
             return status_code::unexpected_group_size;
         }
+
         auto size = detail::underlying<T>(this).decode_unsigned(additionalInfo);
         return (size == expectedSize) ? status_code::success : status_code::unexpected_group_size;
     }
 
-    constexpr status_code                           decode(as_array value) { return validate_size(major_type::Array, value.size_); }
-    template <typename... Ts> constexpr status_code decode(wrap_as_array<Ts...> value) {
+    constexpr typename detail::decode_signature<T>::result decode(as_array value) { return validate_size(major_type::Array, value.size_); }
+
+    template <typename... Ts> constexpr typename detail::decode_signature<T>::result decode(wrap_as_array<Ts...> value) {
         static_assert(detail::wrap_as_array_has_destinations<Ts...>,
                       "decoding wrap_as_array requires lvalues or bounds adapters that borrow lvalues");
 
@@ -2531,22 +2457,27 @@ template <typename T> struct cbor_header_decoder {
         if (result != status_code::success) {
             return result;
         }
+
         return std::apply([this](auto &&...args) { return detail::underlying<T>(this).applier(std::forward<decltype(args)>(args)...); },
                           value.values_);
     }
-    constexpr status_code decode(as_map value) { return validate_size(major_type::Map, value.size_); }
+
+    constexpr typename detail::decode_signature<T>::result decode(as_map value) { return validate_size(major_type::Map, value.size_); }
 };
 
+/** Returns a decoder that borrows the supplied buffer and uses the built-in codecs and default options. */
 template <CborInputBuffer InputBuffer> inline auto make_decoder(InputBuffer &buffer) {
     return decoder<InputBuffer, default_options, cbor_header_decoder, cbor_indefinite_decoder>(buffer);
 }
 
+/** Returns a decoder that borrows the supplied buffer and adds `Extensions` to the built-in codecs. */
 template <template <typename> typename... Extensions, CborInputBuffer InputBuffer>
     requires(sizeof...(Extensions) > 0)
 inline auto make_decoder(InputBuffer &buffer) {
     return decoder<InputBuffer, default_options, cbor_header_decoder, cbor_indefinite_decoder, Extensions...>(buffer);
 }
 
+/** Returns a decoder that borrows the supplied buffer and uses `DecoderOptions` with any requested codec extensions. */
 template <IsOptions DecoderOptions, template <typename> typename... Extensions, CborInputBuffer InputBuffer>
 inline auto make_decoder_with_options(InputBuffer &buffer) {
     return decoder<InputBuffer, DecoderOptions, cbor_header_decoder, cbor_indefinite_decoder, Extensions...>(buffer);
