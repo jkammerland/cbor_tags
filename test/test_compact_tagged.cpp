@@ -1357,6 +1357,47 @@ TEST_CASE("compact tagged variants preserve duplicate alternative indexes") {
     CHECK(std::get<1>(out) == 9U);
 }
 
+TEST_CASE("custom_codec_1 decodes a dynamic span into the active variant alternative") {
+    using payload = std::variant<std::span<int>, bool>;
+    std::array             values{7, 8};
+    const payload          source{std::span<int>{values}};
+    std::vector<std::byte> encoded;
+    REQUIRE(make_encoder<codec::custom_1>(encoded)(as_ref(static_tag<42>{}, source)));
+
+    std::array<int, 2> storage{};
+    payload            destination{std::span<int>{storage}};
+    REQUIRE(make_decoder<codec::custom_1>(encoded)(as_ref(static_tag<42>{}, destination)));
+    REQUIRE(destination.index() == 0U);
+    CHECK(std::get<0>(destination).data() == storage.data());
+    CHECK(storage == values);
+
+    // A different active alternative supplies no storage for a span.
+    destination       = true;
+    const auto result = make_decoder<codec::custom_1>(encoded)(as_ref(static_tag<42>{}, destination));
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == status_code::unexpected_group_size);
+    REQUIRE(destination.index() == 1U);
+    CHECK(std::get<1>(destination));
+}
+
+TEST_CASE("custom_codec_1 preserves span storage inside an active variant record") {
+    struct record {
+        std::span<int> items;
+    };
+    using payload = std::variant<bool, record>;
+    std::array             values{7, 8};
+    const payload          source{record{values}};
+    std::vector<std::byte> encoded;
+    REQUIRE(make_encoder<codec::custom_1>(encoded)(as_ref(static_tag<42>{}, source)));
+
+    std::array<int, 2> storage{};
+    payload            destination{record{storage}};
+    REQUIRE(make_decoder<codec::custom_1>(encoded)(as_ref(static_tag<42>{}, destination)));
+    REQUIRE(destination.index() == 1U);
+    CHECK(std::get<1>(destination).items.data() == storage.data());
+    CHECK(storage == values);
+}
+
 TEST_CASE("compact tagged variants decode non-default alternatives when the destination is seeded with the same index") {
 
     using payload = std::variant<std::uint8_t, std::span<const std::byte, 2>>;
