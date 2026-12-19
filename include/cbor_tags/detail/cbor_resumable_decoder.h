@@ -101,7 +101,7 @@ template <typename T> struct resume_tag_wrapper {
 template <typename Source, typename Options, template <typename> typename... Codecs>
 class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_decode_context<Source, Options, Codecs...>>>... {
     using self_type      = resumable_decode_context;
-    using decoder_type   = cbor::tags::decoder<Source, Options, cbor_header_decoder, cbor_indefinite_decoder, Codecs...>;
+    using decoder_type   = tags::decoder<Source, Options, cbor_header_decoder, cbor_indefinite_decoder, Codecs...>;
     using mixins         = std::tuple<Codecs<self_type>...>;
     using codec_dispatch = codec_payload_mixin_customization<decoder_type>;
     Source         &source_;
@@ -1420,8 +1420,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     // state. Only complete children contribute to the published byte count.
     template <std::size_t MinimumSize, typename Decode>
     static window_decode_result decode_leaf_window(std::span<const std::byte> window, Decode &&decode) {
-        cbor::tags::decoder<std::span<const std::byte>, Options> contiguous(window);
-        window_decode_result                                     result{status_code::success, 0};
+        tags::decoder<std::span<const std::byte>, Options> contiguous(window);
+        window_decode_result                               result{status_code::success, 0};
         result.status = attempt_decode([&] {
             return decode(
                 contiguous, [&] { result.completed = contiguous.reader_.position_; },

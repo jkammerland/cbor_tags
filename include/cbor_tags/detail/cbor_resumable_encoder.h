@@ -68,10 +68,10 @@ template <typename Options> struct resumable_leaf_encoder : encoder<std::span<st
 
 template <typename Source, typename Options, template <typename> typename... Codecs>
 class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_encode_context<Source, Options, Codecs...>>>... {
-    using self_type    = resumable_encode_context;
-    using encoder_type = cbor::tags::encoder<Source, Options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder,
-                                             cbor_variant_encoder, Codecs...>;
-    using mixins       = std::tuple<Codecs<self_type>...>;
+    using self_type = resumable_encode_context;
+    using encoder_type =
+        encoder<Source, Options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder, cbor_variant_encoder, Codecs...>;
+    using mixins = std::tuple<Codecs<self_type>...>;
 
     Source         &source_;
     resume_control &control_;

@@ -603,7 +603,7 @@ concept HasIncompatibleDecodingCustomization =
 
 template <typename T>
 concept HasTagNonConstructible = requires(T) {
-    { cbor::tags::cbor_tag<T>() } -> std::convertible_to<std::uint64_t>;
+    { cbor_tag<T>() } -> std::convertible_to<std::uint64_t>;
 };
 
 /** An unqualified `cbor_tag(value)` supplies the tag number through argument-dependent lookup. */

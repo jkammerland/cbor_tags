@@ -249,7 +249,7 @@ template <typename OutputBuffer> struct smart_annotator {
         }
 
         std::string result;
-        cbor::tags::append_escaped_diagnostic_text(result, text.begin(), text.end());
+        append_escaped_diagnostic_text(result, text.begin(), text.end());
         return result;
     }
 
