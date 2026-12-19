@@ -186,7 +186,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
      * or a borrowed view of those bytes on success. Discard the decoder after any failure, including
      * `status_code::incomplete`. The reader may have advanced and destinations may hold a decoded prefix.
      */
-    template <typename... T> expected_type operator()(T &&...args) noexcept {
+    template <typename... T> [[nodiscard]] expected_type operator()(T &&...args) noexcept {
         try {
             if constexpr (detail::return_consumed_bytes_option_v<Options>) {
                 return decode_with_consumed_bytes(std::forward<T>(args)...);
@@ -734,7 +734,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename T>
-        requires(detail::class_tag_source_count<T> != 0 && IsClassWithDecodingOverload<customization_target, T> &&
+        requires(detail::class_tag_source_count<T> != 0 &&
+                 CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(IsClassWithDecodingOverload<customization_target, T>) &&
                  !HasIncompatibleDecodingCustomization<customization_target, T>)
     constexpr decode_result decode(T &value, std::uint64_t tag) {
         const auto class_tag = static_cast<std::uint64_t>(detail::get_major_6_tag_from_class(value));
@@ -1216,7 +1217,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename C, bool DecodeTag = true>
-        requires(IsClassWithDecodingOverload<self_t, C> && !HasIncompatibleDecodingCustomization<self_t, C>)
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(IsClassWithDecodingOverload<self_t, C>) &&
+                 !HasIncompatibleDecodingCustomization<self_t, C>)
     constexpr status_code decode_class_impl(C &value) {
         constexpr bool has_transcode      = HasTranscodeMethod<self_t, C>;
         constexpr bool has_decode         = HasDecodeMethod<self_t, C>;
@@ -1269,26 +1271,29 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename C>
-        requires(IsClassWithDecodingOverload<customization_target, C> && !HasIncompatibleDecodingCustomization<customization_target, C>)
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(IsClassWithDecodingOverload<customization_target, C>) &&
+                 !HasIncompatibleDecodingCustomization<customization_target, C>)
     constexpr decode_result decode(C &value) {
         return decode_class_impl<C, true>(value);
     }
 
     template <typename C>
-        requires(IsClassWithDecodingOverload<self_t, C> && !HasIncompatibleDecodingCustomization<self_t, C>)
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(IsClassWithDecodingOverload<self_t, C>) &&
+                 !HasIncompatibleDecodingCustomization<self_t, C>)
     constexpr status_code decode_without_tag(C &value) {
         return decode_class_impl<C, false>(value);
     }
 
     template <typename C>
-        requires(IsClassWithDecodingOverload<customization_target, C> && !HasIncompatibleDecodingCustomization<customization_target, C>)
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(IsClassWithDecodingOverload<customization_target, C>) &&
+                 !HasIncompatibleDecodingCustomization<customization_target, C>)
     constexpr decode_result decode(C &value, major_type, byte) {
         reader_.seek(-1);
         return this->decode(value);
     }
 
     template <typename C>
-        requires HasIncompatibleDecodingCustomization<customization_target, C>
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(HasIncompatibleDecodingCustomization<customization_target, C>))
     constexpr decode_result decode(C &) {
         static_assert(always_false<C>::value,
                       "custom decode/transcode must return a result with has_value() convertible to bool and error() convertible to "
@@ -1297,7 +1302,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename C>
-        requires HasIncompatibleDecodingCustomization<customization_target, C>
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(HasIncompatibleDecodingCustomization<customization_target, C>))
     constexpr decode_result decode(C &, major_type, byte) {
         static_assert(always_false<C>::value,
                       "custom decode/transcode must return a result with has_value() convertible to bool and error() convertible to "
@@ -1306,7 +1311,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename C>
-        requires HasIncompatibleDecodingCustomization<customization_target, C>
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(HasIncompatibleDecodingCustomization<customization_target, C>))
     constexpr decode_result decode(C &, std::uint64_t) {
         static_assert(always_false<C>::value,
                       "custom decode/transcode must return a result with has_value() convertible to bool and error() convertible to "

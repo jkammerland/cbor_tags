@@ -427,6 +427,13 @@ foreach(CASE IN ITEMS DUPLICATE TEMPORARY BOOLEAN MISSING_ENCODER MISSING_DECODE
     "-DPASS_REGEX=${DIAGNOSTIC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
   set_tests_properties(${TEST_NAME} PROPERTIES LABELS "cwt;compile-fail")
 endforeach()
+# A writable container in countersign0's third place could be storage or AAD.
+add_executable(cwt_countersign0_ambiguous_bytes_compile_fails EXCLUDE_FROM_ALL cwt_countersign0_storage_compile_fail.cc)
+target_link_libraries(cwt_countersign0_ambiguous_bytes_compile_fails PRIVATE cbor::tags)
+add_test(NAME cwt_countersign0_ambiguous_bytes_compile_fails COMMAND ${CMAKE_COMMAND}
+  "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=cwt_countersign0_ambiguous_bytes_compile_fails" "-DCONFIG=$<CONFIG>"
+  "-DPASS_REGEX=deleted function" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+set_tests_properties(cwt_countersign0_ambiguous_bytes_compile_fails PROPERTIES LABELS "cwt;compile-fail")
 
 add_test(NAME encoded_item_views_wire COMMAND tests "--test-suite=cbor_wire/encoded_item_views")
 set_tests_properties(encoded_item_views_wire PROPERTIES LABELS "cbor-wire")
@@ -1254,6 +1261,31 @@ if(CBOR_TAGS_TEST_BOOST_ROOT)
   target_include_directories(tests SYSTEM PRIVATE "${CBOR_TAGS_TEST_BOOST_ROOT}")
 endif()
 
+# Match the compiler diagnostic. The target and source names also contain "nodiscard".
+set(NODISCARD_DIAGNOSTIC "C4834:|[[]-W(error=|error,-W)unused-(result|value)[]]")
+
+# The calls themselves must diagnose ignored results, independent of expected's attributes.
+add_executable(transcoder_nodiscard_compile transcoder_nodiscard_compile.cc)
+target_link_libraries(transcoder_nodiscard_compile PRIVATE cbor::tags)
+add_test(NAME transcoder_nodiscard_compile COMMAND transcoder_nodiscard_compile)
+
+foreach(DIRECTION ENCODE DECODE)
+  string(TOLOWER "transcoder_nodiscard_${DIRECTION}_compile_fails" TEST_NAME)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL transcoder_nodiscard_compile.cc)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_NODISCARD_${DIRECTION})
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  # clang-cl uses Clang diagnostics even with the MSVC command-line frontend.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    target_compile_options(${TEST_NAME} PRIVATE /we4834)
+  else()
+    target_compile_options(${TEST_NAME} PRIVATE -Werror=unused-result)
+  endif()
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=${NODISCARD_DIAGNOSTIC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  set_tests_properties(${TEST_NAME} PROPERTIES LABELS "compile-fail")
+endforeach()
+
 # Coroutine semantic and literal-wire checks remain distinct.
 add_test(NAME resumable_wire COMMAND tests "--test-suite=cbor_wire/resumable")
 add_test(NAME resumable_bulk_wire COMMAND tests "--test-suite=cbor_wire/resumable_bulk")
@@ -1387,7 +1419,7 @@ add_test(NAME resumable_retry_missing_flag_compile_fails COMMAND ${CMAKE_COMMAND
   "-DPASS_REGEX=retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in"
   -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 set_tests_properties(resumable_retry_missing_flag_compile_fails PROPERTIES LABELS "compile-fail")
-add_resumable_retry_failure(NODISCARD "C4834:|[[]-W(error=|error,-W)unused-(result|value)[]]" CBOR_RETRY_NODISCARD)
+add_resumable_retry_failure(NODISCARD "${NODISCARD_DIAGNOSTIC}" CBOR_RETRY_NODISCARD)
 
 foreach(DIRECTION ENCODE DECODE)
   foreach(STORAGE SOURCE STORAGE)

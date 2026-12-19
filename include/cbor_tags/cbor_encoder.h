@@ -70,7 +70,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
      * Reports `std::bad_alloc` as `status_code::out_of_memory` and other unclassified exceptions as
      * `status_code::error`. Discard the encoder after a failure. The buffer may hold a partially written value.
      */
-    template <typename... T> expected_type operator()(T &&...args) noexcept {
+    template <typename... T> [[nodiscard]] expected_type operator()(T &&...args) noexcept {
         try {
             // Each public call measures its own complete write, including nested customizations.
             [[maybe_unused]] const auto start_offset = [&] {
@@ -231,7 +231,8 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     template <IsUntaggedTuple T> constexpr void encode(const T &value) { aggregate_encode(value); }
 
     template <typename C>
-        requires(IsClassWithEncodingOverload<self_t, C> && !HasIncompatibleEncodingCustomization<self_t, C>)
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(IsClassWithEncodingOverload<self_t, C>) &&
+                 !HasIncompatibleEncodingCustomization<self_t, C>)
     constexpr void encode(const C &value) {
         constexpr bool has_transcode      = HasTranscodeMethod<self_t, C>;
         constexpr bool has_encode         = HasEncodeMethod<self_t, C>;
@@ -266,7 +267,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     }
 
     template <typename C>
-        requires HasIncompatibleEncodingCustomization<self_t, C>
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(HasIncompatibleEncodingCustomization<self_t, C>))
     constexpr void encode(const C &) {
         static_assert(always_false<C>::value,
                       "custom encode/transcode must return a result with has_value() convertible to bool and error() convertible to "

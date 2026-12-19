@@ -26,7 +26,10 @@ case "${output}" in
     *.sha256)
         printf '%s  %s\n' \
             "${FAKE_PUBLISHED_SHA:-e248e05d4b0c1ce8e9649fc83331a548487fa0be86aab2e331f27a2cd6609e31}" \
-            'target_install_package-7.1.0-cmake.tar.gz' >"${output}"
+            "${FAKE_CHECKSUM_NAME:-target_install_package-7.1.0-cmake.tar.gz}" >"${output}"
+        if [[ "${FAKE_EXTRA_CHECKSUM:-0}" == 1 ]]; then
+            printf '%s  another.tar.gz\n' '0000000000000000000000000000000000000000000000000000000000000000' >>"${output}"
+        fi
         ;;
     *) : >"${output}" ;;
 esac
@@ -35,9 +38,11 @@ EOF
 cat >"${fake_bin}/gpg" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+[[ "$1" == --no-options && " $* " == *' --no-auto-key-retrieve '* && " $* " == *' --auto-key-locate clear '* ]]
 for argument in "$@"; do
     case "${argument}" in
-        --fingerprint)
+        show-only)
+            printf 'pub::::::::::\n'
             printf 'fpr:::::::::%s:\n' \
                 "${FAKE_PUBLIC_FINGERPRINT:-7A9DA5E43CC1A9ECB9745CBE3A209DA2768BE08D}"
             exit 0
@@ -47,7 +52,11 @@ for argument in "$@"; do
                 printf '[GNUPG:] BADSIG fake\n'
                 exit 1
             fi
+            if [[ "${FAKE_KEY_REVOKED:-0}" == 1 ]]; then
+                printf '[GNUPG:] KEYREVOKED\n'
+            fi
             fingerprint="${FAKE_SIGNATURE_FINGERPRINT:-7A9DA5E43CC1A9ECB9745CBE3A209DA2768BE08D}"
+            printf '[GNUPG:] %s %s release\n' "${FAKE_SIGNATURE_VERDICT:-GOODSIG}" "${fingerprint:24}"
             printf '[GNUPG:] VALIDSIG %s 2026-01-01 0 4 0 19 10 00 %s\n' \
                 "${fingerprint}" "${fingerprint}"
             exit 0
@@ -60,11 +69,10 @@ EOF
 cat >"${fake_bin}/sha256sum" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ "${FAKE_CHECKSUM_FAIL:-0}" == 1 ]]; then
-    echo 'target_install_package-7.1.0-cmake.tar.gz: FAILED'
-    exit 1
-fi
-echo 'target_install_package-7.1.0-cmake.tar.gz: OK'
+[[ "$*" == '-- target_install_package-7.1.0-cmake.tar.gz' ]] || exit 2
+digest=e248e05d4b0c1ce8e9649fc83331a548487fa0be86aab2e331f27a2cd6609e31
+[[ "${FAKE_CHECKSUM_FAIL:-0}" != 1 ]] || digest=0000000000000000000000000000000000000000000000000000000000000000
+printf '%s  target_install_package-7.1.0-cmake.tar.gz\n' "${digest}"
 EOF
 
 cat >"${fake_bin}/tar" <<'EOF'
@@ -102,11 +110,21 @@ expect_failure() {
 
 run_verifier >/dev/null
 echo "valid-signed-release: OK"
+
+# The archive is published and pinned by digest. Its key expiring later does not undo it
+run_verifier FAKE_SIGNATURE_VERDICT=EXPKEYSIG >/dev/null
+echo "signing-key-expired-later: OK"
+expect_failure "revoked-signing-key" "dependency archive was signed by a revoked key" FAKE_SIGNATURE_VERDICT=REVKEYSIG
+expect_failure "expired-revoked-signing-key" "dependency archive was signed by a revoked key" \
+    FAKE_SIGNATURE_VERDICT=EXPKEYSIG FAKE_KEY_REVOKED=1
 expect_failure \
     "published-digest-mismatch" \
     "published checksum is" \
     FAKE_PUBLISHED_SHA=1111222233334444555566667777888899990000111122223333444455556666
-expect_failure "archive-digest-mismatch" "FAILED" FAKE_CHECKSUM_FAIL=1
+expect_failure "archive-digest-mismatch" "dependency archive digest mismatch" FAKE_CHECKSUM_FAIL=1
+expect_failure "checksum-traversal" "published checksum is noncanonical" FAKE_CHECKSUM_NAME=../outside
+expect_failure "checksum-absolute" "published checksum is noncanonical" FAKE_CHECKSUM_NAME=/tmp/outside
+expect_failure "checksum-extra-record" "published checksum is noncanonical" FAKE_EXTRA_CHECKSUM=1
 expect_failure \
     "wrong-public-key" \
     "release public key fingerprint is" \

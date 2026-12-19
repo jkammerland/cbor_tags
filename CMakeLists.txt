@@ -359,6 +359,7 @@ if(CBOR_TAGS_BUILD_TESTS)
     add_test(
       NAME release_version_consistency
       COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/release_version_consistency_test.sh)
+    add_test(NAME release_checksums COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/release_checksums_test.sh)
     add_test(
       NAME release_source_input
       COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/release_source_input_test.sh)
@@ -378,6 +379,9 @@ if(CBOR_TAGS_BUILD_TESTS)
         NAME release_commit_checks
         COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/release_commit_checks_test.sh)
       if(CBOR_TAGS_GPG_EXECUTABLE)
+        add_test(NAME release_trust_anchor COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/release_trust_anchor_test.sh)
+        add_test(NAME release_manifest COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/release_manifest_test.sh)
+        add_test(NAME release_signing_source COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/release_signing_source_test.sh)
         add_test(NAME release_verifier_integration COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/release_verifier_integration_test.sh)
         add_test(
           NAME release_asset_verifier_integration

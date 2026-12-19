@@ -4,19 +4,25 @@ Include the opt-in extension and select `codec::std_indirect` in your factories:
 
 ```cpp
 #include <cbor_tags/codec/std_indirect.h>
+
+#include <cstddef>
+#include <memory>
 #include <vector>
 
 namespace ct = cbor::tags;
 
-std::indirect<int> value(42);
-std::vector<std::byte> bytes;
-auto encoder = ct::make_encoder<ct::codec::std_indirect>(bytes);
-auto encode_result = encoder(value);
+int main() {
+    std::indirect<int> value(42);
+    std::vector<std::byte> bytes;
+    auto encoder = ct::make_encoder<ct::codec::std_indirect>(bytes);
+    if (!encoder(value)) return 1;
 
-std::indirect<int> decoded;
-auto decoder = ct::make_decoder<ct::codec::std_indirect>(bytes);
-auto decode_result = decoder(decoded);
-// On success, *decoded == 42.
+    std::indirect<int> decoded;
+    auto decoder = ct::make_decoder<ct::codec::std_indirect>(bytes);
+    if (!decoder(decoded)) return 1;
+
+    return *decoded == 42 ? 0 : 1;
+}
 ```
 
 `std::indirect<T>` uses `T`'s wire representation, which must be one complete

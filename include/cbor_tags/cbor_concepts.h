@@ -659,6 +659,14 @@ struct Access {
     template <typename T> static constexpr bool has_default_object_tag = requires { cbor_tag(T{}); };
 };
 
+// Clang 22/23 can assert when normalizing a concept-id that contains the codec's template-template pack.
+// Double negation makes that use one atomic constraint.
+#if defined(__clang__) && !defined(__apple_build_version__) && (__clang_major__ == 22 || __clang_major__ == 23)
+#define CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(...) (!!(__VA_ARGS__))
+#else
+#define CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(...) (__VA_ARGS__)
+#endif
+
 template <typename T, typename Class>
 concept HasRawTranscodeMethod =
     !std::same_as<std::remove_cvref_t<decltype(Access::transcode(std::declval<T &>(), std::declval<Class &>()))>, detail::FalseType>;

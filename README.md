@@ -26,8 +26,9 @@ The library design is inspired by [zpp_bits](https://github.com/eyalz800/zpp_bit
 
 - [🎯 Key Features](#-key-features)
 - [🔧 Quick Start](#-quick-start)
-  - [Basic Encoding/Decoding Example](#basic-encodingdecoding-example)
-  - [Tagged Struct Example](#tagged-struct-example)
+  - [Install and link](#install-and-link)
+  - [Tagged record round trip](#tagged-record-round-trip)
+  - [Contracts at a glance](#contracts-at-a-glance)
   - [Advanced Type Support](#advanced-type-support)
   - [Version Handling with Variants](#version-handling-with-variants)
   - [Manual Tag Parsing](#manual-tag-parsing)
@@ -47,6 +48,7 @@ The library design is inspired by [zpp_bits](https://github.com/eyalz800/zpp_bit
 - [📚 Documentation](#-documentation)
   - [IANA Tag Registry](#iana-tag-registry)
 - [ Testing Performance and Benchmarks](#testing-performance-and-benchmarks)
+- [Resumable codecs](#resumable-codecs)
 - [📄 License](#-license)
 
 
@@ -66,75 +68,95 @@ The library design is inspired by [zpp_bits](https://github.com/eyalz800/zpp_bit
 ## 🔧 Quick Start
 Work through the [numbered examples](examples/README.md) for a gradual introduction to values, receiver layouts, containers and codecs.
 
-### Basic Encoding/Decoding Example
-This example encodes and decodes three consecutive CBOR items:
-```cpp
-#include "cbor_tags/cbor_decoder.h"
-#include "cbor_tags/cbor_encoder.h"
+### Install and link
 
+With an [installed package](#-installation), use this `CMakeLists.txt` beside
+`main.cpp`:
+
+```cmake
+cmake_minimum_required(VERSION 3.25)
+project(cbor_message LANGUAGES CXX)
+find_package(cbor_tags CONFIG REQUIRED)
+add_executable(cbor_message main.cpp)
+target_compile_features(cbor_message PRIVATE cxx_std_20)
+target_link_libraries(cbor_message PRIVATE cbor::tags)
+```
+
+Configure with `cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/install`,
+then build with `cmake --build build`. The [installation guide](#-installation)
+also covers FetchContent, Conan, and vcpkg.
+
+### Tagged record round trip
+
+A tagged record gives an application message one CBOR item. Save this as
+`main.cpp`:
+
+```cpp
+#include <cbor_tags/cbor_decoder.h>
+#include <cbor_tags/cbor_encoder.h>
 #include <cassert>
 #include <cstddef>
-#include <iostream>
+#include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
 
-using namespace cbor::tags;
-using namespace std::string_view_literals;
+namespace ct = cbor::tags;
 
-int main() {
-    // Create a data buffer to hold the encoded data (could be std::deque, std::pmr::vector, std::array, ...)
-    auto data = std::vector<std::byte>{};
-
-    // Encoding (sender side)
-    auto enc  = make_encoder(data);
-    if(!enc(2, 3.14, "Hello, World!"sv)){
-        return 1;
-    }
-
-    // Emulate transfer of data buffer
-    auto transmitted_data = data;
-
-    // Declare variables to hold the decoded data (receiver side)
-    int  a;
-    double b;
-    std::string c;
-
-    // Decoding
-    auto dec = make_decoder(transmitted_data);
-    if(!dec(a, b, c)){
-        return 1;
-    }
-
-    assert(a == 2);
-    assert(b == 3.14);
-    assert(c == "Hello, World!");
-
-    return 0;
-}
-```
-> [!IMPORTANT]
-> The three values are separate top-level items. Use `wrap_as_array{...}` to group them into one array item, which can then carry an application tag. A byte string contains bytes: encode the values into a byte buffer first if you want to embed that encoded sequence in a byte string.
-
-### Tagged Struct Example
-Here is how you could formulate a struct with a tag from the first example:
-```cpp
-struct Tagged {
+struct message {
     static constexpr std::uint64_t cbor_tag = 321;
-    int            a;
-    double         b;
-    std::string    c;
+    int sequence{};
+    std::string text;
+    bool operator==(const message &) const = default;
 };
 
-Tagged tagged{.a = 2, .b = 3.14, .c = "Hello, World!"};
-enc(tagged);
+int main() {
+    const message sent{42, "ready"};
+    std::vector<std::byte> wire;
+    auto encoder = ct::make_encoder(wire);
+    const auto encoded = encoder(sent);
+    if (!encoded) return 1;
+
+    // Start with a fresh destination for each message.
+    message received;
+    auto decoder = ct::make_decoder(wire);
+    const auto decoded = decoder(received);
+    if (!decoded) return 1;
+
+    // This application expects exactly one message in the supplied buffer.
+    if (decoder.tell() != wire.cend()) return 1;
+    assert(received == sent);
+}
 ```
 
-The default wire shape is `#6.321([int, float64, tstr])`: tag 321 identifies
-the application-defined payload, followed by the reflected struct fields. See
-[custom tag handling](#-custom-tag-handling) for other tag forms, and the
-[decoder contract](doc/decoder_resource_limits.md#decoder-contract) for
-destination, failure, input, and aliasing rules.
+The wire shape is `#6.321([int, tstr])`: tag 321 identifies the application
+payload, followed by the reflected fields. Applications communicating with
+other CBOR implementations agree on that tag and schema.
+
+Passing the fields separately with `encoder(sent.sequence, sent.text)` writes
+two consecutive items. Use `ct::wrap_as_array{sent.sequence, sent.text}` for
+one untagged array. To embed the sequence in a byte string, encode the items
+into a byte buffer first, then encode that buffer.
+
+### Contracts at a glance
+
+| Concern | Ordinary API contract |
+| --- | --- |
+| Destinations | Growable owning strings and sequences append. Maps use `insert_or_assign` when available for the decoded entry and `insert` otherwise. Fixed destinations assign elements, and typed-array destination wrappers replace contents. See [destination rules](doc/decoder_resource_limits.md#decoder-contract) and [typed arrays](doc/rfc8746_typed_arrays.md). |
+| Trailing bytes | A call reads its requested items and leaves trailing input unread. Compare `tell()` with the supplied end when the message must consume the buffer. |
+| Numeric conversion | Default integer decoding permits narrowing; [strict integer options](doc/options.md#strict-integer-decode) require representability. Floating-point destinations require the matching wire width. |
+| Validation | Typed decoding is distinct from [structural/text validation](doc/traversal.md). Neither implies an application profile or duplicate-key rejection. |
+| Failure | Check every result. Failure is terminal for that instance and can leave partial output or a decoded prefix; see [status errors](doc/status_errors.md). |
+| Borrowing | Views borrow caller-owned input. Keep their backing bytes alive and stable for the entire borrow; see [borrowed views](doc/experimental_ranges.md). |
+
+Choose the next example by task:
+
+| Task | Guide |
+| --- | --- |
+| Fixed storage or bounded destinations | [Decoder resource limits](doc/decoder_resource_limits.md) |
+| Borrow a view | [Byte-view example](examples/20_experimental_byte_view.cpp) |
+| Process consecutive items | [Basic values](examples/01_basic_values.cpp) and [per-call byte counts](doc/options.md#return-byte-counts) |
+| Handle input or output in chunks | [Resumable encoding and decoding](doc/resumable.md) |
+| Add a custom codec | [Codec extensions](doc/codec_extensions.md) |
 
 ### Advanced Type Support
 This can be taken further to any number of members or nesting, e.g a struct with all CBOR major types (and more):
@@ -304,8 +326,20 @@ int main() {
 ```
 
 ### Manual Tag Parsing
-In some cases where more flexability is needed, we can just parse any tag and then switch on it like this:
+
+Use `as_tag_any` to read the tag number and choose how to decode its payload.
+
 ```cpp
+#include <cbor_tags/cbor_decoder.h>
+#include <cbor_tags/cbor_encoder.h>
+
+#include <cstddef>
+#include <iostream>
+#include <string>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
 // Example API structures
 struct Api1 {
     int a;
@@ -322,52 +356,37 @@ int main() {
     auto data = std::vector<std::byte>{};
     auto enc = make_encoder(data);
 
-    // Encode Api1 with a tag of 0x10 - note that the tag does not have to be part of the struct
-    enc(make_tag_pair(static_tag<0x10>{}, Api1{.a = 42, .b = 43}));
-
-    // Encode an empty byte string in the middle of the buffer
-    enc(std::vector<std::byte>{});
-
-    // Encode Api2 with a tag of 0x20
-    enc(make_tag_pair(static_tag<0x20>{}, Api2{"hello", "world"}));
+    // Write two tagged items with an empty byte string between them.
+    if (!enc(make_tag_pair(static_tag<0x10>{}, Api1{.a = 42, .b = 43}),
+             std::vector<std::byte>{},
+             make_tag_pair(static_tag<0x20>{}, Api2{"hello", "world"}))) return 1;
 
     // Decoding - accept bstr and any tagged value
     auto dec = make_decoder(data);
     std::variant<std::vector<std::byte>, as_tag_any> value;
 
-    // Define a visitor for our variant type
     auto visitor = [&dec](auto&& value) {
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>, as_tag_any>) {
             if (value.tag == 0x10) {
-                Api1 a;
-                if (dec(a)) {
-                    std::cout << "Api1: a=" << a.a << ", b=" << a.b << "\n";
-                }
+                Api1 item;
+                if (!dec(item)) return false;
+                std::cout << "Api1: a=" << item.a << ", b=" << item.b << "\n";
             } else if (value.tag == 0x20) {
-                Api2 a;
-                if (dec(a)) {
-                    std::cout << "Api2: a=" << a.a << ", b=" << a.b << "\n";
-                }
+                Api2 item;
+                if (!dec(item)) return false;
+                std::cout << "Api2: a=" << item.a << ", b=" << item.b << "\n";
             } else {
-                std::cout << "Unknown tag: " << value.tag << "\n";
+                std::cerr << "Unknown tag: " << value.tag << "\n";
+                return false;
             }
         } else {
-            // Since it was not a tag, it must be a bstr, otherwise the decoding would return the unexpected type.
             std::cout << "Binary data received (aka bstr)\n";
         }
+        return true;
     };
 
-    // Decode the three items
-    if (dec(value)) {
-        std::visit(visitor, value);
-    }
-
-    if (dec(value)) {
-        std::visit(visitor, value);
-    }
-
-    if (dec(value)) {
-        std::visit(visitor, value);
+    for (int i = 0; i < 3; ++i) {
+        if (!dec(value) || !std::visit(visitor, value)) return 1;
     }
 
     return 0;
@@ -1011,11 +1030,11 @@ auto value = std::make_shared<int>(42);
 std::vector<std::shared_ptr<int>> sent{value, value};
 
 auto enc = make_encoder<codec::shared_ptr>(buffer);
-enc(sent);
+if (!enc(sent)) return 1;
 
 std::vector<std::shared_ptr<int>> received;
 auto dec = make_decoder<codec::shared_ptr>(buffer);
-dec(received);
+if (!dec(received)) return 1;
 
 // received[0].get() == received[1].get(): both point to the same int.
 ```
@@ -1083,9 +1102,11 @@ target_link_libraries(my_target PRIVATE cbor::tags)
 
 ### Release Artifacts
 
-The signed `cbor_tags-X.Y.Z.tar.gz` and `cbor_tags-X.Y.Z.zip` archives contain
-the source tree for the tagged commit. See [Releases](doc/releases.md) for
-the SHA-256 and SHA-512 checksums, SPDX SBOM, and signature verification.
+The `cbor_tags-X.Y.Z.tar.gz` and `cbor_tags-X.Y.Z.zip` archives contain the
+source tree for the tagged commit. A signed manifest binds the archives,
+their SHA-256 and SHA-512 checksums, and the SPDX SBOM to that commit.
+See [Releases](doc/releases.md) for the trusted key fingerprint and verification
+instructions.
 
 To build directly from source, extract either archive into your project
 directory and replace `X.Y.Z` with the release version in your `CMakeLists.txt`.
