@@ -1048,8 +1048,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         const auto                                             start = tell();
         detail::raw_encoded_item_bounds<iterator_t, size_type> bounds{};
-        const auto                                             status =
-            detail::read_raw_encoded_item_bounds<InputBuffer, size_type>(data_, start, expected_major, major_mismatch, bounds);
+        const auto status = detail::read_raw_encoded_item_bounds<InputBuffer, size_type>(data_, start, expected_major, major_mismatch,
+                                                                                         bounds, raw_view_tag_observer());
         if (status != status_code::success) {
             return status;
         }
@@ -1558,7 +1558,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             if (reread_tag_end_ == current_offset()) {
                 return status_code::success;
             }
-            return static_cast<self_t &>(*this).observe_decoded_cbor_tag(tag);
+            return notify_tag_observer(tag);
         }
         return status_code::success;
     }
@@ -2030,6 +2030,41 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     [[no_unique_address]] std::conditional_t<(detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...), std::optional<size_type>,
                                              no_tag_observer> reread_tag_end_{};
 
+    struct no_tag_count {};
+    [[no_unique_address]] std::conditional_t<(detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...), std::size_t, no_tag_count>
+        observed_tags_{};
+
+    friend struct detail::tag_observer_access;
+
+    constexpr status_code notify_tag_observer(std::uint64_t &tag) {
+        detail::tag_observer_access::record(*this);
+        return static_cast<self_t &>(*this).observe_decoded_cbor_tag(tag);
+    }
+
+    constexpr std::size_t tag_observation_count() const noexcept {
+        if constexpr (detail::HasDecodedCborTagObserver<self_t>)
+            return observed_tags_;
+        else
+            return 0;
+    }
+
+    // A first-byte codec can borrow an entire item after variant dispatch
+    // observed its outer tag. Nested tags still need their own notifications.
+    constexpr auto raw_view_tag_observer() {
+        if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
+            return [this](std::size_t depth, const detail::cbor_item_header &header) {
+                if (depth == 0 && reread_tag_end_ == current_offset() + 1U + detail::cbor_argument_payload_size(header.additional_info)) {
+                    return status_code::success;
+                }
+
+                auto tag = header.argument;
+                return notify_tag_observer(tag);
+            };
+        } else {
+            return nullptr;
+        }
+    }
+
     // Restore the outer observer state when a codec finishes rereading a tag.
     struct [[nodiscard]] tag_observed_once {
         std::optional<size_type> &slot;
@@ -2319,8 +2354,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         // Wire-token validation never invokes first-byte codecs.
         constexpr bool steps_back = FirstByteCodecs && variant_alternatives_step_back;
         variant_start  start{steps_back ? current_offset() : size_type{0}, steps_back && tag.has_value(), false};
-        bool           saw_incomplete = false;
-        status_code    hard_error     = status_code::success;
+        const auto     initial_observations = tag_observation_count();
+        bool           saw_incomplete       = false;
+        status_code    hard_error           = status_code::success;
 
         auto try_decode = [&]<bool CatchAllPass, typename T, std::size_t Index = 0>() {
             if (hard_error != status_code::success || !detail::matches_major_dispatch<T>(major))
@@ -2331,8 +2367,21 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
             // Every viable candidate must start from the same input position.
             if constexpr (steps_back) {
-                if (start.gave_up)
+                if (start.gave_up) {
+                    // The variant retains its own tag. A rewind cannot undo
+                    // notifications made while decoding a rejected payload.
+                    if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
+                        // A first-byte codec can enter a nested variant on
+                        // the same tag, whose notification was suppressed.
+                        const bool notified = !start.has_tag && tag && reread_tag_end_ != start.offset + tag_number_bytes(info);
+                        const auto retained = notified ? 1U : 0U;
+                        if (tag_observation_count() - initial_observations > retained) {
+                            hard_error = saw_incomplete ? status_code::incomplete : status_code::unsupported_operation;
+                            return false;
+                        }
+                    }
                     rewind_variant(start, info, tag);
+                }
             }
 
             T          decoded;

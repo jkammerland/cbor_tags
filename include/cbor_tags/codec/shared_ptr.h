@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cbor_tags/detail/cbor_item.h"
 #include "cbor_tags/detail/smart_ptr_decode.h"
 #include "cbor_tags/smart_ptr/types.h"
 
@@ -66,6 +67,28 @@ template <typename Self> struct shared_ptr : base<Self> {
         auto observed = current_encode_scope().observe_untracked();
         if (!observed) {
             throw tags::detail::encode_status_exception{observed.error()};
+        }
+    }
+
+    template <typename Iterator, typename S = Self>
+        requires smart_ptr::detail::EncoderSelf<S>
+    void observe_encoded_cbor_item(Iterator cursor, Iterator end) {
+        auto observe_tag = [this](std::size_t, const tags::detail::cbor_item_header &header) {
+            // A raw item has no source table for rebasing a reference.
+            if (header.argument == smart_ptr::detail::sharedref_tag) {
+                return status_code::unsupported_operation;
+            }
+            observe_encoded_cbor_tag(header.argument);
+            return status_code::success;
+        };
+
+        auto                              status = status_code::success;
+        tags::detail::cbor_item_skipper<> scan;
+        if (!scan.resume(cursor, end, status, 0, observe_tag)) {
+            throw tags::detail::encode_status_exception{status};
+        }
+        if (cursor != end) {
+            throw tags::detail::encode_status_exception{status_code::trailing_input};
         }
     }
 
@@ -200,6 +223,7 @@ template <typename Self> struct shared_ptr : base<Self> {
             return inserted.error();
         }
 
+        tags::detail::tag_observer_access::record(static_cast<Self &>(*this));
         const auto status = static_cast<Self &>(*this).decode(*value);
         if (status != status_code::success) {
             return status;

@@ -99,10 +99,22 @@ The first non-null pointer is written with tag 28. Later occurrences are tag
 ]
 ```
 
-Every tag 28 in the active reference scope consumes an index, including tags not
-produced by `cbor::tags::codec::shared_ptr`.
-
 An empty pointer is ordinary CBOR `null`.
+
+Every tag 28 in the active reference scope consumes an index, including tags
+inside [encoded item views](experimental_ranges.md#encoded-item-views). When
+decoding a view or skipping an unknown CWT field, the decoder reserves each
+index without creating a pointee. A typed reference to a skipped object fails
+with `status_code::error`. References to later objects retain their indices.
+
+When forwarding an encoded item, array, or map view or an
+`encoded_item_segments` object, the shared pointer encoder scans the item for
+tag 28 before copying or borrowing the bytes. Wrapping segments with `as_bstr`
+keeps their contents opaque. The encoder returns
+`status_code::unsupported_operation` for single-pass ranges and for raw items
+containing tag 29. A raw reference carries no source table, so its index could
+identify a different object in the destination. To transfer shared references
+between scopes, decode the pointers and encode them in the destination scope.
 
 ### Polymorphic base pointers
 
@@ -383,7 +395,10 @@ enc(choice{}); // compile-time error
 The application must choose and encode an unambiguous discriminator, normally
 an application tag. The library does not guess how tag 28/29 should compete
 with the other alternatives. Unique-pointer variants remain supported when
-their wire shapes do not overlap.
+their wire shapes do not overlap. Nested variants participate in the same
+check. For example, with `using inner = std::variant<std::unique_ptr<unsigned>, std::string>`,
+`std::variant<inner, bool>` is unambiguous. Replacing `bool` with `unsigned`
+or `std::nullptr_t` would duplicate a wire shape of the pointer.
 
 Automatic unique-pointer variant dispatch also requires every alternative's
 outer wire shape to be independent of an installed custom codec. If a codec

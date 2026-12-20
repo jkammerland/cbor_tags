@@ -201,6 +201,14 @@ tag observers again. Direct `dec.decode(value, major,
 additional_info)` and `dec.decode(value, tag)` calls select only that overload
 form.
 
+When a tag observer is installed, check the tag before decoding a variant
+candidate's payload. The variant can reuse its own tag when it tries the next
+alternative. If a rejected candidate has already reported additional tags,
+the decoder stops before replaying those notifications, which could assign
+the wrong shared reference index. Truncated input returns
+`status_code::incomplete`. A mismatch that would require replay returns
+`status_code::unsupported_operation`.
+
 ## Custom Decoder Success Contract
 
 This contract applies to member and free `decode`/`transcode`
