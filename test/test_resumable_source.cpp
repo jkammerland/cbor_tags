@@ -740,6 +740,39 @@ TEST_SUITE("resumable/source") {
         CHECK(increments == wire.size());
     }
 
+    TEST_CASE_TEMPLATE("committing a sized input end leaves appended bytes unread", Storage, std::vector<std::byte>, std::list<std::byte>) {
+        bool use_marker{};
+        SUBCASE("end marker") { use_marker = true; }
+        SUBCASE("advanced cursor") { use_marker = false; }
+
+        for (const bool initially_empty : {false, true}) {
+            CAPTURE(initially_empty);
+            Storage bytes;
+            if (!initially_empty)
+                REQUIRE(ct::make_encoder(bytes)(1));
+
+            auto       source = ct::make_input_source(bytes);
+            const auto prefix = bytes.size();
+            auto       cursor = source.begin();
+            REQUIRE(source.advance(cursor, prefix) == prefix);
+            REQUIRE(cursor == source.end());
+
+            source.commit(use_marker ? source.end() : cursor);
+            REQUIRE(source.committed_position().offset() == prefix);
+
+            int  value{};
+            auto operation = ct::make_resumable_decoder(source)(value);
+            REQUIRE_FALSE(operation.done());
+
+            REQUIRE(ct::make_encoder(bytes)(2));
+            REQUIRE(operation.resume() == ct::resume_state::done);
+            REQUIRE(operation.result());
+            CHECK(value == 2);
+            CHECK(operation.committed_bytes() == 1);
+            CHECK(source.committed_position().offset() == prefix + 1);
+        }
+    }
+
     TEST_CASE("input cursors survive empty chunks and later admission") {
         std::array    first{std::byte{1}, std::byte{2}};
         std::array    second{std::byte{3}, std::byte{4}};

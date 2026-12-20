@@ -664,6 +664,16 @@ template <ResumableChunkStorage Storage> class chunk_source {
         return position;
     }
 
+    // A sized end marker follows later growth. Save the current tail instead.
+    iterator fixed_position(const iterator &position) const {
+        if constexpr (sized) {
+            if (position.end_marker_)
+                return position_at_end();
+        }
+
+        return position;
+    }
+
     std::size_t remaining_size(const iterator &from) const
         requires sized
     {
@@ -986,7 +996,7 @@ template <detail::ResumableStorage Storage> class input_source {
     /** Publishes input progress. The position must belong to this source and cannot move backwards. */
     void commit(const iterator &position) {
         assert(chunks_.owns(position) && position.offset() >= committed_.offset());
-        committed_ = position;
+        committed_ = chunks_.fixed_position(position);
     }
 
     auto available_span(iterator from) const { return chunks_.available_span(from); }
