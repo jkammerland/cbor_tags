@@ -593,10 +593,9 @@ template <typename T> static constexpr auto get_tag_from_any() {
     else if constexpr (HasStaticTag<T> || HasDynamicTag<T>)
         return decltype(T::cbor_tag){};
     else if constexpr (IsTaggedTuple<T>) {
-        using FirstTupleMemberType = std::remove_reference_t<decltype(std::get<0>(T{}))>;
-        static_assert(is_static_tag_t<FirstTupleMemberType>::value || is_dynamic_tag_t<FirstTupleMemberType>,
-                      "T must be a static or dynamic tag");
-        return std::get<0>(T{}).cbor_tag;
+        // Only the tag is needed. The payload may have no constexpr constructor.
+        using tag_type = std::remove_cvref_t<std::tuple_element_t<0, std::remove_cvref_t<T>>>;
+        return tag_type{}.cbor_tag;
     } else {
         return get_major_6_tag_from_class<T>();
     }

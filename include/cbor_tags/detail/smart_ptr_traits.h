@@ -221,6 +221,11 @@ template <std::size_t AlternativeCount> struct pointer_variant_shapes {
     }
 
     constexpr bool add_matches(const cbor::tags::detail::variant_matches &matches, std::size_t owner) {
+        // Freshly constructed alternatives have no caller-supplied tag for dispatch.
+        if (matches.counts[index::DynamicTag] != 0U) {
+            return false;
+        }
+
         // Tags compete by number. Exact simple values and the simple
         // catch-all have separate dispatch passes, so use their subtypes.
         for (std::size_t i = 0; i < matches.counts.size(); ++i) {

@@ -400,6 +400,11 @@ check. For example, with `using inner = std::variant<std::unique_ptr<unsigned>, 
 `std::variant<inner, bool>` is unambiguous. Replacing `bool` with `unsigned`
 or `std::nullptr_t` would duplicate a wire shape of the pointer.
 
+Use `static_tag<N>` when a tag distinguishes an alternative. The decoder
+constructs a fresh alternative, so it cannot use a caller-supplied
+`dynamic_tag` for selection. A one-member untagged group exposes its
+member's tag to the same check.
+
 Automatic unique-pointer variant dispatch also requires every alternative's
 outer wire shape to be independent of an installed custom codec. If a codec
 changes an alternative's outer tag or major type, define an explicit codec for
