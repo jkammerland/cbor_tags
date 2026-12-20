@@ -53,6 +53,14 @@ template <typename Field> struct named_record {
     Field member;
 };
 
+// Boost.PFR needs external linkage to look up field names on MSVC.
+struct named_marker_record {
+    marker                                            required;
+    std::optional<marker>                             optional;
+    as_named_group<named_record<marker>>              group;
+    as_named_extension<std::map<std::string, marker>> extension;
+};
+
 template <typename Self> struct header_only : cbor::tags::codec::decoder_base<Self> {
     using cbor::tags::codec::decoder_base<Self>::decode;
 
@@ -396,12 +404,8 @@ TEST_SUITE("roundtrip/cwt") {
 
     TEST_CASE("named maps in custom fields dispatch each present value through the active codec") {
         using marker = custom_field_test::marker;
-        struct record {
-            marker                                                  required;
-            std::optional<marker>                                   optional;
-            as_named_group<custom_field_test::named_record<marker>> group;
-            as_named_extension<std::map<std::string, marker>>       extension;
-        };
+        using record = custom_field_test::named_marker_record;
+
         record sent{};
         sent.optional.emplace();
         sent.extension.value_.emplace("extra", marker{});
