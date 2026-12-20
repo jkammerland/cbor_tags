@@ -7,8 +7,10 @@
 #include <iterator>
 #include <limits>
 #include <list>
+#include <ostream>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <variant>
 #include <vector>

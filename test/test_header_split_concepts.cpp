@@ -30,6 +30,12 @@ static_assert(IsCborMajor<mixed_integers>);
 static_assert(IsVariantWithSignedInteger<mixed_integers>);
 static_assert(IsVariantWithUnsignedInteger<mixed_integers>);
 static_assert(!IsStrictVariant<mixed_integers>);
+
+static_assert(IsVariantWithOnlySignedInteger<std::variant<float, std::optional<int>>>);
+static_assert(IsVariantWithOnlyUnsignedInteger<std::variant<float, unsigned>>);
+static_assert(IsVariantWithoutIntegers<std::variant<float, double>>);
+static_assert(!variant_contains_integer<int>::value);
+static_assert(!variant_contains_unsigned_or_negative<unsigned>::value);
 static_assert(!IsCborMajor<std::variant<int, void *>>);
 
 } // namespace
