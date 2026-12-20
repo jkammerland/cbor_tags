@@ -29,6 +29,7 @@ CMAKE
 cat >"$work/main.cpp" <<'CPP'
 #include <cbor_tags/cbor_reflection.h>
 #include <tuple>
+#include <type_traits>
 
 static_assert(cbor::tags::detail::MAX_REFLECTION_MEMBERS == EXPECTED_LIMIT);
 
@@ -40,7 +41,9 @@ struct record {
     int y, z, aa, ab, ac, ad, ae, af;
 };
 
-static_assert(std::tuple_size_v<decltype(cbor::tags::to_tuple(record{}))> == 32);
+using fields = decltype(cbor::tags::to_tuple(record{}));
+static_assert(std::tuple_size_v<fields> == 32);
+static_assert(std::is_same_v<std::tuple_element_t<31, fields>, int>);
 #endif
 
 int main() {}

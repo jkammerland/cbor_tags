@@ -454,8 +454,8 @@ target_link_libraries(test_smart_ptr_allocation_failure PRIVATE cbor::tags)
 add_test(NAME test_smart_ptr_allocation_failure COMMAND test_smart_ptr_allocation_failure)
 add_dependencies(tests test_smart_ptr_allocation_failure)
 
-if(NOT CBOR_TAGS_USE_STD_REFLECTION AND NOT CBOR_TAGS_USE_BOOST_PFR_NAMES)
-  function(add_reflection_compile_fail_test TEST_NAME SOURCE_FILE)
+if(CBOR_TAGS_USE_STD_REFLECTION OR NOT CBOR_TAGS_USE_BOOST_PFR_NAMES)
+  function(add_reflection_compile_fail_test TEST_NAME SOURCE_FILE DIAGNOSTIC)
     add_executable(${TEST_NAME} EXCLUDE_FROM_ALL ${SOURCE_FILE})
     target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
     add_test(
@@ -465,17 +465,26 @@ if(NOT CBOR_TAGS_USE_STD_REFLECTION AND NOT CBOR_TAGS_USE_BOOST_PFR_NAMES)
         "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
         "-DTEST_TARGET=${TEST_NAME}"
         "-DCONFIG=$<CONFIG>"
-        "-DPASS_REGEX=Could not reflect this non-empty aggregate"
+        "-DPASS_REGEX=${DIAGNOSTIC}"
         -P
         "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
   endfunction()
 
   add_reflection_compile_fail_test(
+    reflection_bit_field_compile_fails
+    reflection_bit_field_compile_fail.cc
+    "Automatic reflection does not support bit-fields")
+endif()
+
+if(NOT CBOR_TAGS_USE_STD_REFLECTION AND NOT CBOR_TAGS_USE_BOOST_PFR_NAMES)
+  add_reflection_compile_fail_test(
     reflection_unsafe_lvalue_probe_compile_fails
-    reflection_unsafe_lvalue_probe_compile_fail.cc)
+    reflection_unsafe_lvalue_probe_compile_fail.cc
+    "Could not reflect this non-empty aggregate")
   add_reflection_compile_fail_test(
     reflection_generated_range_overflow_compile_fails
-    reflection_generated_range_overflow_compile_fail.cc)
+    reflection_generated_range_overflow_compile_fail.cc
+    "Could not reflect this non-empty aggregate")
 
   # This 25-member fixture exercises the checked-in 24-member limit even
   # when the build generates a larger range for other consumers.

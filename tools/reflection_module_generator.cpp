@@ -31,6 +31,7 @@ void generate_header(fmt::memory_buffer &out, const std::vector<std::pair<int, i
 #include "cbor_tags/cbor_concepts.h"
 #include "cbor_tags/cbor_detail.h"
 #include "cbor_tags/cbor_reflection_count.h"
+#include "cbor_tags/detail/cbor_reflection_tuple.h"
 
 #include <tuple>
 #include <type_traits>
@@ -38,13 +39,13 @@ void generate_header(fmt::memory_buffer &out, const std::vector<std::pair<int, i
 
 #if !CBOR_TAGS_HAS_STD_REFLECTION && !CBOR_TAGS_HAS_BOOST_PFR_NAMES
 
-namespace cbor::tags {{
-
-namespace detail {{
+namespace cbor::tags::detail {{
 constexpr size_t MAX_REFLECTION_MEMBERS = {0};
-}} // namespace detail
 
-template <class T> constexpr auto to_tuple(T &&object) noexcept {{
+// A const volatile lvalue reference cannot bind to a bit-field's temporary copy.
+template <typename... Fields> void addressable_fields(const volatile Fields &...);
+
+template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {{
     using type = std::decay_t<T>;
     using probe = std::conditional_t<std::is_trivially_copy_constructible_v<type>, any_ref, any>;
     static_assert(IsAggregate<type>, "Type must be an aggregate");
@@ -58,18 +59,22 @@ template <class T> constexpr auto to_tuple(T &&object) noexcept {{
     for (auto i : std::ranges::reverse_view(numbers_to_generate)) {
         std::vector<std::string> params;
         std::vector<std::string> probes;
+        std::vector<std::string> types;
         params.reserve(i);
         probes.reserve(i);
+        types.reserve(i);
         for (decltype(i) j = 1; j <= i; ++j) {
             params.push_back(fmt::format("p{}", j));
             probes.emplace_back("probe");
+            types.push_back(fmt::format("decltype(p{})", j));
         }
 
         fmt::format_to(std::back_inserter(out), R"( else if constexpr (IsBracesContructible<type, {0}>) {{
         auto &[{1}] = object;
-        return std::tie({1});
+        static_assert(requires {{ detail::addressable_fields({1}); }}, "Automatic reflection does not support bit-fields");
+        return forward_fields<T, {2}>({1});
     }})",
-                       fmt::join(probes, ", "), fmt::join(params, ", "));
+                       fmt::join(probes, ", "), fmt::join(params, ", "), fmt::join(types, ", "));
     }
 
     fmt::format_to(std::back_inserter(out), R"( else {{
@@ -82,7 +87,6 @@ template <class T> constexpr auto to_tuple(T &&object) noexcept {{
     }}
 }}
 
-namespace detail {{
 template <typename T>
     requires IsAggregate<T> || IsTuple<T>
 constexpr auto aggregate_binding_count = []() consteval {{
@@ -93,9 +97,7 @@ constexpr auto aggregate_binding_count = []() consteval {{
         return std::tuple_size_v<decltype(to_tuple(std::declval<type &>()))>;
     }}
 }}();
-}} // namespace detail
-
-}} // namespace cbor::tags
+}} // namespace cbor::tags::detail
 
 #endif
 )");
