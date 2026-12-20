@@ -2038,7 +2038,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 if (depth == 0 && reread_tag_end_ == current_offset() + 1U + detail::cbor_argument_payload_size(header.additional_info)) {
                     return status_code::success;
                 }
-                return static_cast<self_t &>(*this).observe_decoded_cbor_tag(header.argument);
+
+                auto tag = header.argument;
+                return static_cast<self_t &>(*this).observe_decoded_cbor_tag(tag);
             };
         } else {
             return nullptr;

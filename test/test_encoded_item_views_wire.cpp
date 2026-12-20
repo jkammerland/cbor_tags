@@ -16,6 +16,17 @@
 using namespace cbor::tags;
 
 namespace {
+template <typename Self> struct record_tags : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    std::vector<std::uint64_t> seen;
+
+    status_code observe_decoded_cbor_tag(std::uint64_t &tag) {
+        seen.push_back(tag);
+        return status_code::success;
+    }
+};
+
 struct shareable_view {
     static constexpr std::uint64_t cbor_tag = 28;
 };
@@ -31,6 +42,17 @@ template <typename Self> struct borrow_shareable : codec::decoder_base<Self> {
 } // namespace
 
 TEST_SUITE("cbor_wire/encoded_item_views") {
+    TEST_CASE("raw views notify reference-taking observers in wire order") {
+        const auto                       bytes = to_bytes("c781d81c01");
+        auto                             dec   = make_decoder<record_tags>(bytes);
+        decltype(dec)::encoded_item_view item;
+        REQUIRE(dec(item));
+
+        const std::vector<std::uint64_t> expected{7, 28};
+        CHECK(dec.seen == expected);
+        CHECK(dec.tell() == bytes.end());
+    }
+
     TEST_CASE("a raw view rereading a variant tag observes each shareable once") {
         // A wide outer tag, an inner tag, and a byte string containing tag-like bytes.
         const auto                         input = to_bytes("d9001cd81c42d81c");
