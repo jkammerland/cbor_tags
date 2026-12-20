@@ -124,6 +124,13 @@ jobs:
         CMAKE_PREFIX_PATH: ${{ github.workspace }}/build/cmake-3.25/vcpkg_installed/x64-linux
       run: bash test/reflection_generation_test.sh -DCBOR_TAGS_OFFLINE=ON
 
+    - name: Consume a release installed from a parent project
+      shell: bash
+      env:
+        CMAKE_GENERATOR: Ninja
+        CMAKE_PREFIX_PATH: ${{ github.workspace }}/build/cmake-3.25/vcpkg_installed/x64-linux
+      run: bash test/nested_release_install_test.sh
+
     - name: Configure, install and consume a fresh archive without networking
       shell: bash
       run: |
