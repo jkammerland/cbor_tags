@@ -383,7 +383,10 @@ enc(choice{}); // compile-time error
 The application must choose and encode an unambiguous discriminator, normally
 an application tag. The library does not guess how tag 28/29 should compete
 with the other alternatives. Unique-pointer variants remain supported when
-their wire shapes do not overlap.
+their wire shapes do not overlap. Nested variants participate in the same
+check. For example, with `using inner = std::variant<std::unique_ptr<unsigned>, std::string>`,
+`std::variant<inner, bool>` is unambiguous. Replacing `bool` with `unsigned`
+or `std::nullptr_t` would duplicate a wire shape of the pointer.
 
 Automatic unique-pointer variant dispatch also requires every alternative's
 outer wire shape to be independent of an installed custom codec. If a codec

@@ -823,6 +823,17 @@ add_test(
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
+foreach(OVERLAP IN ITEMS UINT NULL)
+  foreach(POSITION IN ITEMS FIRST LAST)
+    foreach(OPERATION IN ITEMS DECODE CDDL)
+      string(TOLOWER "smart_ptr_nested_variant_${OVERLAP}_${POSITION}_${OPERATION}_compile_fails" TEST_NAME)
+      add_smart_ptr_cddl_compile_fail_test(${TEST_NAME} smart_ptr_nested_variant_compile_fail.cc
+                                          "[Pp]ointer variant alternatives overlap on the CBOR wire")
+      target_compile_definitions(${TEST_NAME} PRIVATE SMART_PTR_${OVERLAP} SMART_PTR_${POSITION} SMART_PTR_${OPERATION})
+    endforeach()
+  endforeach()
+endforeach()
+
 add_executable(smart_ptr_variant_unique_value_compile_fails EXCLUDE_FROM_ALL smart_ptr_variant_unique_value_compile_fail.cc)
 target_link_libraries(smart_ptr_variant_unique_value_compile_fails PRIVATE cbor::tags)
 add_test(

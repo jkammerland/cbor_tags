@@ -996,6 +996,30 @@ TEST_CASE("unique pointer codec supports nested variants") {
     CHECK_EQ(*pointer, 7U);
 }
 
+TEST_CASE("disjoint nested unique pointer alternatives preserve bool and null") {
+    using nested = std::variant<std::unique_ptr<std::uint64_t>, std::string>;
+    using choice = std::variant<bool, nested>;
+
+    const choice           flag{true};
+    const choice           empty{std::in_place_index<1>};
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::unique_ptr>(bytes)(flag, empty));
+
+    choice decoded_flag{std::in_place_index<1>};
+    choice decoded_empty{false};
+    REQUIRE(make_decoder<codec::unique_ptr>(bytes)(decoded_flag, decoded_empty));
+    REQUIRE(std::holds_alternative<bool>(decoded_flag));
+    CHECK(std::get<bool>(decoded_flag));
+    REQUIRE(std::holds_alternative<nested>(decoded_empty));
+    const auto &inner = std::get<nested>(decoded_empty);
+    REQUIRE_EQ(inner.index(), 0U);
+    CHECK_FALSE(std::get<0>(inner));
+
+    std::string schema;
+    cddl::schema_to<choice>(schema);
+    CHECK_EQ(schema, "root = bool / uint / null / tstr");
+}
+
 TEST_CASE("unique pointer variant prefers exact simple values over simple catch-all") {
     using choice = std::variant<simple, std::unique_ptr<bool>>;
     choice sent  = std::make_unique<bool>(true);

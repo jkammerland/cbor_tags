@@ -239,7 +239,16 @@ template <typename T> consteval bool wire_matches_array() {
 template <typename A, typename B> consteval bool wire_shapes_overlap() {
     using a_type = std::remove_cvref_t<A>;
     using b_type = std::remove_cvref_t<B>;
-    if constexpr (UniquePointer<a_type>) {
+
+    // Nested variants share their alternatives' wire shapes. Compare each
+    // branch before the generic major-type counts lose the pointer's shapes.
+    if constexpr (IsVariant<a_type>) {
+        return cbor::tags::detail::with_variant_alternatives<a_type>(
+            []<typename... Ts>() { return (wire_shapes_overlap<Ts, b_type>() || ...); });
+    } else if constexpr (IsVariant<b_type>) {
+        return cbor::tags::detail::with_variant_alternatives<b_type>(
+            []<typename... Ts>() { return (wire_shapes_overlap<a_type, Ts>() || ...); });
+    } else if constexpr (UniquePointer<a_type>) {
         return wire_matches_null<b_type>() || wire_shapes_overlap<pointer_element_t<a_type>, b_type>();
     } else if constexpr (UniquePointer<b_type>) {
         return wire_matches_null<a_type>() || wire_shapes_overlap<a_type, pointer_element_t<b_type>>();
