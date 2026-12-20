@@ -747,8 +747,9 @@ through the ordinary codec and then checks that it is finite. If the hook
 refuses infinity, the destination still holds it.
 
 `retry(value)` keeps that call's input consumption or output writes tentative
-until it succeeds. A retry restores the cursor; it does **not** restore the
-destination, codec members, allocations, callbacks, or external effects.
+until it succeeds. The complete input or output for a retry must fit retained
+storage. A retry restores only the cursor. Changes to the destination, codec
+members, allocations, callbacks, and external state persist across attempts.
 Customizations therefore require the [retry declaration](#retry-declarations).
 
 When a variant reads a tag, a codec mixin can select its own tag number.
@@ -761,9 +762,27 @@ item.
 On a decoder, `retry(value)` accepts scalar values, tags, views, and declared
 customizations that can restart safely. Built-in strings, containers, optionals,
 variants, tuples, and records must use `decoder(value)` to retain their progress.
-On an encoder, `retry(value)` can also encode those composite values because its
-output remains tentative until the whole call succeeds. The complete input or
-output for a retry must fit retained storage.
+
+On an encoder, `retry(value)` also accepts composite values. Each attempt starts
+at the beginning, so every range the built-in encoder traverses must model
+`std::ranges::forward_range`. This includes nested array, map, text, and byte
+ranges, even when their size is known.
+
+For a single-pass source such as an input stream, delegate the child range to
+`encoder(range)`. It retains the iterator while waiting for output space.
+Keep the stream alive until the operation finishes.
+
+```cpp
+struct samples {
+    std::istream &input;
+
+    template <class Encoder>
+    ct::resumable<ct::status_code> resumable_encode(Encoder &encoder) const {
+        auto range = ct::as_array_range(std::ranges::istream_view<int>(input));
+        co_return co_await encoder(range);
+    }
+};
+```
 
 ### Typed arrays
 

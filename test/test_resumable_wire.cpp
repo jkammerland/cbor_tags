@@ -1288,6 +1288,57 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(actual.empty());
     }
 
+    TEST_CASE("explicit indefinite destinations reject a definite initial byte before its length arrives") {
+        auto check = [](auto value, std::string_view hex, status_code mismatch) {
+            CAPTURE(hex);
+            const auto original = value;
+            const auto bytes    = to_bytes(hex);
+            auto       target   = as_indefinite{value};
+            auto       bounded  = as_bounded_size<0, 3>(target);
+
+            auto reject = [&](auto &destination) {
+                auto decoder   = make_resumable_decoder(bytes);
+                auto operation = decoder(destination);
+                REQUIRE(operation.done());
+                REQUIRE_FALSE(operation.result());
+                CHECK(operation.result().error() == mismatch);
+                CHECK(value == original);
+            };
+
+            reject(target);
+            reject(bounded);
+        };
+
+        check(std::vector<int>{7}, "98", status_code::no_match_for_array_on_buffer);
+        check(std::map<int, int>{{1, 2}}, "b9", status_code::no_match_for_map_on_buffer);
+        check(std::string{"abc"}, "7a", status_code::no_match_for_tstr_on_buffer);
+        check(std::vector<std::byte>{std::byte{1}}, "5b", status_code::no_match_for_bstr_on_buffer);
+    }
+
+    TEST_CASE("explicit indefinite destinations wait for the payload after a matching header") {
+        const auto       bytes = to_bytes("9f0102ff");
+        input_chunks     storage{std::span{bytes}.first(1)};
+        std::vector<int> actual;
+        auto             target  = as_indefinite{actual};
+        auto             bounded = as_bounded_size<0, 3>(target);
+
+        auto check = [&](auto &destination) {
+            auto decoder   = make_resumable_decoder(storage);
+            auto operation = decoder(destination);
+            REQUIRE_FALSE(operation.done());
+            CHECK(operation.committed_bytes() == 1);
+
+            storage.emplace_back(std::span{bytes}.subspan(1));
+            REQUIRE(operation.resume() == resume_state::done);
+            REQUIRE(operation.result());
+            CHECK(operation.committed_bytes() == bytes.size());
+            CHECK(actual == std::vector<int>{1, 2});
+        };
+
+        SUBCASE("unbounded wrapper") { check(target); }
+        SUBCASE("bounded wrapper") { check(bounded); }
+    }
+
     TEST_CASE("bounded indefinite destinations preserve complete prefixes and size errors") {
         const auto       bytes = to_bytes("9f011818190100ff");
         input_chunks     storage;
