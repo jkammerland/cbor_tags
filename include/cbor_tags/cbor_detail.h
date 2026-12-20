@@ -523,10 +523,9 @@ template <typename Tuple> constexpr auto tuple_references(Tuple &value) {
 // always supplies its own header, including for zero or one field.
 constexpr bool group_has_array_header(std::size_t count) { return count > 1; }
 
-template <typename Record> inline constexpr bool aggregate_has_tag_field = IsTag<Record> && !HasInlineTag<Record>;
+// Inline constants and external tag functions contribute no reflected field.
+template <typename Record> inline constexpr bool aggregate_has_tag_field = HasTagMember<Record> && !HasInlineTag<Record>;
 
-// An inline tag is metadata on the type. Only a tag stored in the record
-// occupies an element of the reflected tuple.
 template <typename Record, typename Tuple> constexpr decltype(auto) aggregate_payload(Tuple &fields) {
     check_class_tag_sources<Record>();
 
@@ -563,6 +562,25 @@ template <typename T> static constexpr auto get_major_6_tag_from_class(const T &
         return cbor_tag(t);
     } else {
         return -1;
+    }
+}
+
+// Preserve the lvalue of a stored tag. Metadata supplies a temporary wrapper
+// so ordinary and resumable decoders use the same expected tag and dispatch.
+template <typename Record, typename Tuple> constexpr decltype(auto) aggregate_tag(const Record &value, Tuple &fields) {
+    check_class_tag_sources<Record>();
+
+    if constexpr (aggregate_has_tag_field<Record>) {
+        static_assert(IsTag<std::remove_cvref_t<decltype(std::get<0>(fields))>>, "Tag must be first element of tuple");
+        return std::get<0>(fields);
+    } else if constexpr (HasInlineTag<Record>) {
+        return static_tag<Record::cbor_tag>{};
+    } else {
+        auto tag = get_major_6_tag_from_class(value);
+        if constexpr (is_customization_tag_wrapper_v<decltype(tag)>)
+            return tag;
+        else
+            return dynamic_tag<std::uint64_t>{static_cast<std::uint64_t>(std::move(tag))};
     }
 }
 

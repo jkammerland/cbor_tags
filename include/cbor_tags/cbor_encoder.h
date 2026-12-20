@@ -225,11 +225,8 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     constexpr void encode(const T &value) {
         const auto fields = to_tuple(value);
 
-        if constexpr (HasInlineTag<T>) {
-            encode_tag_argument(T::cbor_tag);
-        } else if constexpr (detail::aggregate_has_tag_field<T>) {
-            static_assert(IsTag<std::remove_cvref_t<decltype(std::get<0>(fields))>>, "Tag must be first element of tuple");
-            encode_tag_argument(std::get<0>(fields));
+        if constexpr (IsTag<T>) {
+            encode_tag_argument(detail::aggregate_tag(value, fields));
         }
 
         aggregate_encode(detail::aggregate_payload<T>(fields));

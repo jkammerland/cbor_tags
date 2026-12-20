@@ -583,17 +583,11 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
     template <typename T> resumable<status_code> tagged_aggregate(T &value) {
-        using U     = std::remove_cvref_t<T>;
-        auto values = to_tuple(value);
-        if constexpr (HasInlineTag<U>) {
-            const auto status = co_await metadata_tag(static_tag<U::cbor_tag>{});
-            if (status != status_code::success)
-                co_return status;
-        } else if constexpr (IsTag<U>) {
-            const auto status = co_await metadata_tag(std::get<0>(values));
-            if (status != status_code::success)
-                co_return status;
-        }
+        using U           = std::remove_cvref_t<T>;
+        auto       values = to_tuple(value);
+        const auto status = co_await metadata_tag(detail::aggregate_tag(value, values));
+        if (status != status_code::success)
+            co_return status;
 
         co_return co_await group(detail::aggregate_payload<U>(values));
     }

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <doctest/doctest.h>
+#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -77,6 +78,31 @@ constexpr static_tag<100> cbor_tag(const adl_static_tagged &) { return {}; }
 
 struct adl_dynamic_tagged : scalar_customization {};
 constexpr dynamic_tag<std::uint64_t> cbor_tag(const adl_dynamic_tagged &) { return {100}; }
+
+struct member_encoded {
+    unsigned                         field{};
+    template <typename Encoder> auto encode(Encoder &enc) const { return enc(field); }
+};
+
+constexpr auto cbor_tag(const member_encoded &) { return static_tag<7>{}; }
+
+struct adl_record {
+    unsigned first{};
+    unsigned second{};
+};
+
+constexpr auto cbor_tag(const adl_record &) { return static_tag<7>{}; }
+
+struct specialized_record {
+    unsigned first{};
+    unsigned second{};
+};
+
+struct numeric_record {
+    unsigned field{};
+};
+
+std::uint64_t cbor_tag(const numeric_record &) { return 7; }
 
 struct specialized_tagged : scalar_customization {};
 
@@ -208,6 +234,8 @@ static_assert(!IsClassWithTagOverload<function_tagged>);
 
 namespace cbor::tags {
 
+template <> constexpr auto cbor_tag<specialized_record>() { return static_tag<7>{}; }
+
 template <> constexpr auto cbor_tag<specialized_tagged>() { return static_tag<100>{}; }
 
 } // namespace cbor::tags
@@ -215,6 +243,65 @@ template <> constexpr auto cbor_tag<specialized_tagged>() { return static_tag<10
 static_assert(IsClassWithTagOverload<specialized_tagged>);
 
 TEST_SUITE("cbor_wire/custom_class_tags") {
+    TEST_CASE_TEMPLATE("a reflected decoder checks the external tag before reading field zero", Record, member_encoded, numeric_record) {
+        const Record           source{9};
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder(bytes)(source));
+        REQUIRE(bytes == to_bytes("c709"));
+
+        Record decoded{};
+        REQUIRE(make_decoder(bytes)(decoded));
+        CHECK_EQ(decoded.field, 9U);
+
+        for (auto wire : {"09", "c809"}) {
+            CAPTURE(wire);
+            const auto invalid = to_bytes(wire);
+            Record     rejected{42};
+            CHECK_FALSE(make_decoder(invalid)(rejected));
+            CHECK_EQ(rejected.field, 42U);
+        }
+    }
+
+    TEST_CASE_TEMPLATE("external metadata leaves all reflected payload fields intact", Record, adl_record, specialized_record) {
+        Record                 source{9, 10};
+        std::vector<std::byte> bytes;
+        SUBCASE("ordinary") { REQUIRE(make_encoder(bytes)(source)); }
+        SUBCASE("resumable") {
+            auto enc    = make_resumable_encoder(bytes);
+            auto result = enc(source);
+            REQUIRE(result.done());
+            REQUIRE(result.result());
+        }
+        REQUIRE(bytes == to_bytes("c782090a"));
+
+        // Exercise direct, consumed-header and already-matched-tag dispatch.
+        Record direct{};
+        REQUIRE(make_decoder(bytes)(direct));
+        CHECK_EQ(direct.first, 9U);
+        CHECK_EQ(direct.second, 10U);
+
+        std::optional<Record> optional;
+        REQUIRE(make_decoder(bytes)(optional));
+        REQUIRE(optional);
+        CHECK_EQ(optional->first, 9U);
+        CHECK_EQ(optional->second, 10U);
+
+        std::variant<int, Record> choice;
+        REQUIRE(make_decoder(bytes)(choice));
+        REQUIRE(std::holds_alternative<Record>(choice));
+        CHECK_EQ(std::get<Record>(choice).first, 9U);
+        CHECK_EQ(std::get<Record>(choice).second, 10U);
+
+        std::variant<int, Record> resumed;
+        auto                      dec    = make_resumable_decoder(bytes);
+        auto                      result = dec(resumed);
+        REQUIRE(result.done());
+        REQUIRE(result.result());
+        REQUIRE(std::holds_alternative<Record>(resumed));
+        CHECK_EQ(std::get<Record>(resumed).first, 9U);
+        CHECK_EQ(std::get<Record>(resumed).second, 10U);
+    }
+
     TEST_CASE_TEMPLATE("dynamic tag pairs encode one complete item for every unsigned spelling", UInt, unsigned long, unsigned long long,
                        std::uint64_t) {
         static_assert(IsTagOnlyTuple<std::tuple<dynamic_tag<UInt>>>);

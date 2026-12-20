@@ -36,8 +36,8 @@ template <IsVariant Variant> constexpr auto getVariantNames(const Variant &) { r
 template <IsTag T> constexpr auto getTagDef(const T &t) {
     detail::check_class_tag_sources<T>();
 
-    if constexpr (HasInlineTag<T>) {
-        return text::format("#6.{}", T::cbor_tag);
+    if constexpr (HasTagFreeFunction<T> || HasTagNonConstructible<T>) {
+        return text::format("#6.{}", static_cast<std::uint64_t>(detail::get_major_6_tag_from_class(t)));
     } else {
         if constexpr (IsTuple<T>) {
             const auto tag = std::get<0>(t);

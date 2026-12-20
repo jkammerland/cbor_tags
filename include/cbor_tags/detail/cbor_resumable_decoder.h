@@ -917,19 +917,15 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         auto        values = to_tuple(value);
         status_code status;
 
-        // Only a direct record decode dispatches the tag as a separate value.
-        // Inline tags are temporaries, while tag fields are lvalues.
-        if constexpr (HasInlineTag<T>) {
-            auto tag = static_tag<T::cbor_tag>{};
-            if constexpr (Asked == payload_decode_context::direct) {
-                resume_tag_wrapper wrapper{tag};
-                status = co_await retry(wrapper);
-            } else
-                status = co_await match_tag(tag);
-        } else if constexpr (Asked == payload_decode_context::direct)
-            status = co_await retry(std::get<0>(values));
-        else
-            status = co_await match_tag(std::get<0>(values));
+        decltype(auto) tag = detail::aggregate_tag(value, values);
+        if constexpr (Asked != payload_decode_context::direct) {
+            status = co_await match_tag(tag);
+        } else if constexpr (aggregate_has_tag_field<T>) {
+            status = co_await retry(tag);
+        } else {
+            resume_tag_wrapper wrapper{tag};
+            status = co_await retry(wrapper);
+        }
 
         if (status != status_code::success)
             co_return status;
