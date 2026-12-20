@@ -423,7 +423,7 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
     } else if constexpr (IsAnyHeader<type> || std::same_as<type, as_array> || std::same_as<type, as_map> || IsIndefiniteBreak<type> ||
                          is_static_tag_t<type>::value || is_dynamic_tag_t<type>) {
         return false;
-    } else if constexpr (!CoreOnly && payload_has_hook<type, Parents...>) {
+    } else if constexpr (!CoreOnly && payload_has_hook<T, Parents...>) {
         return true;
     } else if constexpr (!CoreOnly && codec_payload_has_item_customization<Self, type, Context>()) {
         // Application customizations own the item selected on this route.
@@ -497,6 +497,13 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
         // Nested expected and indirect values enforce this rule in their codec call.
         return true;
     }
+}
+
+template <typename Self, typename Argument> consteval bool bound_payload_encodes_one_item() {
+    if constexpr (BoundEncoderOverride<Self, Argument>)
+        return true;
+    else
+        return codec_payload_encodes_one_item<Self, Argument>();
 }
 
 } // namespace cbor::tags::detail

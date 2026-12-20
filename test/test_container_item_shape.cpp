@@ -3,6 +3,7 @@
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/cbor_resumable.h>
 #include <cbor_tags/codec/shared_ptr.h>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -22,6 +23,23 @@ using namespace cbor::tags;
 namespace {
 
 struct empty_item {};
+struct recursive_item {
+    std::vector<recursive_item> children;
+};
+
+struct null_item {
+    template <typename Decoder> auto decode(Decoder &dec) {
+        std::nullptr_t value{};
+        return dec(value);
+    }
+};
+
+template <typename Self> struct mutable_item_codec : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    void encode(empty_item &) { static_cast<Self &>(*this).encode(nullptr); }
+};
+
 struct empty_item_less {
     bool operator()(const empty_item &, const empty_item &) const { return false; }
 };
@@ -124,6 +142,16 @@ struct record {
     empty_item value;
 };
 
+template <typename Self> struct const_item_hook : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    template <typename T>
+        requires std::same_as<T, const empty_item>
+    resumable<status_code> resumable_encode(T &) {
+        return static_cast<Self &>(*this)(nullptr);
+    }
+};
+
 struct hook_item {
     template <typename Encoder> resumable<status_code> resumable_encode(Encoder &enc) const { return enc(nullptr); }
     template <typename Decoder> resumable<status_code> resumable_decode(Decoder &dec) {
@@ -155,6 +183,19 @@ TEST_SUITE("cbor_wire/container_item_shape") {
         CHECK_EQ(truncated.error(), status_code::incomplete);
     }
 
+    TEST_CASE("resumable named fields select a const-only hook") {
+        std::vector<std::byte>         bytes;
+        const named_shape_test::record source{9, {}};
+        auto                           enc    = make_resumable_encoder<named_shape_test::const_item_hook>(bytes);
+        auto                           result = enc(as_named_map{source});
+        REQUIRE(result.done());
+        REQUIRE(result.result());
+
+        named_shape_test::record decoded{};
+        REQUIRE(make_decoder<empty_item_codec>(bytes)(as_named_map{decoded}));
+        CHECK_EQ(decoded.id, source.id);
+    }
+
     TEST_CASE("named map field validation honors resumable hooks") {
         std::vector<std::byte>        bytes;
         named_shape_test::hook_record source{9, {}};
@@ -171,6 +212,29 @@ TEST_SUITE("cbor_wire/container_item_shape") {
         CHECK_EQ(result.id, 9U);
     }
 #endif
+
+    TEST_CASE("shared pointers accept complete custom payloads in the selected direction") {
+        const auto             source = std::make_shared<empty_item>();
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::shared_ptr, mutable_item_codec>(bytes)(source));
+        REQUIRE(bytes == std::vector{std::byte{0xd8}, std::byte{0x1c}, std::byte{0xf6}});
+
+        std::shared_ptr<null_item> decoded;
+        REQUIRE(make_decoder<codec::shared_ptr>(bytes)(decoded));
+        CHECK(decoded != nullptr);
+    }
+
+    using empty_array = std::array<empty_item, 0>;
+    TEST_CASE_TEMPLATE("shared pointers accept empty arrays and finite recursive values", Value, empty_array, recursive_item) {
+        const std::vector<std::byte> bytes{std::byte{0xd8}, std::byte{0x1c}, std::byte{0x80}};
+        std::shared_ptr<Value>       decoded;
+        REQUIRE(make_decoder<codec::shared_ptr>(bytes)(decoded));
+        REQUIRE(decoded);
+
+        std::vector<std::byte> output;
+        REQUIRE(make_encoder<codec::shared_ptr>(output)(decoded));
+        CHECK(output == bytes);
+    }
 
     TEST_CASE("a shareable header alone never completes a reference table entry") {
         const std::vector<std::byte>       bytes{std::byte{0xd8}, std::byte{0x1c}};

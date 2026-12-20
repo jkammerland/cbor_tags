@@ -393,7 +393,13 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         }
     }
 
+    // Reflected fields are const, while explicit range bindings preserve
+    // the reference category supplied by the iterator.
+    template <typename T> using hook_argument = std::conditional_t<std::is_reference_v<T>, std::remove_reference_t<T>, const T>;
+
     template <typename T> static consteval bool hooked() { return explicit_hook_kind<T>() != explicit_hook_type::none || has_mixin<T>(); }
+
+    template <typename T> struct has_encode_hook : std::bool_constant<hooked<hook_argument<T>>()> {};
 
     // Const arguments must select the same hook as mutable ones. Probe only
     // for const calls to avoid instantiating an unused const overload.
@@ -595,8 +601,6 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
     // Named maps resume per entry, like positional records. The rules mirror
     // the ordinary encode_named_map.
-    template <typename T> struct has_encode_hook : std::bool_constant<hooked<T>()> {};
-
     template <typename Object> resumable<status_code> named_map(Object &object) {
         using object_type = std::remove_cvref_t<Object>;
         check_named_field_items<encoder_type, object_type, payload_hooks<has_encode_hook>>();

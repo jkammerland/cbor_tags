@@ -1006,10 +1006,12 @@ add_test(
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
-foreach(SHAPE IN ITEMS empty tag_header)
+foreach(SHAPE IN ITEMS empty tag_header inline_empty tagged_empty)
   foreach(OPERATION IN ITEMS encode decode)
     set(TEST_NAME "smart_ptr_${SHAPE}_pointee_${OPERATION}_compile_fails")
-    add_executable(${TEST_NAME} EXCLUDE_FROM_ALL smart_ptr_${SHAPE}_pointee_compile_fail.cc)
+    add_executable(${TEST_NAME} EXCLUDE_FROM_ALL shared_ptr_pointee_compile_fail.cc)
+    string(TOUPPER "${SHAPE}" SHAPE_NAME)
+    target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_${SHAPE_NAME})
     target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
     if(OPERATION STREQUAL "decode")
       target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_DECODE)

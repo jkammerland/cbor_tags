@@ -11,18 +11,11 @@ namespace cbor::tags::cwt::detail {
 
 // A binding keeps the caller's reference, even in a const map. Probe the
 // argument that the codec receives when an optional field is present.
-template <typename Self, typename Argument> consteval bool field_payload_is_item() {
-    if constexpr (tags::detail::BoundEncoderOverride<Self, Argument>)
-        return true;
-    else
-        return tags::detail::codec_payload_encodes_one_item<Self, Argument>();
-}
-
 template <typename Self, typename Value> consteval bool field_encodes_one_item() {
     if constexpr (field_optional<std::remove_cvref_t<Value>>)
-        return field_payload_is_item<Self, decltype(*std::declval<Value>())>();
+        return tags::detail::bound_payload_encodes_one_item<Self, decltype(*std::declval<Value>())>();
     else
-        return field_payload_is_item<Self, Value>();
+        return tags::detail::bound_payload_encodes_one_item<Self, Value>();
 }
 
 template <typename Encoder, typename Map> void encode_fields(Encoder &enc, const Map &map) {

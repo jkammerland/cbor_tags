@@ -812,7 +812,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     }
 
     // Keep private hook lookups in class scope when the progress check instantiates this trait on Clang 17 and 18.
-    template <typename T> struct has_decode_hook : std::bool_constant<has_explicit_hook<T>() || has_mixin<T>()> {};
+    template <typename T>
+    struct has_decode_hook : std::bool_constant<has_explicit_hook<std::remove_cvref_t<T>>() || has_mixin<std::remove_cvref_t<T>>()> {};
 
     template <typename T> static consteval bool consumes_zero_bytes() {
         return builtin_decode_consumes_zero_bytes<decoder_type, T, has_decode_hook>();
