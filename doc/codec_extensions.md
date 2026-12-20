@@ -204,8 +204,10 @@ form.
 When a tag observer is installed, check the tag before decoding a variant
 candidate's payload. The variant can reuse its own tag when it tries the next
 alternative. If a rejected candidate has already reported additional tags,
-the decoder returns `status_code::unsupported_operation` before retrying.
-Replaying those notifications could assign the wrong shared reference index.
+the decoder stops before replaying those notifications, which could assign
+the wrong shared reference index. Truncated input returns
+`status_code::incomplete`. A mismatch that would require replay returns
+`status_code::unsupported_operation`.
 
 ## Custom Decoder Success Contract
 

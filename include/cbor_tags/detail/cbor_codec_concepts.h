@@ -57,12 +57,18 @@ concept HasEncodedCborTagObserver = requires(T &observer, std::uint64_t tag) {
 
 template <typename T, typename Iterator>
 concept HasEncodedCborItemObserver = requires(T &observer, Iterator cursor, Iterator end) {
-    { observer.observe_encoded_cbor_item(cursor, end) } -> std::same_as<void>;
+    { observer.observe_encoded_cbor_item(static_cast<Iterator &&>(cursor), static_cast<Iterator &&>(end)) } -> std::same_as<void>;
 };
 
 template <typename T>
 concept HasDecodedCborTagObserver = requires(T &observer, std::uint64_t tag) {
     { observer.observe_decoded_cbor_tag(tag) } -> std::same_as<status_code>;
+};
+
+// A codec that registers the tag itself must still prevent a variant from
+// replaying the registration when a candidate declines its payload.
+struct tag_observer_access {
+    template <typename Decoder> static constexpr void record(Decoder &decoder) { ++decoder.observed_tags_; }
 };
 
 struct FalseType {};

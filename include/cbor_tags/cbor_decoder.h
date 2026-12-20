@@ -2034,8 +2034,10 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     [[no_unique_address]] std::conditional_t<(detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...), std::size_t, no_tag_count>
         observed_tags_{};
 
+    friend struct detail::tag_observer_access;
+
     constexpr status_code notify_tag_observer(std::uint64_t &tag) {
-        ++observed_tags_;
+        detail::tag_observer_access::record(*this);
         return static_cast<self_t &>(*this).observe_decoded_cbor_tag(tag);
     }
 
@@ -2374,7 +2376,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                         const bool notified = !start.has_tag && tag && reread_tag_end_ != start.offset + tag_number_bytes(info);
                         const auto retained = notified ? 1U : 0U;
                         if (tag_observation_count() - initial_observations > retained) {
-                            hard_error = status_code::unsupported_operation;
+                            hard_error = saw_incomplete ? status_code::incomplete : status_code::unsupported_operation;
                             return false;
                         }
                     }

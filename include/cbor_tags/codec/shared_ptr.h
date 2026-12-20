@@ -223,6 +223,7 @@ template <typename Self> struct shared_ptr : base<Self> {
             return inserted.error();
         }
 
+        tags::detail::tag_observer_access::record(static_cast<Self &>(*this));
         const auto status = static_cast<Self &>(*this).decode(*value);
         if (status != status_code::success) {
             return status;

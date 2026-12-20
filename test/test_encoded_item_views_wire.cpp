@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 #include <iterator>
 #include <list>
+#include <memory>
 #include <ranges>
 #include <span>
 #include <sstream>
@@ -38,6 +39,15 @@ struct second_choice {
     std::tuple<static_tag<28>, int> payload;
 };
 
+struct first_pointer {
+    static constexpr std::uint64_t cbor_tag = 1;
+};
+
+struct second_view {
+    static constexpr std::uint64_t cbor_tag = 2;
+    encoded_item_view              item;
+};
+
 struct outer_choice {
     static constexpr std::uint64_t            cbor_tag = 2;
     std::variant<first_choice, second_choice> payload;
@@ -47,6 +57,16 @@ template <typename Self> struct read_then_match : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
 
     status_code decode(outer_choice &out) { return static_cast<Self &>(*this).decode(out.payload); }
+
+    status_code decode(first_pointer &) {
+        auto                &dec = static_cast<Self &>(*this);
+        as_tag_any           tag;
+        std::shared_ptr<int> pointer;
+        const auto           result = dec(tag, pointer);
+        if (!result)
+            return result.error();
+        return tag.tag == first_pointer::cbor_tag ? status_code::success : status_code::no_match_for_tag;
+    }
 
     status_code decode(first_choice &out) {
         const auto status = static_cast<Self &>(*this).decode(out.item);
@@ -93,6 +113,10 @@ TEST_SUITE("cbor_wire/encoded_item_views") {
             };
 
             SUBCASE("the variant reads its own tag") { check_rejection(choice); }
+            SUBCASE("a typed pointer precedes the raw view alternative") {
+                std::variant<first_pointer, second_view> reverse;
+                check_rejection(reverse);
+            }
             SUBCASE("an enclosing codec has already reported the tag") {
                 std::variant<int, outer_choice> outer;
                 check_rejection(outer);
@@ -106,6 +130,19 @@ TEST_SUITE("cbor_wire/encoded_item_views") {
             REQUIRE(std::holds_alternative<second_choice>(choice));
             CHECK_EQ(std::get<1>(std::get<second_choice>(choice).payload), 1);
         }
+    }
+
+    TEST_CASE("a truncated raw alternative preserves incomplete without repeating tag observations") {
+        const auto                         bytes = to_bytes("c1d81c");
+        smart_ptr::shared_ptr_decode_scope table;
+        auto                               dec = make_decoder<codec::shared_ptr>(bytes);
+        dec.set_shared_ptr_scope(table);
+
+        std::variant<first_choice, second_choice> choice;
+        const auto                                result = dec(choice);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::incomplete);
+        CHECK_EQ(table.size(), 1U);
     }
 
     TEST_CASE("raw views notify reference-taking observers in wire order") {
