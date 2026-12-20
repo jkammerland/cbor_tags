@@ -164,6 +164,37 @@ struct ordinary_shareable {
     std::uint64_t  value{};
 };
 
+template <typename Self> struct count_raw_observations : codec::base<Self> {
+    using codec::base<Self>::decode;
+    using codec::base<Self>::encode;
+    unsigned seen{};
+
+    template <typename Iterator> void observe_encoded_cbor_item(Iterator, Iterator) { ++seen; }
+
+    status_code observe_decoded_cbor_tag(std::uint64_t) {
+        ++seen;
+        return status_code::success;
+    }
+};
+
+template <typename Self> struct read_shared_value : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+    unsigned calls{};
+
+    status_code decode(ordinary_shareable &out) {
+        ++calls;
+        std::shared_ptr<std::uint64_t> pointer;
+        const auto                     status = static_cast<Self &>(*this).decode(pointer);
+        if (status != status_code::success)
+            return status;
+        if (!pointer)
+            return status_code::error;
+
+        out.value = *pointer;
+        return status_code::success;
+    }
+};
+
 template <std::size_t Tag> using tagged_uint = std::tuple<static_tag<Tag>, std::uint64_t>;
 
 template <std::size_t PointerTag, std::size_t... Tags> consteval bool disjoint_pointer_tag(std::index_sequence<Tags...>) {
@@ -1321,6 +1352,84 @@ TEST_CASE("forwarding a raw shareable preserves following shared pointer identit
     CHECK_EQ(*y, 2);
     CHECK(ref == y);
     CHECK(ref != x);
+}
+
+TEST_CASE("two encoded item observers preserve shared references after a forwarded view") {
+    using smart_ptr_test::count_raw_observations;
+    const auto             first  = std::make_shared<int>(1);
+    const auto             second = std::make_shared<int>(2);
+    std::vector<std::byte> source;
+    REQUIRE(make_encoder<codec::shared_ptr>(source)(first));
+
+    encoded_item_view view;
+    REQUIRE(make_decoder(source)(view));
+    std::vector<std::byte> bytes;
+    auto                   check = [&](auto enc) {
+        REQUIRE(enc(view, second, second));
+        CHECK_EQ(enc.seen, 1U);
+
+        std::shared_ptr<int> x, y, ref;
+        REQUIRE(make_decoder<codec::shared_ptr>(bytes)(x, y, ref));
+        REQUIRE(x);
+        REQUIRE(y);
+        CHECK_EQ(*x, 1);
+        CHECK_EQ(*y, 2);
+        CHECK(ref == y);
+        CHECK(ref != x);
+    };
+
+    SUBCASE("shared pointer codec first") { check(make_encoder<codec::shared_ptr, count_raw_observations>(bytes)); }
+    SUBCASE("shared pointer codec last") { check(make_encoder<count_raw_observations, codec::shared_ptr>(bytes)); }
+}
+
+TEST_CASE("two tag observers preserve shared references after decoding a view") {
+    using smart_ptr_test::count_raw_observations;
+    const auto             first  = std::make_shared<int>(1);
+    const auto             second = std::make_shared<int>(2);
+    const auto             third  = std::make_shared<int>(3);
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::shared_ptr>(bytes)(first, second, third, second));
+
+    auto check = [](auto dec) {
+        encoded_item_view view;
+        REQUIRE(dec(view));
+        CHECK_EQ(dec.seen, 1U);
+
+        // A missing index for the view would silently redirect the reference to the third object.
+        std::shared_ptr<int> y, z, ref;
+        REQUIRE(dec(y, z, ref));
+        REQUIRE(y);
+        REQUIRE(z);
+        CHECK_EQ(*y, 2);
+        CHECK_EQ(*z, 3);
+        CHECK(ref == y);
+        CHECK(ref != z);
+    };
+
+    SUBCASE("shared pointer codec first") { check(make_decoder<codec::shared_ptr, count_raw_observations>(bytes)); }
+    SUBCASE("shared pointer codec last") { check(make_decoder<count_raw_observations, codec::shared_ptr>(bytes)); }
+}
+
+TEST_CASE("a variant codec rereading a shareable through a typed pointer uses one index") {
+    const auto             first  = std::make_shared<std::uint64_t>(1U);
+    const auto             second = std::make_shared<std::uint64_t>(2U);
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::shared_ptr>(bytes)(first, second, second));
+
+    shared_ptr_decode_scope table;
+    auto                    dec = make_decoder<codec::shared_ptr, smart_ptr_test::read_shared_value>(bytes);
+    dec.set_shared_ptr_scope(table);
+
+    std::variant<int, smart_ptr_test::ordinary_shareable> choice;
+    std::shared_ptr<std::uint64_t>                        decoded, ref;
+    REQUIRE(dec(choice, decoded, ref));
+    CHECK_EQ(dec.calls, 1U);
+    REQUIRE(choice.index() == 1);
+    CHECK_EQ(std::get<1>(choice).value, 1U);
+    REQUIRE(decoded);
+    CHECK_EQ(*decoded, 2U);
+    CHECK(ref == decoded);
+    CHECK_EQ(table.size(), 2U);
 }
 
 TEST_CASE("raw map views count nested shareables in both external scopes") {

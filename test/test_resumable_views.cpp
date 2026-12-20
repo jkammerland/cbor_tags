@@ -40,10 +40,33 @@ template <typename Self> struct view_codec : codec::decoder_base<Self> {
     status_code decode(encoded_map_view_for<source> &) { return status_code::unsupported_operation; }
 };
 
+std::vector<std::uint64_t>          rejected_tags;
+std::vector<std::vector<std::byte>> observed_items;
+
+template <typename Self> struct observe_item : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    template <typename Iterator> void observe_encoded_cbor_item(Iterator first, Iterator last) { observed_items.emplace_back(first, last); }
+};
+
+template <typename Self> struct reject_tag : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    status_code observe_decoded_cbor_tag(std::uint64_t tag) {
+        rejected_tags.push_back(tag);
+        return status_code::unsupported_operation;
+    }
+};
+
 } // namespace raw_view_test
 
 namespace cbor::tags {
 template <typename T, typename Self> struct resumable_retry_traits<T, raw_view_test::view_codec<Self>> {
+    static constexpr bool decode = true;
+};
+
+// The first complete tag always ends the operation, so incomplete reads have no effects.
+template <typename T, typename Self> struct resumable_retry_traits<T, raw_view_test::reject_tag<Self>> {
     static constexpr bool decode = true;
 };
 } // namespace cbor::tags
@@ -240,6 +263,66 @@ TEST_SUITE("cbor_wire/resumable") {
             REQUIRE_FALSE(operation.result());
             CHECK(operation.result().error() == status_code::unsupported_operation);
         }
+    }
+
+    TEST_CASE("forwarding a raw item reports the complete item once across output suspension") {
+        const auto              wire = encode_one(make_tag_pair(static_tag<1000>{}, 7));
+        const encoded_item_view item{std::span{wire}};
+        std::vector<std::byte>  output;
+        raw_view_test::observed_items.clear();
+
+        SUBCASE("ordinary encoder") { REQUIRE(make_encoder<raw_view_test::observe_item>(output)(item)); }
+
+        SUBCASE("resumable encoder") {
+            output.resize(wire.size());
+            std::list<std::span<std::byte>> chunks{std::span{output}.first(1)};
+            auto                            encoder   = make_resumable_encoder<raw_view_test::observe_item>(chunks);
+            auto                            operation = encoder(item);
+            REQUIRE_FALSE(operation.done());
+
+            chunks.emplace_back(std::span{output}.subspan(1));
+            operation.resume();
+            REQUIRE(operation.done());
+            REQUIRE(operation.result());
+        }
+
+        CHECK(output == wire);
+        REQUIRE(raw_view_test::observed_items.size() == 1);
+        CHECK(raw_view_test::observed_items.front() == wire);
+    }
+
+    TEST_CASE("encoded item views report a rejected tag exactly once") {
+        const auto wire      = encode_one(make_tag_pair(static_tag<1000>{}, 7));
+        const auto rejection = unexpected<status_code>{status_code::unsupported_operation};
+        raw_view_test::rejected_tags.clear();
+
+        SUBCASE("ordinary decoder") {
+            auto                                 decoder = make_decoder<raw_view_test::reject_tag>(wire);
+            decltype(decoder)::encoded_item_view view;
+            CHECK(decoder(view) == rejection);
+        }
+
+        const auto check_resumable = [&](std::vector<std::byte> input) {
+            auto                                 decoder = make_resumable_decoder<raw_view_test::reject_tag>(input);
+            decltype(decoder)::encoded_item_view view;
+            auto                                 operation = decoder(view);
+
+            // Rejection may finish the operation as soon as the multibyte tag arrives.
+            while (!operation.done() && input.size() < wire.size()) {
+                input.push_back(wire[input.size()]);
+                operation.resume();
+            }
+
+            REQUIRE(operation.done());
+            CHECK(operation.result() == rejection);
+            CHECK(operation.committed_bytes() == 0);
+            CHECK(view.size() == 0);
+        };
+
+        SUBCASE("resumable decoder with complete input") { check_resumable(wire); }
+        SUBCASE("resumable decoder with one byte at a time") { check_resumable({}); }
+
+        CHECK(raw_view_test::rejected_tags == std::vector<std::uint64_t>{1000});
     }
 
     TEST_CASE("raw views reject the wrong major before waiting for a length") {

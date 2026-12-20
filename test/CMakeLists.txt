@@ -77,6 +77,22 @@ set_tests_properties(container_item_shape_wire PROPERTIES LABELS "cbor-wire")
 add_test(NAME codec_first_byte_wire COMMAND tests "--test-suite=cbor_wire/codec_first_byte")
 set_tests_properties(codec_first_byte_wire PROPERTIES LABELS "cbor-wire")
 
+# Build these consumers separately so a compiler rejecting one API does not
+# prevent the other tests from running. Only one build may use Ninja at a time.
+function(add_consumer_test NAME)
+  add_executable(${NAME} EXCLUDE_FROM_ALL ${NAME}.cc)
+  target_link_libraries(${NAME} PRIVATE cbor::tags ${ARGN})
+  add_custom_target(run_${NAME} COMMAND ${NAME} DEPENDS ${NAME} VERBATIM)
+  add_test(NAME ${NAME} COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --config $<CONFIG> --target run_${NAME})
+  set_tests_properties(${NAME} PROPERTIES RUN_SERIAL TRUE)
+endfunction()
+
+add_consumer_test(test_resumable_commit_view)
+add_consumer_test(test_cddl_tagged_pointee fmt::fmt nameof::nameof)
+if(CBOR_TAGS_USE_STD_REFLECTION)
+  add_consumer_test(test_reflection_native_array)
+endif()
+
 # Reject only unbounded zero-input iterations, including nested count loops.
 foreach(SHAPE ARRAY_EMPTY ARRAY_NESTED_EMPTY ARRAY_TUPLE_EMPTY ARRAY_NESTED_TUPLE_EMPTY MAP_EMPTY
     OPTIONAL_ARRAY_EMPTY VARIANT_ARRAY_EMPTY)
@@ -840,6 +856,15 @@ add_test(
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
+foreach(POSITION IN ITEMS FIRST LAST)
+  foreach(OPERATION IN ITEMS DECODE CDDL)
+    string(TOLOWER "smart_ptr_dynamic_tag_${POSITION}_${OPERATION}_compile_fails" TEST_NAME)
+    add_smart_ptr_cddl_compile_fail_test(${TEST_NAME} smart_ptr_dynamic_tag_compile_fail.cc
+      "[Pp]ointer variant alternatives overlap on the CBOR wire|variant alternatives with dynamic CBOR tags")
+    target_compile_definitions(${TEST_NAME} PRIVATE SMART_PTR_${POSITION} SMART_PTR_${OPERATION})
+  endforeach()
+endforeach()
+
 foreach(OVERLAP IN ITEMS UINT NULL)
   foreach(POSITION IN ITEMS FIRST LAST)
     foreach(OPERATION IN ITEMS DECODE CDDL)
@@ -1119,6 +1144,21 @@ set_tests_properties(message_roundtrip PROPERTIES LABELS "roundtrip")
 
 add_test(NAME transcoder_byte_counts_wire COMMAND tests "--test-suite=cbor_wire/transcoder_byte_counts")
 set_tests_properties(transcoder_byte_counts_wire PROPERTIES LABELS "cbor-wire")
+
+add_codec_customization_compile_fail_test(ref_view_shared_ptr_compile_fails
+  ref_view_payload_compile_fail.cc CBOR_TAGS_SHARED_PTR "smart pointer pointee must encode exactly one CBOR item")
+foreach(OPERATION IN ITEMS ENCODE RESUMABLE_ENCODE)
+  string(TOLOWER "ref_view_external_tag_${OPERATION}_compile_fails" TEST_NAME)
+  add_codec_customization_compile_fail_test(${TEST_NAME}
+    ref_view_payload_compile_fail.cc CBOR_TAGS_${OPERATION} "external tag metadata requires a complete CBOR payload")
+
+  if(CBOR_TAGS_USE_STD_REFLECTION OR CBOR_TAGS_USE_BOOST_PFR_NAMES)
+    string(TOLOWER "ref_view_named_map_${OPERATION}_compile_fails" TEST_NAME)
+    add_codec_customization_compile_fail_test(${TEST_NAME}
+      ref_view_payload_compile_fail.cc CBOR_TAGS_${OPERATION} "as_named_map field values must encode exactly one CBOR item")
+    target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_NAMED_MAP)
+  endif()
+endforeach()
 
 foreach(OPERATION IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE CDDL CDDL_HEADER CDDL_ARRAY CDDL_MAP CDDL_BREAK)
   string(TOLOWER "external_tag_empty_${OPERATION}_compile_fails" TEST_NAME)
@@ -1464,6 +1504,7 @@ foreach(CASE MEMBER_DECODE ADL MIXIN_DIRECT MIXIN_HEADER MIXIN_TAG ENUM_DIRECT E
 endforeach()
 add_resumable_retry_failure(MEMBER_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_MEMBER_ENCODE)
 add_resumable_retry_failure(OBSERVER_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_OBSERVER_ENCODE)
+add_resumable_retry_failure(ITEM_OBSERVER_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_ITEM_OBSERVER_ENCODE)
 add_resumable_retry_failure(METADATA_OBSERVER "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_METADATA_OBSERVER)
 add_resumable_retry_failure(BASE_CLASS_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_BASE_CLASS_ENCODE)
 add_resumable_retry_failure(BASE_CLASS_DECODE "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_BASE_CLASS_DECODE)

@@ -1,5 +1,6 @@
 #include "test_util.h"
 
+#include <array>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/cbor_message.h>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <doctest/doctest.h>
 #include <optional>
+#include <ranges>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -92,6 +94,18 @@ struct adl_record {
 };
 
 constexpr auto cbor_tag(const adl_record &) { return static_tag<7>{}; }
+
+template <typename T> struct viewed_record {
+    std::ranges::ref_view<std::array<T, 1>> child;
+};
+
+template <typename T> constexpr auto cbor_tag(const viewed_record<T> &) { return static_tag<8>{}; }
+
+template <typename Self> struct complete_marker : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    void encode(const static_tag<7> &) { static_cast<Self &>(*this).encode(42U); }
+};
 
 struct specialized_record {
     unsigned first{};
@@ -243,6 +257,22 @@ template <> constexpr auto cbor_tag<specialized_tagged>() { return static_tag<10
 static_assert(IsClassWithTagOverload<specialized_tagged>);
 
 TEST_SUITE("cbor_wire/custom_class_tags") {
+    TEST_CASE("an externally tagged range view accepts elements that supply a complete item") {
+        std::vector<std::byte> bytes;
+
+        SUBCASE("built-in integer") {
+            std::array values{42U};
+            REQUIRE(make_encoder(bytes)(viewed_record<unsigned>{std::views::all(values)}));
+        }
+
+        SUBCASE("a codec supplies the item for a marker") {
+            std::array values{static_tag<7>{}};
+            REQUIRE(make_encoder<complete_marker>(bytes)(viewed_record<static_tag<7>>{std::views::all(values)}));
+        }
+
+        CHECK_EQ(to_hex(bytes), "c881182a");
+    }
+
     TEST_CASE_TEMPLATE("a reflected decoder checks the external tag before reading field zero", Record, member_encoded, numeric_record) {
         const Record           source{9};
         std::vector<std::byte> bytes;

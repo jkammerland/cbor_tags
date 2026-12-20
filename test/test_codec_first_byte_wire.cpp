@@ -712,6 +712,22 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
         CHECK(decoder.seen == 1);
     }
 
+    TEST_CASE("an optional first-byte codec can decline a tag without repeating its observation") {
+        using choice = std::variant<std::optional<tagged_marker>, reading<1>>;
+        for (std::string_view hex : {"c107", "d9000107"}) {
+            CAPTURE(hex);
+            const auto bytes   = to_bytes(hex);
+            auto       decoder = make_decoder<count_tags, markers>(bytes);
+            choice     decoded;
+
+            const auto result = decoder(decoded);
+            CHECK_MESSAGE(result, status_message(result ? status_code::success : result.error()));
+            CHECK(decoded == choice{reading<1>{7}});
+            CHECK(decoder.seen == 1);
+            CHECK(decoder.tell() == bytes.end());
+        }
+    }
+
     TEST_CASE("a tagged alternative that fails partway leaves a codec inside an optional the same bytes") {
         // The codec is one step further in here: the optional hands on the
         // header it was given, and tagged_marker's codec steps back from there
