@@ -803,6 +803,11 @@ Use an explicit encoder and decoder for records containing bit-fields.
 The C++20 fallback and native reflection reject bit-fields. Boost.PFR cannot
 reliably detect them and may return references to temporary copies.
 
+With native C++26 reflection, `to_tuple` treats a fixed-size C array as one
+field. For example, an `int values[3]` member yields an `int (&)[3]` for a
+mutable lvalue and an owning `std::array<int, 3>` for a temporary. Each
+additional dimension becomes a nested `std::array` in the owning tuple.
+
 The C++20 fallback does **not support fixed-size C array members**.
 Prefer `std::array` when you control the type.
 
@@ -813,8 +818,9 @@ struct Record {
 };
 ```
 
-If the C array layout must stay unchanged, or you have raw pointers, provide explicit encode/decode methods
-and expose its elements through a span:
+To keep the C array layout with the C++20 fallback, provide explicit encode
+and decode methods that expose the elements through a span. The same approach
+works for raw pointers when you know the element count.
 
 ```cpp
 namespace ct = cbor::tags;
