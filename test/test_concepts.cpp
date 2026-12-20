@@ -31,6 +31,7 @@
 #include <ranges>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/types.h>
@@ -64,14 +65,32 @@ TEST_CASE("CMake Boost.PFR names option enables named reflection") {
     CHECK(true);
 }
 
-#if CBOR_TAGS_USE_BOOST_PFR_NAMES == 1
-TEST_CASE("Boost.PFR rvalue to_tuple moves aggregate fields") {
+TEST_CASE("to_tuple owns value members of rvalue aggregates") {
     struct MoveOnlyAggregate {
         std::unique_ptr<int> value;
     };
+
+    auto tuple = to_tuple(MoveOnlyAggregate{.value = std::make_unique<int>(42)});
+    static_assert(!std::is_reference_v<std::tuple_element_t<0, decltype(tuple)>>);
+    static_assert(noexcept(to_tuple(std::declval<MoveOnlyAggregate &&>())));
+    REQUIRE(std::get<0>(tuple) != nullptr);
+    CHECK_EQ(*std::get<0>(tuple), 42);
+
+    struct CopyableAggregate {
+        std::string value;
+    };
+
+    const CopyableAggregate source{"copy"};
+    auto                    copy = to_tuple(std::move(source));
+    static_assert(std::same_as<decltype(copy), std::tuple<std::string>>);
+    static_assert(!noexcept(to_tuple(std::move(source))));
+    CHECK_EQ(std::get<0>(copy), source.value);
+}
+
+TEST_CASE("to_tuple propagates exceptions from moving rvalue members") {
     struct ThrowingMove {
         ThrowingMove() = default;
-        ThrowingMove(ThrowingMove &&) noexcept(false) {}
+        ThrowingMove(ThrowingMove &&) noexcept(false) { throw std::runtime_error("throwing move"); }
         ThrowingMove(const ThrowingMove &)                                = delete;
         auto operator=(ThrowingMove &&) noexcept(false) -> ThrowingMove & = default;
         auto operator=(const ThrowingMove &) -> ThrowingMove &            = delete;
@@ -81,12 +100,25 @@ TEST_CASE("Boost.PFR rvalue to_tuple moves aggregate fields") {
     };
 
     static_assert(!noexcept(to_tuple(ThrowingMoveAggregate{})));
-
-    auto tuple = to_tuple(MoveOnlyAggregate{.value = std::make_unique<int>(42)});
-    REQUIRE(std::get<0>(tuple) != nullptr);
-    CHECK_EQ(*std::get<0>(tuple), 42);
+    CHECK_THROWS_AS(to_tuple(ThrowingMoveAggregate{}), std::runtime_error);
 }
-#endif
+
+TEST_CASE("to_tuple borrows mutable and const lvalue members") {
+    struct Record {
+        int value;
+    };
+
+    Record record{1};
+    auto   fields = to_tuple(record);
+    static_assert(std::same_as<decltype(fields), std::tuple<int &>>);
+    static_assert(noexcept(to_tuple(record)));
+    std::get<0>(fields) = 2;
+    CHECK_EQ(record.value, 2);
+
+    auto read_only = to_tuple(std::as_const(record));
+    static_assert(std::same_as<decltype(read_only), std::tuple<const int &>>);
+    CHECK_EQ(&std::get<0>(read_only), &record.value);
+}
 
 TEST_CASE("Test IsUnsigned concept") {
     static_assert(IsUnsigned<std::uint8_t>);
@@ -441,7 +473,6 @@ TEST_CASE("IsAggregate<T>") {
     static_assert(IsAggregate<D>);
     static_assert(IsAggregate<E>);
 
-    // Check to_tuple, TODO: add rhs ref overload for to_tuple
     [[maybe_unused]] auto a = to_tuple(A{});
     [[maybe_unused]] auto b = to_tuple(B{});
     [[maybe_unused]] auto c = to_tuple(C{});

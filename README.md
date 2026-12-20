@@ -757,6 +757,11 @@ struct DynamicTagged {
 The C++20 fallback reflects aggregates with up to 24 members by default.
 Supported aggregate members can be nested. All reflection backends expose the same API.
 
+`to_tuple(record)` borrows the fields of an lvalue. Keep the record alive while
+using the tuple. Assigning through a mutable field updates the record.
+For a temporary or `std::move(record)`, the tuple owns the record’s value
+members. Each moves or copies into the tuple as its type allows.
+
 ```cpp
 struct A42 {
     static_tag<42> cbor_tag;

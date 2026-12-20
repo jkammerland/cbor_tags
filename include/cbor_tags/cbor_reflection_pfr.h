@@ -3,6 +3,7 @@
 #include "cbor_tags/cbor_concepts.h"
 #include "cbor_tags/cbor_reflection_config.h"
 #include "cbor_tags/cbor_reflection_count.h"
+#include "cbor_tags/detail/cbor_reflection_tuple.h"
 
 #include <cstddef>
 #include <limits>
@@ -21,41 +22,23 @@ template <typename T> consteval auto aggregate_member_count() { return boost::pf
 
 template <typename T, std::size_t I> consteval auto aggregate_member_name() { return boost::pfr::get_name<I, std::remove_cvref_t<T>>(); }
 
-template <typename T, std::size_t... Is>
-constexpr auto
-pfr_structure_to_tuple(T &&object,
-                       std::index_sequence<Is...>) noexcept(noexcept(std::make_tuple(boost::pfr::get<Is>(std::forward<T>(object))...))) {
-    return std::make_tuple(boost::pfr::get<Is>(std::forward<T>(object))...);
+template <typename T, std::size_t... Is> constexpr auto pfr_rvalue_fields(T &object, std::index_sequence<Is...>) noexcept {
+    // PFR's rvalue get returns by value under noexcept. Defer the move to the tuple constructor.
+    return std::forward_as_tuple(std::move(boost::pfr::get<Is>(object))...);
 }
 
-template <typename T> constexpr bool pfr_to_tuple_noexcept() {
+template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {
     using type = std::remove_cvref_t<T>;
-    if constexpr (!IsAggregate<type>) {
-        return false;
-    } else if constexpr (std::is_rvalue_reference_v<T &&>) {
-        return noexcept(pfr_structure_to_tuple(std::declval<T>(), std::make_index_sequence<aggregate_member_count<type>()>{}));
-    } else {
-        return noexcept(boost::pfr::structure_tie(std::declval<T>()));
-    }
-}
+    static_assert(IsAggregate<type>, "Type must be an aggregate");
 
-template <typename T> constexpr auto pfr_to_tuple(T &&object) noexcept(pfr_to_tuple_noexcept<T>()) {
-    using type = std::remove_cvref_t<T>;
-    if constexpr (std::is_rvalue_reference_v<T &&>) {
-        return pfr_structure_to_tuple(std::forward<T>(object), std::make_index_sequence<aggregate_member_count<type>()>{});
-    } else {
+    if constexpr (std::is_lvalue_reference_v<T>) {
         return boost::pfr::structure_tie(object);
+    } else {
+        return pfr_rvalue_fields(object, std::make_index_sequence<aggregate_member_count<type>()>{});
     }
 }
 
 } // namespace detail
-
-template <class T> constexpr auto to_tuple(T &&object) noexcept(detail::pfr_to_tuple_noexcept<T>()) {
-    using type = std::remove_cvref_t<T>;
-    static_assert(IsAggregate<type>, "Type must be an aggregate");
-
-    return detail::pfr_to_tuple(std::forward<T>(object));
-}
 
 } // namespace cbor::tags
 
