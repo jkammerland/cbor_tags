@@ -221,7 +221,7 @@ TEST_SUITE("cbor_wire/container_item_shape") {
 
         std::shared_ptr<null_item> decoded;
         REQUIRE(make_decoder<codec::shared_ptr>(bytes)(decoded));
-        CHECK(decoded != nullptr);
+        CHECK(static_cast<bool>(decoded));
     }
 
     using empty_array = std::array<empty_item, 0>;
@@ -229,7 +229,7 @@ TEST_SUITE("cbor_wire/container_item_shape") {
         const std::vector<std::byte> bytes{std::byte{0xd8}, std::byte{0x1c}, std::byte{0x80}};
         std::shared_ptr<Value>       decoded;
         REQUIRE(make_decoder<codec::shared_ptr>(bytes)(decoded));
-        REQUIRE(decoded);
+        REQUIRE(static_cast<bool>(decoded));
 
         std::vector<std::byte> output;
         REQUIRE(make_encoder<codec::shared_ptr>(output)(decoded));

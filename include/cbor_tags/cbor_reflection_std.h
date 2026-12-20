@@ -26,17 +26,18 @@ template <typename T, std::size_t I> consteval std::meta::info aggregate_member(
 
 template <typename T, std::size_t I> consteval auto aggregate_member_name() { return std::meta::identifier_of(aggregate_member<T, I>()); }
 
-template <typename T, std::size_t... Is> constexpr auto aggregate_fields_impl(T &&object, std::index_sequence<Is...>) noexcept {
+template <bool CheckNoexcept, typename T, std::size_t... Is> constexpr auto aggregate_fields_impl(T &&object, std::index_sequence<Is...>) {
     using type = std::remove_cvref_t<T>;
     static_assert((!std::meta::is_bit_field(aggregate_member<type, Is>()) && ...), "Automatic reflection does not support bit-fields");
-    return forward_fields<T, decltype(object.[:aggregate_member<type, Is>():])...>(object.[:aggregate_member<type, Is>():]...);
+    return detail::forward_fields<CheckNoexcept, T, decltype(object.[:aggregate_member<type, Is>():])...>(
+        object.[:aggregate_member<type, Is>():]...);
 }
 
-template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {
+template <bool CheckNoexcept, typename T> constexpr auto aggregate_fields(T &&object) {
     using type = std::remove_cvref_t<T>;
     static_assert(IsAggregate<type>, "Type must be an aggregate");
     constexpr auto member_count = aggregate_member_count<type>();
-    return aggregate_fields_impl(std::forward<T>(object), std::make_index_sequence<member_count>{});
+    return detail::aggregate_fields_impl<CheckNoexcept>(std::forward<T>(object), std::make_index_sequence<member_count>{});
 }
 
 } // namespace cbor::tags::detail

@@ -45,7 +45,7 @@ constexpr size_t MAX_REFLECTION_MEMBERS = {0};
 // A const volatile lvalue reference cannot bind to a bit-field's temporary copy.
 template <typename... Fields> void addressable_fields(const volatile Fields &...);
 
-template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {{
+template <bool CheckNoexcept, typename T> constexpr auto aggregate_fields(T &&object) {{
     using type = std::decay_t<T>;
     using probe = std::conditional_t<std::is_trivially_copy_constructible_v<type>, any_ref, any>;
     static_assert(IsAggregate<type>, "Type must be an aggregate");
@@ -72,7 +72,7 @@ template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {{
         fmt::format_to(std::back_inserter(out), R"( else if constexpr (IsBracesContructible<type, {0}>) {{
         auto &[{1}] = object;
         static_assert(requires {{ detail::addressable_fields({1}); }}, "Automatic reflection does not support bit-fields");
-        return forward_fields<T, {2}>({1});
+        return detail::forward_fields<CheckNoexcept, T, {2}>({1});
     }})",
                        fmt::join(probes, ", "), fmt::join(params, ", "), fmt::join(types, ", "));
     }
@@ -83,7 +83,7 @@ template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {{
                       "Its member count may be outside CBOR_TAGS_REFLECTION_RANGES, or its members may require "
                       "incompatible value and reference probes. Use a matching generated range, native reflection, "
                       "or a custom encoder/decoder.");
-        return std::make_tuple();
+        return detail::forward_fields<CheckNoexcept, T>();
     }}
 }}
 
