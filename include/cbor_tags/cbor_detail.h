@@ -523,10 +523,9 @@ template <typename Tuple> constexpr auto tuple_references(Tuple &value) {
 // always supplies its own header, including for zero or one field.
 constexpr bool group_has_array_header(std::size_t count) { return count > 1; }
 
-template <typename Record> inline constexpr bool aggregate_has_tag_field = IsTag<Record> && !HasInlineTag<Record>;
+// Inline constants and external tag functions contribute no reflected field.
+template <typename Record> inline constexpr bool aggregate_has_tag_field = HasTagMember<Record> && !HasInlineTag<Record>;
 
-// An inline tag is metadata on the type. Only a tag stored in the record
-// occupies an element of the reflected tuple.
 template <typename Record, typename Tuple> constexpr decltype(auto) aggregate_payload(Tuple &fields) {
     check_class_tag_sources<Record>();
 
@@ -550,8 +549,7 @@ template <typename T> inline constexpr auto get_major_6_tag_from_tuple(const T &
 }
 
 // Explicit tag wrappers retain their dispatch; other admitted metadata names a tag number.
-template <typename T> inline constexpr bool   is_customization_tag_wrapper_v                 = is_static_tag_t<T>::value;
-template <IsUnsigned T> inline constexpr bool is_customization_tag_wrapper_v<dynamic_tag<T>> = true;
+template <typename T> inline constexpr bool is_customization_tag_wrapper_v = is_static_tag_t<T>::value || is_dynamic_tag_t<T>;
 
 template <typename T> static constexpr auto get_major_6_tag_from_class(const T &t) {
     check_class_tag_sources<T>();

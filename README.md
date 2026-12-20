@@ -706,6 +706,10 @@ int main() {
 > a specialization of `cbor::tags::cbor_tag<T>()`. Multiple sources cause a
 > compile-time error even if their tag numbers agree. With no source, the
 > customization writes and reads the complete item, including any explicit tag.
+>
+> For a reflected record, an external tag function leaves every data member
+> in the payload. Together those members must encode one complete CBOR item.
+> A stored tag wrapper occupies the first field and precedes the payload.
 
 More examples on alternative methods can be found in wiki, such as how to handle non-default constructible types.
 

@@ -38,7 +38,7 @@ concept HasPayloadSize = requires(const Payload &payload) {
 
 template <typename Payload>
 concept HasPayloadValuesSize = requires(const Payload &payload) {
-    { payload.values().size() } -> std::convertible_to<std::size_t>;
+    { std::ranges::size(payload.values()) } -> std::convertible_to<std::size_t>;
 };
 
 template <typename Payload> [[nodiscard]] std::optional<std::size_t> payload_element_count(const Payload &payload) {
@@ -46,7 +46,7 @@ template <typename Payload> [[nodiscard]] std::optional<std::size_t> payload_ele
     if constexpr (HasPayloadSize<Payload>) {
         return static_cast<std::size_t>(payload.size());
     } else if constexpr (HasPayloadValuesSize<Payload>) {
-        return static_cast<std::size_t>(payload.values().size());
+        return static_cast<std::size_t>(std::ranges::size(payload.values()));
     } else if constexpr (is_homogeneous_array_wrapper<payload_type>::value) {
         return payload_element_count(payload.values());
     } else if constexpr (std::ranges::sized_range<const payload_type>) {

@@ -1006,18 +1006,22 @@ add_test(
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
-add_executable(smart_ptr_empty_pointee_compile_fails EXCLUDE_FROM_ALL smart_ptr_empty_pointee_compile_fail.cc)
-target_link_libraries(smart_ptr_empty_pointee_compile_fails PRIVATE cbor::tags)
-add_test(
-  NAME smart_ptr_empty_pointee_compile_fails
-  COMMAND
-    ${CMAKE_COMMAND}
-    "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
-    "-DTEST_TARGET=smart_ptr_empty_pointee_compile_fails"
-    "-DCONFIG=$<CONFIG>"
-    "-DPASS_REGEX=smart pointer pointee must encode exactly one CBOR item"
-    -P
-    "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+foreach(SHAPE IN ITEMS empty tag_header inline_empty tagged_empty)
+  foreach(OPERATION IN ITEMS encode decode)
+    set(TEST_NAME "smart_ptr_${SHAPE}_pointee_${OPERATION}_compile_fails")
+    add_executable(${TEST_NAME} EXCLUDE_FROM_ALL shared_ptr_pointee_compile_fail.cc)
+    string(TOUPPER "${SHAPE}" SHAPE_NAME)
+    target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_${SHAPE_NAME})
+    target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+    if(OPERATION STREQUAL "decode")
+      target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_DECODE)
+    endif()
+    add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+      "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+      "-DPASS_REGEX=smart pointer pointee must encode exactly one CBOR item"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  endforeach()
+endforeach()
 
 add_executable(smart_ptr_simple_null_compile_fails EXCLUDE_FROM_ALL smart_ptr_simple_null_compile_fail.cc)
 target_link_libraries(smart_ptr_simple_null_compile_fails PRIVATE cbor::tags)
@@ -1064,19 +1068,6 @@ add_test(
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
-add_executable(smart_ptr_tag_header_pointee_compile_fails EXCLUDE_FROM_ALL smart_ptr_tag_header_pointee_compile_fail.cc)
-target_link_libraries(smart_ptr_tag_header_pointee_compile_fails PRIVATE cbor::tags)
-add_test(
-  NAME smart_ptr_tag_header_pointee_compile_fails
-  COMMAND
-    ${CMAKE_COMMAND}
-    "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
-    "-DTEST_TARGET=smart_ptr_tag_header_pointee_compile_fails"
-    "-DCONFIG=$<CONFIG>"
-    "-DPASS_REGEX=smart pointer pointee must encode exactly one CBOR item"
-    -P
-    "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
-
 add_executable(
   smart_ptr_group_empty_member_compile_fails
   EXCLUDE_FROM_ALL
@@ -1120,6 +1111,20 @@ set_tests_properties(message_roundtrip PROPERTIES LABELS "roundtrip")
 
 add_test(NAME transcoder_byte_counts_wire COMMAND tests "--test-suite=cbor_wire/transcoder_byte_counts")
 set_tests_properties(transcoder_byte_counts_wire PROPERTIES LABELS "cbor-wire")
+
+foreach(OPERATION IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE CDDL CDDL_HEADER CDDL_ARRAY CDDL_MAP CDDL_BREAK)
+  string(TOLOWER "external_tag_empty_${OPERATION}_compile_fails" TEST_NAME)
+  add_executable(${TEST_NAME} EXCLUDE_FROM_ALL external_tag_empty_compile_fail.cc)
+  target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_${OPERATION})
+  if(OPERATION MATCHES "^CDDL")
+    target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_SCHEMA_TEST)
+  endif()
+  add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+    "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+    "-DPASS_REGEX=external tag metadata requires a complete CBOR payload"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+endforeach()
 
 add_test(NAME custom_class_tags_wire COMMAND tests "--test-suite=cbor_wire/custom_class_tags")
 set_tests_properties(custom_class_tags_wire PROPERTIES LABELS "cbor-wire")
@@ -1176,6 +1181,17 @@ add_bounded_fixed_string_compile_fail_test(
   CBOR_TAGS_BOUNDED_FIXED_TEXT_SPAN)
 
 if(CBOR_TAGS_USE_STD_REFLECTION OR CBOR_TAGS_USE_BOOST_PFR_NAMES)
+  foreach(OPERATION IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE)
+    string(TOLOWER "named_map_zero_item_${OPERATION}_compile_fails" TEST_NAME)
+    add_executable(${TEST_NAME} EXCLUDE_FROM_ALL named_map_zero_item_compile_fail.cc)
+    target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+    target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_${OPERATION})
+    add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+      "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+      "-DPASS_REGEX=as_named_map field values must encode exactly one CBOR item"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  endforeach()
+
   function(add_named_map_duplicate_keys_compile_fail_test TEST_NAME COMPILE_DEFINITION)
     add_executable(${TEST_NAME} EXCLUDE_FROM_ALL named_map_duplicate_keys_compile_fail.cc)
     target_compile_definitions(${TEST_NAME} PRIVATE ${COMPILE_DEFINITION})

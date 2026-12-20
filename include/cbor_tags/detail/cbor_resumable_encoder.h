@@ -393,7 +393,13 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         }
     }
 
+    // Reflected fields are const, while explicit range bindings preserve
+    // the reference category supplied by the iterator.
+    template <typename T> using hook_argument = std::conditional_t<std::is_reference_v<T>, std::remove_reference_t<T>, const T>;
+
     template <typename T> static consteval bool hooked() { return explicit_hook_kind<T>() != explicit_hook_type::none || has_mixin<T>(); }
+
+    template <typename T> struct has_encode_hook : std::bool_constant<hooked<hook_argument<T>>()> {};
 
     // Const arguments must select the same hook as mutable ones. Probe only
     // for const calls to avoid instantiating an unused const overload.
@@ -583,17 +589,11 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
     template <typename T> resumable<status_code> tagged_aggregate(T &value) {
-        using U     = std::remove_cvref_t<T>;
-        auto values = to_tuple(value);
-        if constexpr (HasInlineTag<U>) {
-            const auto status = co_await metadata_tag(static_tag<U::cbor_tag>{});
-            if (status != status_code::success)
-                co_return status;
-        } else if constexpr (IsTag<U>) {
-            const auto status = co_await metadata_tag(std::get<0>(values));
-            if (status != status_code::success)
-                co_return status;
-        }
+        using U           = std::remove_cvref_t<T>;
+        auto       values = to_tuple(value);
+        const auto status = co_await metadata_tag(detail::aggregate_tag<encoder_type, payload_hooks<has_encode_hook>>(value, values));
+        if (status != status_code::success)
+            co_return status;
 
         co_return co_await group(detail::aggregate_payload<U>(values));
     }
@@ -603,6 +603,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     // the ordinary encode_named_map.
     template <typename Object> resumable<status_code> named_map(Object &object) {
         using object_type = std::remove_cvref_t<Object>;
+        check_named_field_items<encoder_type, object_type, payload_hooks<has_encode_hook>>();
         static_assert(named_fixed_member_keys_are_unique<object_type>(),
                       "as_named_map fixed field names must be unique after flattening as_named_group members");
         static_assert(named_flattened_extension_count<object_type>() <= 1U,

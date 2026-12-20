@@ -10,6 +10,7 @@
 #include "cbor_tags/detail/cbor_argument.h"
 #include "cbor_tags/detail/cbor_encode_elements.h"
 #include "cbor_tags/detail/cbor_encode_error.h"
+#include "cbor_tags/detail/cbor_item_shape.h"
 
 #include <algorithm>
 #include <bit>
@@ -205,6 +206,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
 
     template <typename U> constexpr void encode([[maybe_unused]] const as_named_map<U> &value) {
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
+        detail::check_named_field_items<self_t, U>();
         detail::encode_named_map(*this, value.value_);
 #else
         static_assert(always_false<std::remove_cvref_t<U>>::value,
@@ -223,11 +225,8 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     constexpr void encode(const T &value) {
         const auto fields = to_tuple(value);
 
-        if constexpr (HasInlineTag<T>) {
-            encode_tag_argument(T::cbor_tag);
-        } else if constexpr (detail::aggregate_has_tag_field<T>) {
-            static_assert(IsTag<std::remove_cvref_t<decltype(std::get<0>(fields))>>, "Tag must be first element of tuple");
-            encode_tag_argument(std::get<0>(fields));
+        if constexpr (IsTag<T>) {
+            encode_tag_argument(detail::aggregate_tag<self_t>(value, fields));
         }
 
         aggregate_encode(detail::aggregate_payload<T>(fields));

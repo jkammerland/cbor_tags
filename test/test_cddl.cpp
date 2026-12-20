@@ -94,6 +94,13 @@ struct CDDLTaggedTwo {
     std::string    name;
 };
 
+struct CDDLExternalTag {
+    int         id;
+    std::string name;
+};
+
+constexpr auto cbor_tag(const CDDLExternalTag &) { return static_tag<46>{}; }
+
 struct CDDLInlineTaggedOne {
     static constexpr std::uint64_t cbor_tag = 43;
     std::string                    value;
@@ -612,6 +619,8 @@ TEST_CASE("CDDL emits RFC 8610 shapes for aggregate arrays and tag payloads") {
     CHECK_EQ(cddl_schema_inline<CDDLPlainTwo>(), "CDDLPlainTwo = [int, tstr]");
     CHECK_EQ(cddl_schema_inline<CDDLTaggedOne>(), "CDDLTaggedOne = #6.42(tstr)");
     CHECK_EQ(cddl_schema_inline<CDDLTaggedTwo>(), "CDDLTaggedTwo = #6.44([int, tstr])");
+    CHECK_EQ(cddl_schema_inline<CDDLExternalTag>(), "CDDLExternalTag = #6.46([int, tstr])");
+    CHECK_EQ(getTagDef(CDDLExternalTag{}), "#6.46");
     CHECK_EQ(cddl_schema_inline<CDDLInlineTaggedOne>(), "CDDLInlineTaggedOne = #6.43(tstr)");
     CHECK_EQ(cddl_schema_inline<CDDLInlineTaggedTwo>(), "CDDLInlineTaggedTwo = #6.45([int, tstr])");
     CHECK_EQ(cddl_schema_inline<CDDLDynamicTaggedOne>(), "CDDLDynamicTaggedOne = #6(int)");

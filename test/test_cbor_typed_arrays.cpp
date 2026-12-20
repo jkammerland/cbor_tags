@@ -1,6 +1,7 @@
 #include "cbor_roundtrip.h"
 #include "test_util.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cbor_tags/cbor_decoder.h>
@@ -590,6 +591,39 @@ TEST_CASE("rfc8746 structural array tags encode and decode fixed-tag wrappers") 
         REQUIRE(std::holds_alternative<column_major_type>(decoded));
         CHECK_EQ(std::get<column_major_type>(decoded).dimensions(), dimensions);
         CHECK_EQ(std::get<column_major_type>(decoded).values().values(), values.values());
+    }
+}
+
+TEST_CASE("multidimensional typed arrays validate the extent of borrowed C arrays") {
+    const std::vector<std::uint64_t> shape{2, 2};
+    std::uint16_t                    incomplete[]{1, 2, 3};
+    std::uint16_t                    complete[]{1, 2, 3, 4};
+    const auto                       three = as_typed_array(incomplete);
+    const auto                       four  = as_typed_array(complete);
+
+    const auto check_shape = [&](const auto &invalid, const auto &valid, auto &decoded) {
+        std::vector<std::byte> bytes;
+        const auto             result = make_encoder<codec::typed_array>(bytes)(invalid);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::error);
+        REQUIRE(bytes.empty());
+
+        REQUIRE(make_encoder<codec::typed_array>(bytes)(valid));
+        REQUIRE(make_decoder<codec::typed_array>(bytes)(decoded));
+        CHECK(decoded.dimensions() == shape);
+        CHECK(std::ranges::equal(decoded.values().values(), complete));
+    };
+
+    using dimensions = std::vector<std::uint64_t>;
+    using payload    = typed_array<std::uint16_t>;
+    SUBCASE("row major") {
+        multi_dimensional_array<dimensions, payload> decoded;
+        check_shape(as_multi_dimensional_array(shape, three), as_multi_dimensional_array(shape, four), decoded);
+    }
+
+    SUBCASE("column major") {
+        multi_dimensional_column_major_array<dimensions, payload> decoded;
+        check_shape(as_multi_dimensional_column_major_array(shape, three), as_multi_dimensional_column_major_array(shape, four), decoded);
     }
 }
 

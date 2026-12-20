@@ -10,6 +10,7 @@
 #include <map>
 #include <ranges>
 #include <span>
+#include <utility>
 #include <vector>
 
 using namespace cbor::tags;
@@ -254,7 +255,74 @@ template <typename Self> struct resumable_retry_traits<bool, bool_codec<Self>> {
 
 } // namespace cbor::tags
 
+namespace resumable_range_fields {
+struct marker {
+    static constexpr std::uint64_t cbor_tag = 9;
+    unsigned                       value;
+};
+
+template <typename Self> struct marker_codec : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    // Only the ordinary vector sink supports reservation.
+    auto encode(const marker &m) {
+        auto &enc = static_cast<Self &>(*this);
+        enc.data_.reserve(64);
+        enc.encode(m.value);
+    }
+
+    resumable<status_code> resumable_encode(const marker &m) { return static_cast<Self &>(*this)(m.value); }
+};
+
+using marker_range = decltype(as_array_range(std::declval<std::vector<marker> &>()));
+
+struct tagged {
+    marker_range items;
+};
+
+constexpr auto cbor_tag(const tagged &) { return static_tag<7>{}; }
+
+struct named {
+    marker_range items;
+};
+
+struct decoded {
+    std::vector<std::uint64_t> items;
+};
+} // namespace resumable_range_fields
+
 TEST_SUITE("roundtrip/resumable") {
+    TEST_CASE("record item checks select resumable range hooks without probing ordinary overloads") {
+        namespace fields = resumable_range_fields;
+        std::vector<fields::marker>      values{{1}, {2}};
+        const std::vector<std::uint64_t> expected{1, 2};
+        std::vector<std::byte>           bytes;
+        auto                             enc = make_resumable_encoder<fields::marker_codec>(bytes);
+
+        SUBCASE("externally tagged record") {
+            fields::tagged source{as_array_range(values)};
+            auto           result = enc(source);
+            REQUIRE(result.done());
+            REQUIRE(result.result());
+
+            std::vector<std::uint64_t> decoded;
+            REQUIRE(make_decoder(bytes)(static_tag<7>{}, decoded));
+            CHECK(decoded == expected);
+        }
+
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+        SUBCASE("named map") {
+            fields::named source{as_array_range(values)};
+            auto          result = enc(as_named_map{source});
+            REQUIRE(result.done());
+            REQUIRE(result.result());
+
+            fields::decoded decoded;
+            REQUIRE(make_decoder(bytes)(as_named_map{decoded}));
+            CHECK(decoded.items == expected);
+        }
+#endif
+    }
 
     TEST_CASE("bounded float and bool leaves retain values at every array and map split") {
         check_leaf_splits(std::vector<float>{0.0F, -0.0F, 1.25F, -8192.5F, 0.125F});

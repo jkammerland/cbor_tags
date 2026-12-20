@@ -348,6 +348,13 @@ consteval bool codec_range_child_encodes_one_item(payload_context<Context>) {
     }
 }
 
+// A resumable traversal may supply a complete item through a hook, even for
+// a nested type with no fields. Keep that dispatch information during recursion.
+template <template <typename> typename HasHook> struct payload_hooks {};
+template <typename T, typename... Parents> inline constexpr bool payload_has_hook = false;
+template <typename T, template <typename> typename HasHook, typename... Parents>
+inline constexpr bool payload_has_hook<T, payload_hooks<HasHook>, Parents...> = HasHook<T>::value;
+
 template <typename Self, typename Wrapper, typename... Parents> consteval bool codec_explicit_range_encodes_items() {
     // Explicit bindings and forwarded range elements carry the actual reference.
     // Type-only children of groups, optionals and containers are read as const.
@@ -355,10 +362,13 @@ template <typename Self, typename Wrapper, typename... Parents> consteval bool c
     using range          = explicit_range_reference_t<argument &>;
     using element        = std::ranges::range_reference_t<range>;
     constexpr auto check = []<typename Argument>() {
-        if constexpr (EncoderArgumentOverride<Self, Argument>)
-            return true;
-        else
-            return codec_payload_encodes_one_item<Self, Argument, Parents...>();
+        // An ordinary overload may require a different sink. Probe it only
+        // when there is no resumable hook for this argument.
+        if constexpr (!payload_has_hook<Argument, Parents...>) {
+            if constexpr (!EncoderArgumentOverride<Self, Argument>)
+                return codec_payload_encodes_one_item<Self, Argument, Parents...>();
+        }
+        return true;
     };
 
     // The range encoder names each map entry before dispatching its two parts.
@@ -397,6 +407,11 @@ template <typename Self, typename Object, typename... Parents> consteval bool co
     }(std::make_index_sequence<std::tuple_size_v<fields>>{});
 }
 
+template <typename Self, typename Object, typename... Hooks> consteval void check_named_field_items() {
+    static_assert(codec_named_fields_encode_items<Self, std::remove_cvref_t<Object>, Hooks...>(),
+                  "as_named_map field values must encode exactly one CBOR item");
+}
+
 template <typename Self, typename T, typename... Parents, payload_decode_context Context, bool CoreOnly>
 consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::bool_constant<CoreOnly>) {
     using type                       = std::remove_cvref_t<T>;
@@ -408,9 +423,10 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
         // Only a revisit through the same dispatch route is already checked.
         // Runtime recursion and resource policy remain caller-owned.
         return true;
-    } else if constexpr (IsAnyHeader<type> || std::same_as<type, as_array> || std::same_as<type, as_map> || IsIndefiniteBreak<type> ||
-                         is_static_tag_t<type>::value || is_dynamic_tag_t<type>) {
+    } else if constexpr (IsHeaderOrBreak<type>) {
         return false;
+    } else if constexpr (!CoreOnly && payload_has_hook<T, Parents...>) {
+        return true;
     } else if constexpr (!CoreOnly && codec_payload_has_item_customization<Self, type, Context>()) {
         // Application customizations own the item selected on this route.
         return true;
@@ -483,6 +499,35 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
         // Nested expected and indirect values enforce this rule in their codec call.
         return true;
     }
+}
+
+// Preserve the lvalue of a stored tag. Metadata supplies a temporary wrapper
+// so ordinary and resumable decoders use the same expected tag and dispatch.
+template <typename Self, typename... Hooks, typename Record, typename Tuple>
+constexpr decltype(auto) aggregate_tag(const Record &value, Tuple &fields) {
+    check_class_tag_sources<Record>();
+
+    if constexpr (aggregate_has_tag_field<Record>) {
+        static_assert(IsTag<std::remove_cvref_t<decltype(std::get<0>(fields))>>, "Tag must be first element of tuple");
+        return std::get<0>(fields);
+    } else if constexpr (HasInlineTag<Record>) {
+        return static_tag<Record::cbor_tag>{};
+    } else {
+        static_assert(codec_group_encodes_one_item<Self, Tuple, 0, Hooks...>(), "external tag metadata requires a complete CBOR payload");
+
+        auto tag = get_major_6_tag_from_class(value);
+        if constexpr (is_customization_tag_wrapper_v<decltype(tag)>)
+            return tag;
+        else
+            return dynamic_tag<std::uint64_t>{static_cast<std::uint64_t>(std::move(tag))};
+    }
+}
+
+template <typename Self, typename Argument> consteval bool bound_payload_encodes_one_item() {
+    if constexpr (BoundEncoderOverride<Self, Argument>)
+        return true;
+    else
+        return codec_payload_encodes_one_item<Self, Argument>();
 }
 
 } // namespace cbor::tags::detail

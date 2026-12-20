@@ -812,7 +812,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     }
 
     // Keep private hook lookups in class scope when the progress check instantiates this trait on Clang 17 and 18.
-    template <typename T> struct has_decode_hook : std::bool_constant<has_explicit_hook<T>() || has_mixin<T>()> {};
+    template <typename T>
+    struct has_decode_hook : std::bool_constant<has_explicit_hook<std::remove_cvref_t<T>>() || has_mixin<std::remove_cvref_t<T>>()> {};
 
     template <typename T> static consteval bool consumes_zero_bytes() {
         return builtin_decode_consumes_zero_bytes<decoder_type, T, has_decode_hook>();
@@ -917,19 +918,15 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         auto        values = to_tuple(value);
         status_code status;
 
-        // Only a direct record decode dispatches the tag as a separate value.
-        // Inline tags are temporaries, while tag fields are lvalues.
-        if constexpr (HasInlineTag<T>) {
-            auto tag = static_tag<T::cbor_tag>{};
-            if constexpr (Asked == payload_decode_context::direct) {
-                resume_tag_wrapper wrapper{tag};
-                status = co_await retry(wrapper);
-            } else
-                status = co_await match_tag(tag);
-        } else if constexpr (Asked == payload_decode_context::direct)
-            status = co_await retry(std::get<0>(values));
-        else
-            status = co_await match_tag(std::get<0>(values));
+        decltype(auto) tag = detail::aggregate_tag<decoder_type, payload_hooks<has_decode_hook>>(value, values);
+        if constexpr (Asked != payload_decode_context::direct) {
+            status = co_await match_tag(tag);
+        } else if constexpr (aggregate_has_tag_field<T>) {
+            status = co_await retry(tag);
+        } else {
+            resume_tag_wrapper wrapper{tag};
+            status = co_await retry(wrapper);
+        }
 
         if (status != status_code::success)
             co_return status;
@@ -943,6 +940,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     // The rules mirror the ordinary decode_named_map.
     template <typename Object> resumable<status_code> named_map(Object &object) {
         using object_type = std::remove_cvref_t<Object>;
+        check_named_field_items<decoder_type, object_type, payload_hooks<has_decode_hook>>();
         static_assert(named_fixed_member_keys_are_unique<object_type>(),
                       "as_named_map fixed field names must be unique after flattening as_named_group members");
         static_assert(named_flattened_extension_count<object_type>() <= 1U,

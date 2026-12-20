@@ -683,12 +683,14 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     constexpr decode_result decode(T &value) {
         auto &&tuple = to_tuple(value);
 
-        if constexpr (HasInlineTag<T>) {
-            const auto status = decode(static_tag<T::cbor_tag>{});
-            if (status != status_code::success)
-                return status;
-        } else if constexpr (detail::aggregate_has_tag_field<T>) {
-            const auto status = decode(std::get<0>(tuple));
+        if constexpr (IsTag<T>) {
+            decltype(auto) tag    = detail::aggregate_tag<self_t>(value, tuple);
+            const auto     status = [&] {
+                if constexpr (!detail::aggregate_has_tag_field<T> && detail::CanDecodeRvalue<self_t, decltype(tag)>)
+                    return decode(std::move(tag));
+                else
+                    return decode(tag);
+            }();
             if (status != status_code::success)
                 return status;
         }
@@ -740,14 +742,11 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return this->decode_without_tag(value);
     }
 
-    template <typename T> constexpr status_code decode_tagged_aggregate(T &, const std::uint64_t tag, auto &&tuple) {
+    template <typename T> constexpr status_code decode_tagged_aggregate(T &value, const std::uint64_t tag, auto &&tuple) {
         static_assert(IsTag<T>, "Only tagged objects end up here. Otherwise they should have called the array overload because of tuple "
                                 "cast. Are you calling this directly? Please don't.");
 
-        if constexpr (HasInlineTag<T>) {
-            if (tag != T::cbor_tag)
-                return status_code::no_match_for_tag;
-        } else if (tag != std::get<0>(tuple)) {
+        if (tag != static_cast<std::uint64_t>(detail::aggregate_tag<self_t>(value, tuple))) {
             return status_code::no_match_for_tag;
         }
 
@@ -960,6 +959,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     template <typename U> constexpr decode_result decode([[maybe_unused]] as_named_map<U> value) {
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
+        detail::check_named_field_items<self_t, U>();
         return detail::decode_named_map(*this, value.value_);
 #else
         static_assert(always_false<std::remove_cvref_t<U>>::value,
