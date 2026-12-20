@@ -57,8 +57,8 @@ int main() {
 
 Keep the chunks and their owners alive, and append without removing
 or changing the retained prefix. The default adapter does not support
-`pop_front()` reclamation; use an explicit custom source for that, as in the
-[ring example](../examples/46_resumable_ring.cpp).
+`pop_front()` reclamation. For bounded reuse, use an
+[input ring](#reuse-fixed-storage-with-rings).
 
 A flat `vector<byte>` or `deque<byte>` can instead receive appended bytes
 directly. Typed decoding finishes once the requested values are complete; until
@@ -176,11 +176,70 @@ contains a prefix. If successive counts are 2 and 5, publish two bytes and
 then three more. Tentative writes stay private.
 
 If no more room will come, cancel the operation. The default chunks stay
-append-only after publication. The [ring example](../examples/46_resumable_ring.cpp)
-shows how to publish and reclaim storage.
+append-only after publication. An [output ring](#reuse-fixed-storage-with-rings)
+can reclaim storage after publication.
 
 See the [bounded encoding example](../examples/41_resumable_encoding.cpp) for
 a complete program that exposes writable chunks in two steps.
+
+## Reuse fixed storage with rings
+
+[Example 46](../examples/46_resumable_ring.cpp) sends an array and a 1,000-byte
+image through two 11-byte rings. The receiver hashes the image as pieces
+arrive. Committed bytes can end inside a message. Cancellation preserves
+committed progress and leaves resynchronization to the application protocol.
+
+Include `<cbor_tags/cbor_resumable_ring.h>` alongside
+`<cbor_tags/cbor_resumable.h>`. Bind an `input_ring<N>` directly to
+`make_resumable_decoder` or an `output_ring<N>` to `make_resumable_encoder`.
+Each ring stores `N` bytes in place and has a fixed address. Use a positive
+`N`. The ring's `size()` counts retained bytes, including tentative output.
+Its `writable_size()` counts free bytes across any wrap.
+
+- **Input.** `append(bytes)` copies as much as fits and returns the admitted
+  count. Keep the rest for the next refill. For direct I/O, fill
+  `writable_span()` and call `commit_written(count)` with the actual number
+  received, including zero. The span stops at the physical wrap. Finish that
+  write before changing the ring. Resume the decoder after admitting bytes.
+- **Output.** `committed_span()` lends the first contiguous run of committed
+  output. After a synchronous short write, call `reclaim_prefix(count)` with
+  the number accepted. The next span starts at the unsent suffix. Resume the
+  encoder after freeing space and drain the final committed bytes even when
+  encoding has finished.
+- **Outstanding writes.** Keep a separate publication cursor starting at
+  `output.begin()`. Queue bytes from `output.committed_span(cursor)` and
+  advance the cursor by the count queued. Each span stops at the physical
+  wrap or at `committed_position()`. Reclaim only a consecutive prefix whose
+  I/O has completed.
+
+On either ring, `reclaim(position)` releases the bytes before `position`.
+Choose a position from `begin()` through `committed_position()` inclusive.
+Wait for all views, borrows and pending I/O on those bytes to finish first.
+With owning destinations, call `input.reclaim(input.committed_position())`
+after each drive to preserve just the uncommitted input needed for a retry
+and any unread tail.
+
+Positions keep their absolute byte offset across wraps. The optional constructor
+argument sets the initial offset, which defaults to zero. Construction and
+reclamation throw `std::length_error` if the new starting offset plus `N`
+would overflow `std::size_t`. An invalid reclamation boundary, publication
+cursor or direct write count throws `std::out_of_range`.
+
+### Choose a capacity
+
+Each ordinary retry must fit in the retained capacity in both directions.
+For built-in types allow one CBOR head, at most 9 bytes. String payloads
+pass through in pieces. Arrays and maps advance one element or entry at a time.
+`codec::typed_array` arrays and ranges need up to 18 bytes for their tag
+and byte-string heads together, and take each element whole. A
+[decoded view](#borrow-decoded-strings-and-items), typed-array views included,
+or a value with a [retry declaration](#retry-declarations) needs its
+whole item. Use a resumable hook or a [sink](#stream-decoded-data-to-callbacks)
+for larger values.
+
+While committed bytes occupy space, the operation can wait for reclamation.
+If the retry still cannot fit with all that space available, the operation
+ends with `status_code::capacity_exceeded`.
 
 ## Keep owners alive
 
@@ -221,8 +280,8 @@ while preserving earlier contents and order:
 
 Mutation and codec driving are serialized. Repeated `resume()` without new
 input or output space is safe, but the producer should wait for a storage change
-rather than busy-loop. Running out of input or output space never ends an
-operation by itself.
+to avoid busy-looping. A [bounded ring](#choose-a-capacity) can report a
+terminal error if the operation cannot make progress even after reclamation.
 
 Decode into storage other than the input. A text or byte string destination
 whose bytes are the decoder's input ends the operation with
@@ -842,9 +901,9 @@ int main() {
 
 An explicit source binds the same way whether it comes from `make_input_source`
 or an application implementation of `ResumableInputSource`. For bounded reuse,
-replace the default adapter with a ring like the one in
-[example 46](../examples/46_resumable_ring.cpp), which also implements
-`ResumableOutputBuffer` and demonstrates publication before reclamation.
+the [ring adapters](#reuse-fixed-storage-with-rings) provide an
+`input_ring<N>` satisfying `ResumableInputSource` and an `output_ring<N>`
+satisfying `ResumableOutputBuffer`.
 
 `<cbor_tags/cbor_resumable_source.h>` defines both concepts. Implement their
 public members directly; declaring `position_type` selects this contract:
@@ -888,21 +947,9 @@ Reclaim bytes strictly before commitment only after every decoded view,
 external borrow, or pending I/O using them has ended. Output publication tracks
 newly committed ranges independently of reclamation.
 
-Bounded storage must fit the largest unit that is retried whole, in both
-directions. For built-in types that's one CBOR head, at most 9 bytes: string
-payloads pass through in pieces, and arrays and maps one element or entry at a
-time. `codec::typed_array` arrays and ranges need up to 18 bytes for their tag
-and byte-string heads together, and take each element whole. A
-[decoded view](#borrow-decoded-strings-and-items), typed-array views included,
-or a value with a [retry declaration](#retry-declarations) needs its
-whole item. Use a resumable hook for larger values or reject them under the
-application's capacity policy.
-
-A unit larger than the storage leaves the operation waiting for room that
-reclaiming can't make. A source or output buffer can report that with
-`bool at_capacity() const noexcept`, which the operation checks whenever the
-codec suspends: return true when everything after the committed position, the
-bytes to read or the room to write, already spans all of the storage. The
-operation then fails with `status_code::capacity_exceeded` instead of waiting.
-The [ring example](../examples/46_resumable_ring.cpp) implements it for both
-directions.
+[Choose a capacity](#choose-a-capacity) that fits each ordinary retry. Both
+ring adapters implement `bool at_capacity() const noexcept` to detect retries
+that cannot fit. A custom source or output buffer can supply the same report.
+The operation checks it on suspension. Return true when the bytes available
+to read or the room available to write from the committed position already span
+the full capacity. The operation then fails with `status_code::capacity_exceeded`.
