@@ -2,11 +2,13 @@
 
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_message.h>
 #include <cbor_tags/cbor_resumable.h>
 #include <cbor_tags/codec.h>
 #include <cstddef>
 #include <cstdint>
 #include <doctest/doctest.h>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -213,6 +215,24 @@ template <> constexpr auto cbor_tag<specialized_tagged>() { return static_tag<10
 static_assert(IsClassWithTagOverload<specialized_tagged>);
 
 TEST_SUITE("cbor_wire/custom_class_tags") {
+    TEST_CASE_TEMPLATE("dynamic tag pairs encode one complete item for every unsigned spelling", UInt, unsigned long, unsigned long long,
+                       std::uint64_t) {
+        static_assert(IsTagOnlyTuple<std::tuple<dynamic_tag<UInt>>>);
+        const auto source = make_tag_pair(dynamic_tag<UInt>{7}, 9);
+        static_assert(IsTaggedTuple<decltype(source)>);
+
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder(bytes)(source));
+        REQUIRE(bytes == to_bytes("c709"));
+
+        const auto item = decode_exact<std::pair<static_tag<7>, int>>(bytes);
+        REQUIRE(item);
+        CHECK_EQ(item->second, 9);
+
+        auto result = make_tag_pair(dynamic_tag<UInt>{7}, 0);
+        REQUIRE(make_decoder(bytes)(result));
+        CHECK_EQ(std::get<1>(result), 9);
+    }
 
     TEST_CASE("codec extensions preserve dispatch for custom classes, reflected groups and scalars") {
         struct group {

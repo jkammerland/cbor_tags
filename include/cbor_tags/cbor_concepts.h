@@ -429,18 +429,17 @@ template <std::uint64_t T> struct static_tag;
 template <IsUnsigned T> struct dynamic_tag;
 
 template <typename T>
-concept HasDynamicTag = std::is_same_v<T, dynamic_tag<typename T::value_type>> || requires(T t) {
+concept is_dynamic_tag_t = std::is_same_v<T, dynamic_tag<typename T::value_type>>;
+
+template <typename T>
+concept HasDynamicTag = is_dynamic_tag_t<T> || requires(T t) {
     { t.cbor_tag } -> std::convertible_to<std::uint64_t>;
-    requires std::is_same_v<decltype(t.cbor_tag), dynamic_tag<typename decltype(t.cbor_tag)::value_type>>;
+    requires is_dynamic_tag_t<decltype(t.cbor_tag)>;
 };
 
 template <typename T> struct is_static_tag_t : std::false_type {};
 
 template <std::uint64_t T> struct is_static_tag_t<static_tag<T>> : std::true_type {};
-
-template <typename T>
-concept is_dynamic_tag_t = std::is_same_v<T, dynamic_tag<uint8_t>> || std::is_same_v<T, dynamic_tag<uint16_t>> ||
-                           std::is_same_v<T, dynamic_tag<uint32_t>> || std::is_same_v<T, dynamic_tag<uint64_t>>;
 
 template <typename T>
 concept HasStaticTag = requires {
