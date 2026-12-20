@@ -489,7 +489,7 @@ template <typename T> struct reader<T, false> {
 
     constexpr value_type read(const T &, size_type offset) {
         auto it = position_;
-        std::advance(it, static_cast<std::ptrdiff_t>(offset));
+        std::ranges::advance(it, static_cast<std::ptrdiff_t>(offset));
         return static_cast<value_type>(*it);
     }
 
@@ -500,7 +500,7 @@ template <typename T> struct reader<T, false> {
                 throw std::runtime_error("CBOR input seek before begin");
             }
         }
-        position_ = std::next(position_, i);
+        std::ranges::advance(position_, i);
         if (i >= 0) {
             current_offset_ += static_cast<size_type>(i);
         } else {
