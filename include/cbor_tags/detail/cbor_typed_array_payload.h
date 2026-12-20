@@ -1,0 +1,234 @@
+#pragma once
+
+#include "cbor_tags/detail/cbor_extension_decode.h"
+#include "cbor_tags/rfc8746/types.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <ranges>
+#include <span>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace cbor::tags::rfc8746::detail {
+
+template <typename R>
+concept TypedArrayPayloadRange =
+    std::ranges::view<R> && std::copy_constructible<R> && std::ranges::forward_range<const R> && tags::detail::ByteLikeRange<const R>;
+
+template <typename Decoder, typename R>
+concept DecodableTypedArrayPayloadRange =
+    TypedArrayPayloadRange<R> &&
+    ((std::ranges::contiguous_range<const R> && !IsContiguous<typename Decoder::input_buffer_type>) ||
+     (requires(Decoder &dec, std::uint64_t length) { R{dec.decode_bstring_payload(length)}; } &&
+      (std::ranges::sized_range<const R> ||
+       std::same_as<R, std::remove_cvref_t<decltype(std::declval<Decoder &>().decode_bstring_payload(std::uint64_t{}))>>)));
+
+template <TypedArrayPayloadRange R> [[nodiscard]] constexpr bool payload_range_size_matches(const R &payload, std::size_t expected_size) {
+    if constexpr (std::ranges::sized_range<const R>) {
+        return static_cast<std::size_t>(std::ranges::size(payload)) == expected_size;
+    } else {
+        return true;
+    }
+}
+
+// Contiguous input gives spans. Everything else names its own bstr view,
+// resumable decoders too since they have no input buffer.
+template <typename Decoder> struct typed_array_payload_view {
+    using type = typename Decoder::bstr_view_t;
+};
+template <typename Decoder>
+    requires IsContiguous<typename Decoder::input_buffer_type>
+struct typed_array_payload_view<Decoder> {
+    using type = std::span<const std::byte>;
+};
+
+template <typename Decoder> using typed_array_payload_view_t = typename typed_array_payload_view<std::remove_cvref_t<Decoder>>::type;
+
+template <typed_array_byte_order ByteOrder>
+inline constexpr bool native_matches_byte_order =
+    (std::endian::native == std::endian::little && ByteOrder == typed_array_byte_order::little) ||
+    (std::endian::native == std::endian::big && ByteOrder == typed_array_byte_order::big);
+
+template <typename BitType> [[nodiscard]] BitType byteswap_bits(BitType value) noexcept {
+    static_assert(std::is_unsigned_v<BitType> || std::same_as<BitType, std::array<std::byte, 16>>);
+    if constexpr (std::same_as<BitType, std::array<std::byte, 16>>) {
+        std::ranges::reverse(value);
+        return value;
+    } else {
+#if defined(__GNUC__) || defined(__clang__)
+        if constexpr (sizeof(BitType) == 2U) {
+            return static_cast<BitType>(__builtin_bswap16(static_cast<std::uint16_t>(value)));
+        } else if constexpr (sizeof(BitType) == 4U) {
+            return static_cast<BitType>(__builtin_bswap32(static_cast<std::uint32_t>(value)));
+        } else if constexpr (sizeof(BitType) == 8U) {
+            return static_cast<BitType>(__builtin_bswap64(static_cast<std::uint64_t>(value)));
+        } else {
+            return value;
+        }
+#elif defined(_MSC_VER)
+        if constexpr (sizeof(BitType) == 2U) {
+            return static_cast<BitType>(::_byteswap_ushort(static_cast<unsigned short>(value)));
+        } else if constexpr (sizeof(BitType) == 4U) {
+            return static_cast<BitType>(::_byteswap_ulong(static_cast<unsigned long>(value)));
+        } else if constexpr (sizeof(BitType) == 8U) {
+            return static_cast<BitType>(::_byteswap_uint64(static_cast<unsigned __int64>(value)));
+        } else {
+            return value;
+        }
+#else
+        if constexpr (sizeof(BitType) == 2U) {
+            return static_cast<BitType>(((value & BitType{0x00FFU}) << 8U) | ((value & BitType{0xFF00U}) >> 8U));
+        } else if constexpr (sizeof(BitType) == 4U) {
+            return static_cast<BitType>(((value & BitType{0x000000FFU}) << 24U) | ((value & BitType{0x0000FF00U}) << 8U) |
+                                        ((value & BitType{0x00FF0000U}) >> 8U) | ((value & BitType{0xFF000000U}) >> 24U));
+        } else if constexpr (sizeof(BitType) == 8U) {
+            return static_cast<BitType>(
+                ((value & BitType{0x00000000000000FFULL}) << 56U) | ((value & BitType{0x000000000000FF00ULL}) << 40U) |
+                ((value & BitType{0x0000000000FF0000ULL}) << 24U) | ((value & BitType{0x00000000FF000000ULL}) << 8U) |
+                ((value & BitType{0x000000FF00000000ULL}) >> 8U) | ((value & BitType{0x0000FF0000000000ULL}) >> 24U) |
+                ((value & BitType{0x00FF000000000000ULL}) >> 40U) | ((value & BitType{0xFF00000000000000ULL}) >> 56U));
+        } else {
+            return value;
+        }
+#endif
+    }
+}
+
+template <typed_array_byte_order ByteOrder, typename BitType> [[nodiscard]] BitType native_to_wire_bits(BitType bits) noexcept {
+    if constexpr (sizeof(BitType) != 1U && !native_matches_byte_order<ByteOrder> &&
+                  (std::is_unsigned_v<BitType> || std::same_as<BitType, std::array<std::byte, 16>>)) {
+        return byteswap_bits(bits);
+    } else {
+        return bits;
+    }
+}
+
+template <typed_array_byte_order ByteOrder, typename BitType> [[nodiscard]] BitType wire_to_native_bits(BitType bits) noexcept {
+    return native_to_wire_bits<ByteOrder>(bits);
+}
+
+template <typed_array_byte_order ByteOrder, typename T>
+    requires IsTypedArrayElementFor<T, ByteOrder>
+[[nodiscard]] constexpr auto to_bits(T value) noexcept {
+    using value_type = std::remove_cv_t<T>;
+    using bit_type   = typename typed_array_traits<value_type, ByteOrder>::bit_type;
+    static_assert(sizeof(value_type) == sizeof(bit_type));
+    return std::bit_cast<bit_type>(value);
+}
+
+template <typed_array_byte_order ByteOrder, typename T>
+    requires IsTypedArrayElementFor<T, ByteOrder>
+[[nodiscard]] T from_endian(std::span<const std::byte> bytes) noexcept {
+    using value_type = std::remove_cv_t<T>;
+    using bit_type   = typename typed_array_traits<value_type, ByteOrder>::bit_type;
+    static_assert(sizeof(value_type) == sizeof(bit_type));
+
+    bit_type wire_bits{};
+    std::memcpy(&wire_bits, bytes.data(), sizeof(wire_bits));
+    const auto native_bits = wire_to_native_bits<ByteOrder>(wire_bits);
+    return std::bit_cast<value_type>(native_bits);
+}
+
+template <typed_array_byte_order ByteOrder, typename T>
+    requires IsTypedArrayElementFor<T, ByteOrder>
+void write_endian_payload_to(std::span<std::byte> output, std::span<const T> values) {
+    using value_type = std::remove_cv_t<T>;
+    using bit_type   = typename typed_array_traits<value_type, ByteOrder>::bit_type;
+    static_assert(sizeof(value_type) == sizeof(bit_type));
+
+    if (values.empty()) {
+        return;
+    }
+    if constexpr (native_matches_byte_order<ByteOrder>) {
+        std::memcpy(output.data(), values.data(), values.size_bytes());
+    } else {
+        auto *cursor = output.data();
+        for (const auto value : values) {
+            const auto native_bits = to_bits<ByteOrder>(static_cast<value_type>(value));
+            const auto wire_bits   = native_to_wire_bits<ByteOrder>(native_bits);
+            std::memcpy(cursor, &wire_bits, sizeof(wire_bits));
+            cursor += sizeof(wire_bits);
+        }
+    }
+}
+
+template <typename T, typed_array_byte_order ByteOrder, typename AssignPayload>
+    requires IsTypedArrayElementFor<T, ByteOrder>
+[[nodiscard]] status_code decode_payload_after_tag(auto &dec, std::uint64_t tag, AssignPayload &&assign_payload) {
+    using value_type = std::remove_cv_t<T>;
+
+    return tags::detail::decode_tagged_bstr_payload_header(
+        dec, typed_array_traits<value_type, ByteOrder>::tag, tag, [&](std::byte payload_additional_info) {
+            return std::forward<AssignPayload>(assign_payload)(major_type::ByteString, payload_additional_info);
+        });
+}
+
+template <typename T, typed_array_byte_order ByteOrder, typename AssignPayload>
+    requires IsTypedArrayElementFor<T, ByteOrder>
+[[nodiscard]] status_code decode_payload(auto &dec, major_type major, std::byte additional_info, AssignPayload &&assign_payload) {
+    using value_type = std::remove_cv_t<T>;
+
+    return tags::detail::decode_tagged_bstr_payload_header(
+        dec, typed_array_traits<value_type, ByteOrder>::tag, major, additional_info, [&](std::byte payload_additional_info) {
+            return std::forward<AssignPayload>(assign_payload)(major_type::ByteString, payload_additional_info);
+        });
+}
+
+template <typename T, typed_array_byte_order ByteOrder>
+    requires IsTypedArrayElementFor<T, ByteOrder>
+[[nodiscard]] std::vector<std::remove_cv_t<T>> copy_values(std::span<const std::byte> payload) {
+    using value_type = std::remove_cv_t<T>;
+    using bit_type   = typename typed_array_traits<value_type, ByteOrder>::bit_type;
+
+    std::vector<value_type> values(payload.size() / sizeof(value_type));
+    if (payload.empty()) {
+        return values;
+    }
+    if constexpr (native_matches_byte_order<ByteOrder>) {
+        std::memcpy(values.data(), payload.data(), payload.size());
+    } else {
+        auto *cursor = payload.data();
+        for (auto &value : values) {
+            bit_type wire_bits{};
+            std::memcpy(&wire_bits, cursor, sizeof(wire_bits));
+            const auto native_bits = wire_to_native_bits<ByteOrder>(wire_bits);
+            value                  = std::bit_cast<value_type>(native_bits);
+            cursor += sizeof(wire_bits);
+        }
+    }
+    return values;
+}
+
+template <typename T, typed_array_byte_order ByteOrder, typename PayloadRange>
+    requires IsTypedArrayElementFor<T, ByteOrder>
+[[nodiscard]] std::vector<std::remove_cv_t<T>> materialize_values(PayloadRange &&payload, std::size_t payload_size) {
+    using value_type = std::remove_cv_t<T>;
+
+    if constexpr (native_matches_byte_order<ByteOrder> && std::ranges::contiguous_range<PayloadRange>) {
+        std::vector<value_type> values(payload_size / sizeof(value_type));
+        if (payload_size != 0U) {
+            std::memcpy(values.data(), std::ranges::data(payload), payload_size);
+        }
+        return values;
+    } else if constexpr (std::ranges::contiguous_range<PayloadRange>) {
+        return copy_values<value_type, ByteOrder>(
+            std::span<const std::byte>{reinterpret_cast<const std::byte *>(std::ranges::data(payload)), payload_size});
+    } else {
+        std::vector<std::byte> payload_bytes;
+        payload_bytes.reserve(payload_size);
+        for (auto byte_value : payload) {
+            payload_bytes.push_back(static_cast<std::byte>(byte_value));
+        }
+        return copy_values<value_type, ByteOrder>(std::span<const std::byte>{payload_bytes});
+    }
+}
+
+} // namespace cbor::tags::rfc8746::detail
