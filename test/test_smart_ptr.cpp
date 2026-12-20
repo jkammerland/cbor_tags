@@ -1555,8 +1555,8 @@ TEST_CASE("a full table rejects a shareable before its payload is read") {
 }
 
 TEST_CASE("a derived graph observer can reject a typed tag") {
-    const std::tuple<static_tag<100>, int> tagged{{}, 7};
-    std::vector<std::byte>                 bytes;
+    const auto             tagged = std::tuple{static_tag<100>{}, 7};
+    std::vector<std::byte> bytes;
     REQUIRE(make_encoder(bytes)(tagged));
 
     std::tuple<static_tag<100>, int> decoded;
