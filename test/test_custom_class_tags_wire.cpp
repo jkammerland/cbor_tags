@@ -95,11 +95,24 @@ struct adl_record {
 
 constexpr auto cbor_tag(const adl_record &) { return static_tag<7>{}; }
 
-template <typename T> struct viewed_record {
-    std::ranges::ref_view<std::array<T, 1>> child;
+template <typename Child> struct range_record {
+    Child child;
 };
 
-template <typename T> constexpr auto cbor_tag(const viewed_record<T> &) { return static_tag<8>{}; }
+template <typename Child> constexpr auto cbor_tag(const range_record<Child> &) { return static_tag<8>{}; }
+
+template <typename T> using viewed_record = range_record<std::ranges::ref_view<std::array<T, 1>>>;
+using marker_array                        = range_record<std::vector<static_tag<7>>>;
+
+// Only the projection selected by the borrowed range produces a complete item.
+template <bool Const> struct project_integer {
+    template <typename Int> constexpr auto operator()(Int &value) const {
+        if constexpr (std::is_const_v<Int> == Const)
+            return static_cast<unsigned>(value);
+        else
+            return static_tag<7>{};
+    }
+};
 
 template <typename Self> struct complete_marker : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
@@ -112,12 +125,6 @@ template <typename Self> struct complete_marker_hook : codec::encoder_base<Self>
 
     resumable<status_code> resumable_encode(const static_tag<7> &) { co_return co_await static_cast<Self &>(*this)(42U); }
 };
-
-struct marker_array {
-    std::vector<static_tag<7>> child;
-};
-
-constexpr auto cbor_tag(const marker_array &) { return static_tag<8>{}; }
 
 template <typename Self> struct mutable_marker : codec::base<Self> {
     using codec::base<Self>::decode;
@@ -301,6 +308,37 @@ TEST_SUITE("cbor_wire/custom_class_tags") {
         }
 
         CHECK_EQ(to_hex(bytes), "c881182a");
+    }
+
+    TEST_CASE("an indefinite array validates the projection selected by its borrowed range") {
+        const auto immutable = std::array{42} | std::views::transform(project_integer<true>{});
+        auto       writable  = std::array{7} | std::views::transform(project_integer<false>{});
+
+        const range_record     first{as_indefinite{immutable}};
+        const range_record     second{as_indefinite{writable}};
+        std::vector<std::byte> bytes;
+
+        SUBCASE("ordinary") { REQUIRE(make_encoder(bytes)(first, second)); }
+        SUBCASE("resumable") {
+            auto enc    = make_resumable_encoder(bytes);
+            auto result = enc(first, second);
+            REQUIRE(result.done());
+            REQUIRE(result.result());
+        }
+
+        CHECK_EQ(to_hex(bytes), "c89f182affc89f07ff");
+    }
+
+    TEST_CASE("a resumable tagged array accepts complete items materialized from proxies") {
+        std::vector<bool>      values{true, false};
+        const range_record     source{std::views::all(values)};
+        std::vector<std::byte> bytes;
+
+        auto enc    = make_resumable_encoder(bytes);
+        auto result = enc(source);
+        REQUIRE(result.done());
+        REQUIRE(result.result());
+        CHECK_EQ(to_hex(bytes), "c882f5f4");
     }
 
     TEST_CASE("array payload validation follows the element binding used by each codec") {

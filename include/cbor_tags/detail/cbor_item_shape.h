@@ -355,31 +355,40 @@ template <typename T, typename... Parents> inline constexpr bool payload_has_hoo
 template <typename T, template <typename> typename HasHook, typename... Parents>
 inline constexpr bool payload_has_hook<T, payload_hooks<HasHook>, Parents...> = HasHook<T>::value;
 
+// A resumable array materializes proxies before suspension. Ordinary arrays
+// always bind the dereferenced iterator directly.
+template <typename Range, typename... Parents> inline constexpr bool materializes_array_proxy = false;
+template <typename Range, template <typename> typename HasHook, typename... Parents>
+inline constexpr bool materializes_array_proxy<Range, payload_hooks<HasHook>, Parents...> =
+    !std::same_as<std::remove_cvref_t<std::ranges::range_reference_t<Range>>, std::ranges::range_value_t<Range>> &&
+    !CborRangeComponent<std::ranges::range_reference_t<Range>>;
+
+template <typename Self, typename Argument, typename... Parents> consteval bool codec_range_argument_encodes_one_item() {
+    // An ordinary overload may require a different sink. Probe it only
+    // when there is no resumable hook for this argument.
+    if constexpr (!payload_has_hook<Argument, Parents...>) {
+        if constexpr (!EncoderArgumentOverride<Self, Argument>)
+            return codec_payload_encodes_one_item<Self, Argument, Parents...>();
+    }
+    return true;
+}
+
 template <typename Self, typename Wrapper, typename... Parents> consteval bool codec_explicit_range_encodes_items() {
     // Explicit bindings and forwarded range elements carry the actual reference.
     // Type-only children of groups, optionals and containers are read as const.
-    using argument       = std::conditional_t<std::is_reference_v<Wrapper>, Wrapper, const Wrapper &>;
-    using range          = explicit_range_reference_t<argument &>;
-    using element        = std::ranges::range_reference_t<range>;
-    constexpr auto check = []<typename Argument>() {
-        // An ordinary overload may require a different sink. Probe it only
-        // when there is no resumable hook for this argument.
-        if constexpr (!payload_has_hook<Argument, Parents...>) {
-            if constexpr (!EncoderArgumentOverride<Self, Argument>)
-                return codec_payload_encodes_one_item<Self, Argument, Parents...>();
-        }
-        return true;
-    };
+    using argument = std::conditional_t<std::is_reference_v<Wrapper>, Wrapper, const Wrapper &>;
+    using range    = explicit_range_reference_t<argument &>;
+    using element  = std::ranges::range_reference_t<range>;
 
     // The range encoder names each map entry before dispatching its two parts.
     // Arrays forward the element, materializing a value only for a proxy.
     if constexpr (IsMapRangeWrapper<Wrapper>) {
-        return check.template operator()<decltype(pair_first(std::declval<element &>()))>() &&
-               check.template operator()<decltype(pair_second(std::declval<element &>()))>();
+        return codec_range_argument_encodes_one_item<Self, decltype(pair_first(std::declval<element &>())), Parents...>() &&
+               codec_range_argument_encodes_one_item<Self, decltype(pair_second(std::declval<element &>())), Parents...>();
     } else if constexpr (CborRangeComponent<element>) {
-        return check.template operator()<element &&>();
+        return codec_range_argument_encodes_one_item<Self, element &&, Parents...>();
     } else {
-        return check.template operator()<std::ranges::range_value_t<range> &&>();
+        return codec_range_argument_encodes_one_item<Self, std::ranges::range_value_t<range> &&, Parents...>();
     }
 }
 
@@ -453,9 +462,9 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
         return codec_payload_encodes_one_item<Self, decltype(std::declval<type &>().value()), Parents..., visit>(
             payload_context<payload_decode_context::direct>{}, std::bool_constant<payload_is_decoder<Self>>{});
     } else if constexpr (IsIndefiniteWrapper<type>) {
-        // Indefinite arrays/maps iterate the wrapped range without dispatching
-        // its own codec. Their decoder passes consumed headers to each child.
-        return codec_payload_encodes_one_item<Self, indefinite_value_t<type>, Parents..., visit>(
+        // Indefinite arrays/maps traverse the borrowed range directly. Preserve
+        // its cv-qualification because a view's const projection can differ.
+        return codec_payload_encodes_one_item<Self, decltype(std::declval<type &>().value_), Parents..., visit>(
             payload_context<payload_decode_context::indefinite>{}, std::true_type{});
     } else if constexpr (IsVariant<type>) {
         return with_variant_alternatives<type>([]<typename... Ts>() {
@@ -492,10 +501,15 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
                 payload_context<Context>{});
         } else {
             constexpr bool use_const = Context != payload_decode_context::indefinite && std::ranges::range<const type>;
-            using range              = std::conditional_t<use_const, const type, type>;
-            using element            = std::remove_reference_t<std::ranges::range_reference_t<range>>;
-            return codec_range_child_encodes_one_item<Self, const element &, IsFixedArray<type>, Parents..., visit>(
-                payload_context<Context>{});
+            using range              = std::conditional_t<use_const, const type, std::remove_reference_t<T>>;
+
+            if constexpr (!payload_is_decoder<Self> && materializes_array_proxy<range, Parents...>) {
+                return codec_range_argument_encodes_one_item<Self, std::ranges::range_value_t<range> &&, Parents..., visit>();
+            } else {
+                using element = std::remove_reference_t<std::ranges::range_reference_t<range>>;
+                return codec_range_child_encodes_one_item<Self, const element &, IsFixedArray<type>, Parents..., visit>(
+                    payload_context<Context>{});
+            }
         }
     } else if constexpr (IsAggregate<type>) {
         using tuple_type              = std::remove_cvref_t<decltype(to_tuple(std::declval<type &>()))>;

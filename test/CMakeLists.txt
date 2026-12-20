@@ -1147,10 +1147,19 @@ set_tests_properties(transcoder_byte_counts_wire PROPERTIES LABELS "cbor-wire")
 
 add_codec_customization_compile_fail_test(ref_view_shared_ptr_compile_fails
   ref_view_payload_compile_fail.cc CBOR_TAGS_SHARED_PTR "smart pointer pointee must encode exactly one CBOR item")
+add_codec_customization_compile_fail_test(marker_proxy_resumable_encode_compile_fails
+  ref_view_payload_compile_fail.cc CBOR_TAGS_MARKER_PROXY "external tag metadata requires a complete CBOR payload")
+target_compile_definitions(marker_proxy_resumable_encode_compile_fails PRIVATE CBOR_TAGS_RESUMABLE_ENCODE)
+
 foreach(OPERATION IN ITEMS ENCODE RESUMABLE_ENCODE)
   string(TOLOWER "ref_view_external_tag_${OPERATION}_compile_fails" TEST_NAME)
   add_codec_customization_compile_fail_test(${TEST_NAME}
     ref_view_payload_compile_fail.cc CBOR_TAGS_${OPERATION} "external tag metadata requires a complete CBOR payload")
+
+  string(TOLOWER "const_indefinite_projection_${OPERATION}_compile_fails" TEST_NAME)
+  add_codec_customization_compile_fail_test(${TEST_NAME}
+    ref_view_payload_compile_fail.cc CBOR_TAGS_${OPERATION} "external tag metadata requires a complete CBOR payload")
+  target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_CONST_PROJECTION)
 
   if(CBOR_TAGS_USE_STD_REFLECTION OR CBOR_TAGS_USE_BOOST_PFR_NAMES)
     string(TOLOWER "ref_view_named_map_${OPERATION}_compile_fails" TEST_NAME)
