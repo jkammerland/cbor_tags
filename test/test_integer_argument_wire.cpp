@@ -21,7 +21,6 @@ struct range_insert_output {
     using size_type  = std::size_t;
     std::vector<value_type> bytes;
 
-    auto begin() const { return bytes.begin(); }
     auto end() const { return bytes.end(); }
     void push_back(value_type byte) { bytes.push_back(byte); }
     void insert(std::vector<value_type>::const_iterator pos, const value_type *first, const value_type *last) {
@@ -30,6 +29,7 @@ struct range_insert_output {
 };
 
 static_assert(CborOutputBuffer<range_insert_output>);
+static_assert(!std::ranges::range<const range_insert_output>);
 
 struct argument_fixture {
     std::array<std::uint8_t, 10> bytes;

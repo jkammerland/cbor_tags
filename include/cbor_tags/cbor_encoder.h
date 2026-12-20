@@ -38,6 +38,23 @@ template <typename T> struct cbor_optional_encoder;
 // NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename T> struct cbor_variant_encoder;
 
+namespace detail {
+
+// An append-only output can accept writes without exposing its contents.
+template <typename Buffer> struct encoder_range_types {
+    using iterator_type = void;
+    using subrange      = void;
+};
+
+template <typename Buffer>
+    requires requires { typename std::ranges::subrange<std::ranges::iterator_t<const Buffer>>; }
+struct encoder_range_types<Buffer> {
+    using iterator_type = std::ranges::iterator_t<const Buffer>;
+    using subrange      = std::ranges::subrange<iterator_type>;
+};
+
+} // namespace detail
+
 /**
  * Writes CBOR values to a caller-owned buffer. Keep the buffer alive for the lifetime of the encoder.
  * Fixed buffers start at offset zero. Growable buffers retain their contents and receive new bytes at the end.
@@ -58,8 +75,8 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
   public:
     using byte_type     = typename OutputBuffer::value_type;
     using size_type     = typename OutputBuffer::size_type;
-    using iterator_type = typename detail::iterator_type<OutputBuffer>::type;
-    using subrange      = std::ranges::subrange<iterator_type>;
+    using iterator_type = typename detail::encoder_range_types<OutputBuffer>::iterator_type;
+    using subrange      = typename detail::encoder_range_types<OutputBuffer>::subrange;
     using expected_type = typename Options::return_type;
     using options       = Options;
 
