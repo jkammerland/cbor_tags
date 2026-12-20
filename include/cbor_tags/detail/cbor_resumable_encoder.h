@@ -591,7 +591,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     template <typename T> resumable<status_code> tagged_aggregate(T &value) {
         using U           = std::remove_cvref_t<T>;
         auto       values = to_tuple(value);
-        const auto status = co_await metadata_tag(detail::aggregate_tag(value, values));
+        const auto status = co_await metadata_tag(detail::aggregate_tag<encoder_type, payload_hooks<has_encode_hook>>(value, values));
         if (status != status_code::success)
             co_return status;
 

@@ -317,6 +317,7 @@ template <typename T> std::string cddl_aggregate_expr(CDDLContext &context, cddl
     if constexpr (HasInlineTag<value_type>) {
         return text::format("#6.{}({})", value_type::cbor_tag, cddl_aggregate_payload_expr<value_type, 0>(context, options));
     } else if constexpr (HasTagFreeFunction<value_type> || HasTagNonConstructible<value_type>) {
+        static_assert(std::tuple_size_v<aggregate_tuple_t<value_type>> != 0, "external tag metadata requires a complete CBOR payload");
         using tag_type = decltype(get_major_6_tag_from_class(std::declval<const value_type &>()));
         return text::format("{}({})", cddl_tag_prefix<tag_type>(), cddl_aggregate_payload_expr<value_type, 0>(context, options));
     } else if constexpr (HasStaticTag<value_type>) {

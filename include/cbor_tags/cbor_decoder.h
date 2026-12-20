@@ -684,7 +684,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         auto &&tuple = to_tuple(value);
 
         if constexpr (IsTag<T>) {
-            decltype(auto) tag    = detail::aggregate_tag(value, tuple);
+            decltype(auto) tag    = detail::aggregate_tag<self_t>(value, tuple);
             const auto     status = [&] {
                 if constexpr (!detail::aggregate_has_tag_field<T> && detail::CanDecodeRvalue<self_t, decltype(tag)>)
                     return decode(std::move(tag));
@@ -746,7 +746,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         static_assert(IsTag<T>, "Only tagged objects end up here. Otherwise they should have called the array overload because of tuple "
                                 "cast. Are you calling this directly? Please don't.");
 
-        if (tag != static_cast<std::uint64_t>(detail::aggregate_tag(value, tuple))) {
+        if (tag != static_cast<std::uint64_t>(detail::aggregate_tag<self_t>(value, tuple))) {
             return status_code::no_match_for_tag;
         }
 

@@ -918,7 +918,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         auto        values = to_tuple(value);
         status_code status;
 
-        decltype(auto) tag = detail::aggregate_tag(value, values);
+        decltype(auto) tag = detail::aggregate_tag<decoder_type, payload_hooks<has_decode_hook>>(value, values);
         if constexpr (Asked != payload_decode_context::direct) {
             status = co_await match_tag(tag);
         } else if constexpr (aggregate_has_tag_field<T>) {

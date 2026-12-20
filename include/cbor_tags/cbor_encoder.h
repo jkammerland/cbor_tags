@@ -226,7 +226,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         const auto fields = to_tuple(value);
 
         if constexpr (IsTag<T>) {
-            encode_tag_argument(detail::aggregate_tag(value, fields));
+            encode_tag_argument(detail::aggregate_tag<self_t>(value, fields));
         }
 
         aggregate_encode(detail::aggregate_payload<T>(fields));

@@ -565,25 +565,6 @@ template <typename T> static constexpr auto get_major_6_tag_from_class(const T &
     }
 }
 
-// Preserve the lvalue of a stored tag. Metadata supplies a temporary wrapper
-// so ordinary and resumable decoders use the same expected tag and dispatch.
-template <typename Record, typename Tuple> constexpr decltype(auto) aggregate_tag(const Record &value, Tuple &fields) {
-    check_class_tag_sources<Record>();
-
-    if constexpr (aggregate_has_tag_field<Record>) {
-        static_assert(IsTag<std::remove_cvref_t<decltype(std::get<0>(fields))>>, "Tag must be first element of tuple");
-        return std::get<0>(fields);
-    } else if constexpr (HasInlineTag<Record>) {
-        return static_tag<Record::cbor_tag>{};
-    } else {
-        auto tag = get_major_6_tag_from_class(value);
-        if constexpr (is_customization_tag_wrapper_v<decltype(tag)>)
-            return tag;
-        else
-            return dynamic_tag<std::uint64_t>{static_cast<std::uint64_t>(std::move(tag))};
-    }
-}
-
 template <typename T> static constexpr auto get_major_6_tag_from_class() {
     check_class_tag_sources<T>();
 
