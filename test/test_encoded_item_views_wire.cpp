@@ -10,6 +10,7 @@
 #include <ranges>
 #include <span>
 #include <sstream>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -24,6 +25,34 @@ template <typename Self> struct record_tags : codec::decoder_base<Self> {
     status_code observe_decoded_cbor_tag(std::uint64_t &tag) {
         seen.push_back(tag);
         return status_code::success;
+    }
+};
+
+struct first_choice {
+    static constexpr std::uint64_t cbor_tag = 1;
+    encoded_item_view              item;
+};
+
+struct second_choice {
+    static constexpr std::uint64_t  cbor_tag = 2;
+    std::tuple<static_tag<28>, int> payload;
+};
+
+template <typename Self> struct read_then_match : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    status_code decode(first_choice &out) {
+        const auto status = static_cast<Self &>(*this).decode(out.item);
+        if (status != status_code::success)
+            return status;
+
+        // A first-byte codec may choose its alternative after reading the item.
+        auto       bytes = out.item.span();
+        as_tag_any tag;
+        const auto result = make_decoder(bytes)(tag);
+        if (!result)
+            return result.error();
+        return tag.tag == first_choice::cbor_tag ? status_code::success : status_code::no_match_for_tag;
     }
 };
 
@@ -42,6 +71,27 @@ template <typename Self> struct borrow_shareable : codec::decoder_base<Self> {
 } // namespace
 
 TEST_SUITE("cbor_wire/encoded_item_views") {
+    TEST_CASE("variant fallback cannot replay nested tag observations from a rejected view") {
+        const auto                                bytes = to_bytes("c2d81c01");
+        std::variant<first_choice, second_choice> choice;
+
+        SUBCASE("a shared pointer table cannot undo a recorded shareable") {
+            smart_ptr::shared_ptr_decode_scope table;
+            auto                               dec = make_decoder<codec::shared_ptr, read_then_match>(bytes);
+            dec.set_shared_ptr_scope(table);
+            const auto result = dec(choice);
+            REQUIRE_FALSE(result);
+            CHECK_EQ(result.error(), status_code::unsupported_operation);
+            CHECK_EQ(table.size(), 1U);
+        }
+
+        SUBCASE("plain decoders can still try the next alternative") {
+            REQUIRE(make_decoder<read_then_match>(bytes)(choice));
+            REQUIRE(std::holds_alternative<second_choice>(choice));
+            CHECK_EQ(std::get<1>(std::get<second_choice>(choice).payload), 1);
+        }
+    }
+
     TEST_CASE("raw views notify reference-taking observers in wire order") {
         const auto                       bytes = to_bytes("c781d81c01");
         auto                             dec   = make_decoder<record_tags>(bytes);
