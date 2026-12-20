@@ -107,6 +107,28 @@ template <typename Self> struct complete_marker : codec::encoder_base<Self> {
     void encode(const static_tag<7> &) { static_cast<Self &>(*this).encode(42U); }
 };
 
+template <typename Self> struct complete_marker_hook : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    resumable<status_code> resumable_encode(const static_tag<7> &) { co_return co_await static_cast<Self &>(*this)(42U); }
+};
+
+struct marker_array {
+    std::vector<static_tag<7>> child;
+};
+
+constexpr auto cbor_tag(const marker_array &) { return static_tag<8>{}; }
+
+template <typename Self> struct mutable_marker : codec::base<Self> {
+    using codec::base<Self>::decode;
+    using codec::base<Self>::encode;
+
+    unsigned number{};
+
+    void        encode(static_tag<7> &) { static_cast<Self &>(*this).encode(42U); }
+    status_code decode(static_tag<7> &) { return static_cast<Self &>(*this).decode(number); }
+};
+
 struct specialized_record {
     unsigned first{};
     unsigned second{};
@@ -270,7 +292,35 @@ TEST_SUITE("cbor_wire/custom_class_tags") {
             REQUIRE(make_encoder<complete_marker>(bytes)(viewed_record<static_tag<7>>{std::views::all(values)}));
         }
 
+        SUBCASE("a resumable hook supplies the item for a marker") {
+            std::array values{static_tag<7>{}};
+            auto       enc    = make_resumable_encoder<complete_marker_hook>(bytes);
+            auto       result = enc(viewed_record<static_tag<7>>{std::views::all(values)});
+            REQUIRE(result.done());
+            REQUIRE(result.result());
+        }
+
         CHECK_EQ(to_hex(bytes), "c881182a");
+    }
+
+    TEST_CASE("array payload validation follows the element binding used by each codec") {
+        // A ref_view can yield mutable references, but the array encoder binds each element as const.
+        using view    = decltype(viewed_record<static_tag<7>>::child);
+        using encoder = decltype(make_encoder<mutable_marker>(std::declval<std::vector<std::byte> &>()));
+        static_assert(!detail::codec_payload_encodes_one_item<encoder, view>());
+
+        // Decoding supplies a mutable destination, including after an indefinite array reads its child's header.
+        for (auto wire : {"c881182a", "c89f182aff"}) {
+            CAPTURE(wire);
+            const auto   input = to_bytes(wire);
+            auto         dec   = make_decoder<mutable_marker>(input);
+            marker_array decoded;
+
+            REQUIRE(dec(decoded));
+            CHECK_EQ(decoded.child.size(), 1U);
+            CHECK_EQ(dec.number, 42U);
+            CHECK(dec.tell() == input.cend());
+        }
     }
 
     TEST_CASE_TEMPLATE("a reflected decoder checks the external tag before reading field zero", Record, member_encoded, numeric_record) {

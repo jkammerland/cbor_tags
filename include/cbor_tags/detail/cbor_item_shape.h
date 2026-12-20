@@ -423,13 +423,14 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
         // Only a revisit through the same dispatch route is already checked.
         // Runtime recursion and resource policy remain caller-owned.
         return true;
-    } else if constexpr (IsHeaderOrBreak<type>) {
-        return false;
     } else if constexpr (!CoreOnly && payload_has_hook<T, Parents...>) {
         return true;
     } else if constexpr (!CoreOnly && codec_payload_has_item_customization<Self, type, Context>()) {
         // Application customizations own the item selected on this route.
         return true;
+    } else if constexpr (IsHeaderOrBreak<type>) {
+        // Only the built-in representation is necessarily an incomplete item.
+        return false;
     } else if constexpr (IsNamedMapWrapper<type>) {
         return codec_named_fields_encode_items<Self, named_map_value_t<type>, Parents..., visit>();
     } else if constexpr (is_wrap_as_array<type>) {
@@ -469,7 +470,7 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
     } else if constexpr (IsMap<type> && HasMapTypes<type>) {
         return codec_range_child_encodes_one_item<Self, typename type::key_type, false, Parents..., visit>(payload_context<Context>{}) &&
                codec_range_child_encodes_one_item<Self, typename type::mapped_type, false, Parents..., visit>(payload_context<Context>{});
-    } else if constexpr (IsArray<type> && HasValueType<type>) {
+    } else if constexpr (IsArray<type>) {
         // Fixed empty arrays/spans have no child items to validate.
         if constexpr (IsFixedArray<type>) {
             if constexpr (is_static_array<type>::value) {
@@ -483,8 +484,19 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
                 return true;
             }
         }
-        return codec_range_child_encodes_one_item<Self, typename type::value_type, IsFixedArray<type>, Parents..., visit>(
-            payload_context<Context>{});
+
+        // Decoders construct a destination value. Encoders bind the dereferenced
+        // iterator as const, even for views with no nested value_type.
+        if constexpr (payload_is_decoder<Self> && HasValueType<type>) {
+            return codec_range_child_encodes_one_item<Self, typename type::value_type, IsFixedArray<type>, Parents..., visit>(
+                payload_context<Context>{});
+        } else {
+            constexpr bool use_const = Context != payload_decode_context::indefinite && std::ranges::range<const type>;
+            using range              = std::conditional_t<use_const, const type, type>;
+            using element            = std::remove_reference_t<std::ranges::range_reference_t<range>>;
+            return codec_range_child_encodes_one_item<Self, const element &, IsFixedArray<type>, Parents..., visit>(
+                payload_context<Context>{});
+        }
     } else if constexpr (IsAggregate<type>) {
         using tuple_type              = std::remove_cvref_t<decltype(to_tuple(std::declval<type &>()))>;
         constexpr auto offset         = aggregate_has_tag_field<type> ? 1U : 0U;
