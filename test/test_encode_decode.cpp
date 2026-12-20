@@ -123,9 +123,7 @@ TEST_CASE_TEMPLATE("Decode tagged types", T, std::vector<std::byte>, std::deque<
 
     auto hex = to_hex(data);
     CBOR_TAGS_TEST_LOG("to_hex: {}\n", hex);
-    if (decltype(enc)::options::wrap_groups) {
-        REQUIRE_EQ(hex, "d87b8401fb40091eb851eb851f6548656c6c6f83010203");
-    }
+    REQUIRE_EQ(hex, "d87b8401fb40091eb851eb851f6548656c6c6f83010203");
 
     auto dec    = make_decoder(data);
     auto result = make_tag_pair(123_tag, A{});

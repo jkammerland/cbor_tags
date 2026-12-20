@@ -317,9 +317,7 @@ TEST_CASE("CBOR Encoder") {
         std::vector<variant> number_and_stuff = {1, 2, "hello", 3, 4.0f, make_tag_pair(static_tag<511>{}, A{.a = 3.14f, .b = 3.14})};
         CHECK(enc(number_and_stuff));
         CBOR_TAGS_TEST_LOG("Number and stuff: {}\n", to_hex(data));
-        if (decltype(enc)::options::wrap_groups) {
-            REQUIRE_EQ(to_hex(data), "8601026568656c6c6f03fa40800000d901ff82f94248fb40091eb851eb851f");
-        }
+        REQUIRE_EQ(to_hex(data), "8601026568656c6c6f03fa40800000d901ff82f94248fb40091eb851eb851f");
         std::vector<variant> number_and_stuff_result;
         CHECK(dec(number_and_stuff_result));
 

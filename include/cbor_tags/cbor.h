@@ -147,13 +147,11 @@ template <typename Result, typename Count> [[nodiscard]] constexpr Result make_b
     return Result{static_cast<count_type>(count)};
 }
 
-struct wrap_groups {};
 struct strict_integer_decode {};
 struct assume_no_input_output_aliasing {};
 struct return_consumed_bytes {};
 }; // namespace detail
 
-using default_wrapping                = Option<detail::wrap_groups>;
 using strict_integer_decoding         = Option<detail::strict_integer_decode>;
 using assume_no_input_output_aliasing = Option<detail::assume_no_input_output_aliasing>;
 using return_consumed_bytes           = Option<detail::return_consumed_bytes>;
@@ -313,8 +311,6 @@ template <typename... T> struct Options {
     using return_type = typename ReturnTypeHelper<T...>::type;
     using error_type  = typename ReturnTypeHelper<T...>::type::error_type;
 
-    // When false, a tagged type or tuple of multiple items will not be wrapped in an array by default
-    static constexpr bool wrap_groups = contains<default_wrapping, T...>();
     // When true, decoding a CBOR integer into a narrower native integer target rejects instead of slicing.
     static constexpr bool strict_integer_decode = contains<strict_integer_decoding, T...>();
     // When true, mutable string decode checks common input/output storage overlap at runtime.
@@ -325,11 +321,11 @@ template <typename... T> struct Options {
     constexpr Options() = default;
 };
 
-using default_options                    = Options<default_expected, default_wrapping>;
-using byte_count_options                 = Options<return_byte_count, default_wrapping>;
-using strict_integer_decoder_options     = Options<default_expected, default_wrapping, strict_integer_decoding>;
-using unchecked_aliasing_decoder_options = Options<default_expected, default_wrapping, assume_no_input_output_aliasing>;
-using consumed_bytes_decoder_options     = Options<default_expected, default_wrapping, return_consumed_bytes>;
+using default_options                    = Options<default_expected>;
+using byte_count_options                 = Options<return_byte_count>;
+using strict_integer_decoder_options     = Options<default_expected, strict_integer_decoding>;
+using unchecked_aliasing_decoder_options = Options<default_expected, assume_no_input_output_aliasing>;
+using consumed_bytes_decoder_options     = Options<default_expected, return_consumed_bytes>;
 
 namespace detail {
 template <typename T>

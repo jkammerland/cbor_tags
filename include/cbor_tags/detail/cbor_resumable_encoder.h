@@ -538,7 +538,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     template <bool Force = false, typename Tuple> resumable<status_code> group(Tuple values) {
         constexpr auto count = std::tuple_size_v<Tuple>;
-        if constexpr (Force || group_has_array_header<Options>(count)) {
+        if constexpr (Force || group_has_array_header(count)) {
             // Implicit groups encode an as_array temporary. The explicit
             // wrap_as_array adapter writes the header directly.
             status_code status;

@@ -27,6 +27,10 @@ template <typename Self> struct codec_payload_mixin_customization;
 template <typename Encoder, typename Argument>
 concept CanEncodeArgument = requires(Encoder &encoder) { encoder.encode(std::declval<Argument>()); };
 
+template <typename Encoder, typename Argument, typename Codec>
+concept OwnsEncodeCall = CanEncodeArgument<Encoder, Argument> && !CanEncodeArgument<encode_owner_probe<Encoder, Codec>, Argument> &&
+                         CanEncodeArgument<public_encode_probe<Encoder, Codec>, Argument>;
+
 // A static winner needs no implicit object, even if a core conversion is viable.
 template <typename Encoder, typename Argument>
 concept SelectsStaticEncode = requires { Encoder::encode(std::declval<Argument>()); };
@@ -82,7 +86,7 @@ struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
                               std::same_as<Codec, cbor_optional_encoder<self_type>> || std::same_as<Codec, cbor_variant_encoder<self_type>>)
                     return false;
                 else
-                    return !CanEncodeArgument<encode_owner_probe<self_type, Codec>, Argument>;
+                    return OwnsEncodeCall<self_type, Argument, Codec>;
             };
             return (selected.template operator()<Codecs<self_type>>() || ...);
         }
@@ -282,12 +286,11 @@ template <typename Self, typename T, template <typename> typename HasHook = no_d
 consteval bool builtin_decode_consumes_zero_bytes();
 
 template <typename Self, typename Tuple, template <typename> typename HasHook> consteval bool builtin_group_decode_consumes_zero_bytes() {
-    if constexpr (group_has_array_header<typename Self::options>(std::tuple_size_v<Tuple>)) {
-        return false;
+    if constexpr (std::tuple_size_v<Tuple> == 1U) {
+        return builtin_decode_consumes_zero_bytes<Self, std::tuple_element_t<0, Tuple>, HasHook>();
     } else {
-        return []<std::size_t... Is>(std::index_sequence<Is...>) {
-            return (builtin_decode_consumes_zero_bytes<Self, std::tuple_element_t<Is, Tuple>, HasHook>() && ...);
-        }(std::make_index_sequence<std::tuple_size_v<Tuple>>{});
+        // Empty groups read nothing. Larger groups consume an array header.
+        return std::tuple_size_v<Tuple> == 0U;
     }
 }
 
@@ -321,7 +324,7 @@ template <typename Self, typename Tuple, std::size_t Offset, typename... Parents
           payload_decode_context Context = payload_decode_context::direct>
 consteval bool codec_group_encodes_one_item(payload_context<Context> = {}) {
     constexpr auto size = std::tuple_size_v<Tuple>;
-    if constexpr (size <= Offset || (size - Offset > 1U && !Self::options::wrap_groups)) {
+    if constexpr (size <= Offset) {
         return false;
     } else if constexpr (size - Offset == 1U && Context == payload_decode_context::header) {
         return codec_payload_encodes_one_item<Self, group_field_t<Tuple, Offset>, Parents...>(payload_context<Context>{});

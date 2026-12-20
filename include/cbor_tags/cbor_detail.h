@@ -521,7 +521,7 @@ template <typename Tuple> constexpr auto tuple_references(Tuple &value) {
 
 // Implicit wrapping counts payload fields only. An explicit wrap_as_array
 // always supplies its own header, including for zero or one field.
-template <typename Options> constexpr bool group_has_array_header(std::size_t count) { return count > 1 && Options::wrap_groups; }
+constexpr bool group_has_array_header(std::size_t count) { return count > 1; }
 
 template <typename Record> inline constexpr bool aggregate_has_tag_field = IsTag<Record> && !HasInlineTag<Record>;
 

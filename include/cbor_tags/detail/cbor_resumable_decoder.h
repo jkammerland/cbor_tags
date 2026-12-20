@@ -846,23 +846,20 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         if constexpr (count == 0) {
             const auto status = co_await available();
             co_return status == status_code::success ? status_code::unexpected_group_size : status;
-        } else if constexpr (group_has_array_header<Options>(count)) {
+        } else if constexpr (group_has_array_header(count)) {
             resume_group_header header{count};
             const auto          status = co_await retry(header);
             if (status != status_code::success)
                 co_return status;
             co_return co_await arguments(std::move(values));
         } else {
-            const auto status = co_await header_item(std::get<0>(values));
-            if (status != status_code::success)
-                co_return status;
-            co_return co_await arguments(detail::tuple_tail(values));
+            co_return co_await header_item(std::get<0>(values));
         }
     }
 
     template <typename Tuple> resumable<status_code> group(Tuple values, bool force = false) {
         constexpr auto count = std::tuple_size_v<std::remove_cvref_t<Tuple>>;
-        if (force || group_has_array_header<Options>(count)) {
+        if (force || group_has_array_header(count)) {
             auto       header = as_array{count};
             const auto status = co_await retry(header);
             if (status != status_code::success)

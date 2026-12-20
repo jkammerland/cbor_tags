@@ -1365,15 +1365,14 @@ TEST_SUITE("roundtrip/resumable") {
         CHECK(actual == std::vector<int>{99, 1, 24});
     }
 
-    TEST_CASE("unwrapped group options remain effective through suspended variadic operations") {
-        using unwrapped_options = Options<default_expected>;
-        const resumable_message expected{"unwrapped", {1, 24, 65536}};
-        std::vector<std::byte>  bytes;
-        REQUIRE(make_encoder_with_options<unwrapped_options>(bytes)(expected));
+    TEST_CASE("a suspended record retains its array header with explicit options") {
+        const resumable_message expected{"group", {1, 24, 65536}};
+        const auto              bytes = ordinary_bytes(expected);
+
         input_chunks      storage;
         auto              source = make_input_source(storage);
         resumable_message actual;
-        auto              operation = make_resumable_decoder_with_options<unwrapped_options>(source)(actual);
+        auto              operation = make_resumable_decoder_with_options<Options<default_expected>>(source)(actual);
 
         for (std::size_t index = 0; index < bytes.size(); ++index) {
             storage.emplace_back(std::span<const std::byte>{bytes}.subspan(index, 1));

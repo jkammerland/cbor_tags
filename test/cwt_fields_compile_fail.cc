@@ -17,6 +17,16 @@ template <typename Self> struct generic_wrapper {
     template <HasValues T> void encode(const T &) { static_cast<Self &>(*this).encode(1U); }
 };
 
+#if defined(CWT_FIELDS_NAMED_EMPTY_ENCODER) || defined(CWT_FIELDS_NAMED_EMPTY_DECODER)
+// Let Boost.PFR resolve the field name so only the empty member is invalid.
+namespace named_field_test {
+struct empty {};
+struct record {
+    empty member;
+};
+} // namespace named_field_test
+#endif
+
 int main() {
 #if defined(CWT_FIELDS_EMPTY_ENCODER) || defined(CWT_FIELDS_EMPTY_DECODER)
     struct empty {
@@ -25,11 +35,8 @@ int main() {
     struct empty {};
     std::optional<empty> value{std::in_place};
 #elif defined(CWT_FIELDS_NAMED_EMPTY_ENCODER) || defined(CWT_FIELDS_NAMED_EMPTY_DECODER)
-    struct empty {};
-    struct record {
-        empty member;
-    } object;
-    auto value = as_named_map{object};
+    named_field_test::record object;
+    auto                     value = as_named_map{object};
 #elif defined(CWT_FIELDS_ARRAY_HEADER_ENCODER) || defined(CWT_FIELDS_ARRAY_HEADER_DECODER)
     as_array value{1};
 #elif defined(CWT_FIELDS_ARRAY_RANGE_TAG_ENCODER)

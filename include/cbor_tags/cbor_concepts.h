@@ -32,12 +32,11 @@ enum class major_type : std::uint8_t {
     Simple          = 7
 };
 
-/** Options supplying the result type and group wrapping policy for an encoder or decoder. */
+/** Options supplying the result type for an encoder or decoder. */
 template <typename T>
 concept IsOptions = requires(T) {
     typename T::is_options;
     typename T::return_type;
-    { T::wrap_groups } -> std::convertible_to<bool>;
 };
 
 template <typename T>
@@ -689,20 +688,27 @@ template <typename... T> constexpr bool contains_signed_integer = (... || IsSign
 template <typename... T> constexpr bool contains_unsigned       = (... || IsUnsigned<unwrap_type_t<T>>);
 template <typename... T> constexpr bool contains_negative       = (... || IsNegative<unwrap_type_t<T>>);
 
+namespace detail {
+
+// Keep the generic lambdas out of base clauses for MSVC 2022.
+template <IsVariant T> consteval bool variant_has_signed_integer() {
+    return with_variant_alternatives<T>([]<typename... Ts>() { return contains_signed_integer<Ts...>; });
+}
+
+template <IsVariant T> consteval bool variant_has_unsigned_or_negative() {
+    return with_variant_alternatives<T>([]<typename... Ts>() { return contains_unsigned<Ts...> || contains_negative<Ts...>; });
+}
+
+} // namespace detail
+
 template <typename T> struct variant_contains_integer : std::false_type {};
 
-template <typename T>
-    requires IsVariant<T>
-struct variant_contains_integer<T>
-    : std::bool_constant<detail::with_variant_alternatives<T>([]<typename... Ts>() { return contains_signed_integer<Ts...>; })> {};
+template <IsVariant T> struct variant_contains_integer<T> : std::bool_constant<detail::variant_has_signed_integer<T>()> {};
 
 template <typename T> struct variant_contains_unsigned_or_negative : std::false_type {};
 
-template <typename T>
-    requires IsVariant<T>
-struct variant_contains_unsigned_or_negative<T> : std::bool_constant<detail::with_variant_alternatives<T>([]<typename... Ts>() {
-    return contains_unsigned<Ts...> || contains_negative<Ts...>;
-})> {};
+template <IsVariant T>
+struct variant_contains_unsigned_or_negative<T> : std::bool_constant<detail::variant_has_unsigned_or_negative<T>()> {};
 
 template <typename T>
 concept IsVariantWithSignedInteger = IsVariant<T> && variant_contains_integer<T>::value;

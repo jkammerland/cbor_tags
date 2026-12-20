@@ -51,6 +51,31 @@ template <typename Self> struct empty_item_codec : codec::base<Self> {
     }
 };
 
+// Preserve the installed mixin's original Self, including its constraints.
+template <typename Self, unsigned Value> struct configured_encoder {
+    auto encode(const empty_item &)
+        requires std::derived_from<Self, configured_encoder>
+    {
+        return static_cast<Self &>(*this).encode(Value);
+    }
+
+    auto write_value() { return static_cast<Self &>(*this)(Value); }
+
+    // The core array overload hides this identical signature.
+    template <IsArray T> void encode(const T &) { static_cast<Self &>(*this).encode(Value); }
+};
+
+// Looking up a member customization can instantiate its deduced return type.
+struct uses_codec_helper {
+    template <typename Encoder> auto encode(Encoder &enc) const { return enc.write_value(); }
+};
+
+template <typename Self> using configured = configured_encoder<Self, 7>;
+using configured_output                   = decltype(make_encoder<configured>(std::declval<std::vector<std::byte> &>()));
+static_assert(detail::BoundEncoderOverride<configured_output, const empty_item &>);
+static_assert(!detail::BoundEncoderOverride<configured_output, const std::vector<empty_item> &>);
+static_assert(!detail::BoundEncoderOverride<configured_output, const uses_codec_helper &>);
+
 template <typename T> void check_empty_wire(T &value, const std::vector<std::byte> &wire) {
     std::vector<std::byte> bytes;
     auto                   enc = make_encoder(bytes);
@@ -70,19 +95,16 @@ template <typename T> void check_count_wire(const std::vector<std::byte> &wire, 
     CHECK(dec.tell() == wire.end());
 }
 
-template <typename T> void check_compact_pair_wire(const std::vector<std::byte> &wire) {
-    using compact_options = Options<default_expected>;
-    static_assert(!compact_options::wrap_groups);
-
+template <typename T> void check_pair_wire(const std::vector<std::byte> &wire) {
     std::vector<T>         value{{1, 2}};
     std::vector<std::byte> bytes;
-    encoder<decltype(bytes), compact_options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder, cbor_variant_encoder>
-        enc{bytes};
-    REQUIRE(enc(value));
+    const auto             count = make_encoder_with_options<Options<return_byte_count>>(bytes)(value);
+    REQUIRE(count);
+    CHECK_EQ(*count, wire.size());
     CHECK(bytes == wire);
 
     std::vector<T> decoded;
-    auto           dec = make_decoder_with_options<compact_options>(wire);
+    auto           dec = make_decoder_with_options<Options<default_expected>>(wire);
     REQUIRE(dec(decoded));
     REQUIRE_EQ(decoded.size(), 1U);
     CHECK_EQ(decoded.front().first, 1U);
@@ -93,9 +115,10 @@ template <typename T> void check_compact_pair_wire(const std::vector<std::byte> 
 } // namespace
 
 TEST_SUITE("cbor_wire/container_item_shape") {
-    TEST_CASE("compact multi-field groups remain available inside containers") {
-        check_compact_pair_wire<pair_item>({std::byte{0x81}, std::byte{0x01}, std::byte{0x02}});
-        check_compact_pair_wire<tagged_pair_item>({std::byte{0x81}, std::byte{0xD8}, std::byte{0x2A}, std::byte{0x01}, std::byte{0x02}});
+    TEST_CASE("multi-field groups occupy one array item inside containers") {
+        check_pair_wire<pair_item>({std::byte{0x81}, std::byte{0x82}, std::byte{0x01}, std::byte{0x02}});
+        check_pair_wire<tagged_pair_item>(
+            {std::byte{0x81}, std::byte{0xD8}, std::byte{0x2A}, std::byte{0x82}, std::byte{0x01}, std::byte{0x02}});
     }
 
     TEST_CASE("only zero-input iterations require a bound") {
@@ -112,8 +135,7 @@ TEST_SUITE("cbor_wire/container_item_shape") {
         CHECK_EQ(result.error(), status_code::incomplete);
         CHECK(map.empty());
 
-        // Headers and wrapped empty groups consume bytes without satisfying
-        // the stronger complete-item rule removed from this PR.
+        // Each iteration consumes the group header, even with zero-width members.
         const std::vector<std::byte> array_wire{std::byte{0x83}, std::byte{0x80}, std::byte{0x80}, std::byte{0x80}};
         check_count_wire<std::deque<as_array_any>>(array_wire, 3);
         check_count_wire<std::deque<std::tuple<empty_item, empty_item>>>(

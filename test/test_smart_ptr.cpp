@@ -125,6 +125,13 @@ struct single_field_record {
     std::uint64_t value{};
 };
 
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+// Boost.PFR needs external linkage to look up field names on MSVC.
+struct optional_pointer_record {
+    std::optional<std::tuple<std::unique_ptr<int>>> item;
+};
+#endif
+
 struct mutable_nullable_member {
     std::optional<int> item;
 };
@@ -867,9 +874,8 @@ TEST_CASE("unique pointer null checks respect a customized aggregate wire type")
 
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
 TEST_CASE("optional named fields distinguish omitted labels from empty pointers inside tuples") {
-    struct record {
-        std::optional<std::tuple<std::unique_ptr<int>>> item;
-    };
+    using record = smart_ptr_test::optional_pointer_record;
+
     record sent;
     sent.item.emplace();
 

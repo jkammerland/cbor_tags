@@ -696,7 +696,7 @@ template <typename T> std::string cddl_type_expr(CDDLContext &context, cddl::opt
                       "non-const, non-void, and non-array");
         static_assert(std::default_initializable<element_type>,
                       "CDDL smart pointer support requires default-initializable pointee types because pointer decode constructs T");
-        static_assert(smart_ptr::detail::encodes_one_cbor_item<default_options, element_type>(),
+        static_assert(smart_ptr::detail::encodes_one_cbor_item<element_type>(),
                       "CDDL smart pointer pointee must encode exactly one CBOR item");
         if constexpr (IsSharedPointer<value_type>) {
             return text::format("null / #6.28({}) / #6.29(uint)", parenthesize_choice(cddl_type_expr<element_type>(context, options)));

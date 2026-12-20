@@ -39,7 +39,7 @@ template <typename Self> struct narrow : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
 
-#if defined(CBOR_RETRY_STATIC_ENCODE)
+#if defined(CBOR_RETRY_STATIC_ENCODE) || defined(CBOR_RETRY_STATIC_WINNER_ENCODE)
     static void encode(const rectangle &) {}
 #elif defined(CBOR_RETRY_WEAK_TEMPORARY)
     // Only the const lvalue would select the declared wide codec.
@@ -54,9 +54,13 @@ template <typename Self> struct narrow : codec::base<Self> {
 #else
     using info_type = std::byte;
 #endif
+#if defined(CBOR_RETRY_STATIC_WINNER_DECODE)
+    static status_code decode(rectangle &, major_type, info_type) { return status_code::incomplete; }
+#else
     status_code decode(rectangle &value, major_type major, info_type info) {
         return static_cast<Self &>(*this).decode(value.side, major, info);
     }
+#endif
 };
 
 // A direct call passes a const header. An optional has already read its
@@ -106,11 +110,12 @@ int main() {
     auto encoder   = make_resumable_encoder<wide, narrow>(bytes);
     auto operation = encoder(square{1000});
     return operation.done() ? 0 : 1;
-#elif defined(CBOR_RETRY_WEAK_ENCODE) || defined(CBOR_RETRY_CORE_CONVERSION)
+#elif defined(CBOR_RETRY_WEAK_ENCODE) || defined(CBOR_RETRY_CORE_CONVERSION) || defined(CBOR_RETRY_STATIC_WINNER_ENCODE)
     auto encoder   = make_resumable_encoder<wide, narrow>(bytes);
     auto operation = encoder(source);
     return operation.done() ? 0 : 1;
-#elif defined(CBOR_RETRY_WEAK_DECODE) || defined(CBOR_RETRY_STATIC_DIRECT) || defined(CBOR_RETRY_RVALUE_INFO)
+#elif defined(CBOR_RETRY_WEAK_DECODE) || defined(CBOR_RETRY_STATIC_DIRECT) || defined(CBOR_RETRY_RVALUE_INFO) ||                           \
+    defined(CBOR_RETRY_STATIC_WINNER_DECODE)
     square value{0};
     auto   decoder   = make_resumable_decoder<narrow, wide>(bytes);
     auto   operation = decoder(value);

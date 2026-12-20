@@ -361,12 +361,11 @@ std::shared_ptr<int>                 primitive;
 std::shared_ptr<std::vector<int>>    array;
 std::shared_ptr<tagged_record>       tagged_item;
 std::shared_ptr<one_field_struct>    one_item_struct;
-std::shared_ptr<multi_field_struct>  array_wrapped_struct; // default options
+std::shared_ptr<multi_field_struct>  array_wrapped_struct;
 ```
 
-An empty aggregate encodes no item and is rejected. A multi-field aggregate is
-also rejected when group wrapping is disabled, because it would encode several
-items under one tag 28.
+An empty aggregate encodes no item and is rejected. A multi-field record
+uses an array. Each field must supply a complete item.
 
 `std::unique_ptr<simple>` is rejected because `simple{22}` and an empty unique
 pointer both encode as CBOR `null`; decoding cannot distinguish them. A shared

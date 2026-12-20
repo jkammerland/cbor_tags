@@ -139,19 +139,19 @@ TEST_SUITE("roundtrip/message") {
         CHECK_EQ(narrow.error().code, status_code::no_match_for_uint_on_buffer);
     }
 
-    TEST_CASE("message options can encode and decode a group of consecutive items") {
-        using unwrapped = Options<default_expected>;
+    TEST_CASE("a group encoded with only a return type decodes with the default options") {
         const record source{42, {"ready"}};
-        const auto   encoded = encode_to_bytes(source, unwrapped{});
+        const auto   encoded = encode_to_bytes(source, Options<default_expected>{});
         REQUIRE(encoded);
 
-        const auto exact = decode_exact<record>(*encoded, unwrapped{});
+        const auto exact = decode_exact<record>(*encoded);
         REQUIRE(exact);
         CHECK_EQ(*exact, source);
 
-        const auto wrapped = decode_exact<record>(*encoded);
-        REQUIRE_FALSE(wrapped);
-        CHECK_EQ(wrapped.error().code, status_code::no_match_for_array_on_buffer);
+        const auto prefix = decode_prefix<record>(*encoded, byte_count_options{});
+        REQUIRE(prefix);
+        CHECK_EQ(prefix->value, source);
+        CHECK_EQ(prefix->bytes_consumed, encoded->size());
     }
 
     TEST_CASE("message construction failures return status before decoding") {
