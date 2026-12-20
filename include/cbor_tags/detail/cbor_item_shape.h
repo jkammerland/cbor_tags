@@ -348,6 +348,13 @@ consteval bool codec_range_child_encodes_one_item(payload_context<Context>) {
     }
 }
 
+// A resumable traversal may supply a complete item through a hook, even for
+// a nested type with no fields. Keep that dispatch information during recursion.
+template <template <typename> typename HasHook> struct payload_hooks {};
+template <typename T, typename... Parents> inline constexpr bool payload_has_hook = false;
+template <typename T, template <typename> typename HasHook, typename... Parents>
+inline constexpr bool payload_has_hook<T, payload_hooks<HasHook>, Parents...> = HasHook<T>::value;
+
 template <typename Self, typename Wrapper, typename... Parents> consteval bool codec_explicit_range_encodes_items() {
     // Explicit bindings and forwarded range elements carry the actual reference.
     // Type-only children of groups, optionals and containers are read as const.
@@ -355,10 +362,13 @@ template <typename Self, typename Wrapper, typename... Parents> consteval bool c
     using range          = explicit_range_reference_t<argument &>;
     using element        = std::ranges::range_reference_t<range>;
     constexpr auto check = []<typename Argument>() {
-        if constexpr (EncoderArgumentOverride<Self, Argument>)
-            return true;
-        else
-            return codec_payload_encodes_one_item<Self, Argument, Parents...>();
+        // An ordinary overload may require a different sink. Probe it only
+        // when there is no resumable hook for this argument.
+        if constexpr (!payload_has_hook<Argument, Parents...>) {
+            if constexpr (!EncoderArgumentOverride<Self, Argument>)
+                return codec_payload_encodes_one_item<Self, Argument, Parents...>();
+        }
+        return true;
     };
 
     // The range encoder names each map entry before dispatching its two parts.
@@ -372,13 +382,6 @@ template <typename Self, typename Wrapper, typename... Parents> consteval bool c
         return check.template operator()<std::ranges::range_value_t<range> &&>();
     }
 }
-
-// A resumable traversal may supply a complete item through a hook, even for
-// a nested type with no fields. Keep that dispatch information during recursion.
-template <template <typename> typename HasHook> struct payload_hooks {};
-template <typename T, typename... Parents> inline constexpr bool payload_has_hook = false;
-template <typename T, template <typename> typename HasHook, typename... Parents>
-inline constexpr bool payload_has_hook<T, payload_hooks<HasHook>, Parents...> = HasHook<T>::value;
 
 template <typename Self, typename Object, typename... Parents> consteval bool codec_named_fields_encode_items() {
     using fields = std::remove_cvref_t<decltype(to_tuple(std::declval<Object &>()))>;
