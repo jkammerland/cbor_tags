@@ -87,6 +87,30 @@ TEST_CASE("to_tuple owns value members of rvalue aggregates") {
     CHECK_EQ(std::get<0>(copy), source.value);
 }
 
+TEST_CASE("to_tuple owns rvalue reference members of temporary aggregates") {
+    struct Record {
+        int &&value;
+    };
+
+    auto fields = to_tuple(Record{42});
+    static_assert(std::same_as<decltype(fields), std::tuple<int>>);
+    CHECK_EQ(std::get<0>(fields), 42);
+}
+
+TEST_CASE("to_tuple accepts addressable fields with a deleted address operator") {
+    struct Field {
+        int  value;
+        void operator&() const = delete;
+    };
+    struct Record {
+        Field field;
+    };
+
+    const Record record{{7}};
+    const auto   fields = to_tuple(record);
+    CHECK_EQ(std::addressof(std::get<0>(fields)), std::addressof(record.field));
+}
+
 TEST_CASE("to_tuple propagates exceptions from moving rvalue members") {
     struct ThrowingMove {
         ThrowingMove() = default;

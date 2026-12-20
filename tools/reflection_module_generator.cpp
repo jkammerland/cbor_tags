@@ -42,14 +42,8 @@ void generate_header(fmt::memory_buffer &out, const std::vector<std::pair<int, i
 namespace cbor::tags::detail {{
 constexpr size_t MAX_REFLECTION_MEMBERS = {0};
 
-template <typename T, typename... Fields>
-constexpr auto forward_fields(std::remove_reference_t<Fields> &...fields) noexcept {{
-    if constexpr (std::is_lvalue_reference_v<T>) {{
-        return std::tie(fields...);
-    }} else {{
-        return std::forward_as_tuple(std::forward<Fields>(fields)...);
-    }}
-}}
+// A const volatile lvalue reference cannot bind to a bit-field's temporary copy.
+template <typename... Fields> void addressable_fields(const volatile Fields &...);
 
 template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {{
     using type = std::decay_t<T>;
@@ -77,6 +71,7 @@ template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {{
 
         fmt::format_to(std::back_inserter(out), R"( else if constexpr (IsBracesContructible<type, {0}>) {{
         auto &[{1}] = object;
+        static_assert(requires {{ detail::addressable_fields({1}); }}, "Automatic reflection does not support bit-fields");
         return forward_fields<T, {2}>({1});
     }})",
                        fmt::join(probes, ", "), fmt::join(params, ", "), fmt::join(types, ", "));

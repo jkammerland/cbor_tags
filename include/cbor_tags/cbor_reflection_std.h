@@ -28,7 +28,8 @@ template <typename T, std::size_t I> consteval auto aggregate_member_name() { re
 
 template <typename T, std::size_t... Is> constexpr auto aggregate_fields_impl(T &&object, std::index_sequence<Is...>) noexcept {
     using type = std::remove_cvref_t<T>;
-    return std::forward_as_tuple(std::forward<T>(object).[:aggregate_member<type, Is>():]...);
+    static_assert((!std::meta::is_bit_field(aggregate_member<type, Is>()) && ...), "Automatic reflection does not support bit-fields");
+    return forward_fields<T, decltype(object.[:aggregate_member<type, Is>():])...>(object.[:aggregate_member<type, Is>():]...);
 }
 
 template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {

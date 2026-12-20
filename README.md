@@ -759,8 +759,12 @@ Supported aggregate members can be nested. All reflection backends expose the sa
 
 `to_tuple(record)` borrows the fields of an lvalue. Keep the record alive while
 using the tuple. Assigning through a mutable field updates the record.
-For a temporary or `std::move(record)`, the tuple owns the record’s value
-members. Each moves or copies into the tuple as its type allows.
+
+For a temporary or `std::move(record)`, the tuple owns the values of ordinary
+members and `T&&` members. The C++20 fallback and native reflection preserve
+`T&` and `const T&` members as references. Keep their referents alive while
+using the tuple. Boost.PFR moves or copies the referents into the tuple,
+which can move from an object referenced by a `T&` member.
 
 ```cpp
 struct A42 {
@@ -790,6 +794,10 @@ cmake --build build
 CMake generates the header in the build directory. Link to `cbor::tags` to use the selected range.
 With `CBOR_TAGS_INSTALL=ON`, the installed package uses the same range.
 The source headers retain the default `1:24` range.
+
+Use an explicit encoder and decoder for records containing bit-fields.
+The C++20 fallback and native reflection reject bit-fields. Boost.PFR cannot
+reliably detect them and may return references to temporary copies.
 
 The C++20 fallback does **not support fixed-size C array members**.
 Prefer `std::array` when you control the type.
