@@ -99,7 +99,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     /**
      * Retries an ordinary encode call, including nested customizations.
-     * Writes stay tentative until the complete call succeeds.
+     * Writes stay tentative until the complete call succeeds. Built-in ranges must be forward ranges.
      */
     template <typename T> resumable<status_code> retry(T &value) {
         require_retry<T>();
@@ -112,7 +112,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
   private:
     template <typename T> static consteval void require_retry() {
         static_assert(resumable_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>(),
-                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
+                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in. "
+                      "For retry(value), built-in ranges must model std::ranges::forward_range. Use encoder(range) for single-pass input");
     }
 
     // Other library code uses these through resumable_context_access

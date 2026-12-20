@@ -3,6 +3,7 @@
 #include "cbor_tags/detail/cbor_item_shape.h"
 
 #include <concepts>
+#include <ranges>
 #include <type_traits>
 
 namespace cbor::tags {
@@ -224,12 +225,16 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
     }
 
     template <typename Range, bool Map, typename... Parents> static consteval bool elements() {
-        using element = const std::remove_reference_t<std::ranges::range_reference_t<Range>> &;
-        if constexpr (Map) {
-            return allowed<std::remove_reference_t<decltype(pair_first(std::declval<element>()))>, false, Parents...>() &&
-                   allowed<std::remove_reference_t<decltype(pair_second(std::declval<element>()))>, false, Parents...>();
+        if constexpr (!std::ranges::forward_range<Range>) {
+            return false;
         } else {
-            return allowed<std::remove_reference_t<element>, false, Parents...>();
+            using element = const std::remove_reference_t<std::ranges::range_reference_t<Range>> &;
+            if constexpr (Map) {
+                return allowed<std::remove_reference_t<decltype(pair_first(std::declval<element>()))>, false, Parents...>() &&
+                       allowed<std::remove_reference_t<decltype(pair_second(std::declval<element>()))>, false, Parents...>();
+            } else {
+                return allowed<std::remove_reference_t<element>, false, Parents...>();
+            }
         }
     }
 
@@ -269,27 +274,39 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
             return fields<std::remove_cvref_t<decltype(std::declval<U>().values_)>, Parents..., visit>();
         } else if constexpr (IsNamedMapWrapper<U>) {
             return named_fields<named_map_value_t<U>, Parents..., visit>();
-        } else if constexpr (IsArrayRangeWrapper<U> || IsMapRangeWrapper<U>) {
-            using range   = decltype((std::declval<T &>().range_));
-            using element = std::ranges::range_reference_t<range>;
-            if constexpr (IsMapRangeWrapper<U>) {
-                return allowed<std::remove_reference_t<decltype(pair_first(std::declval<element &>()))>, false, Parents..., visit>() &&
-                       allowed<std::remove_reference_t<decltype(pair_second(std::declval<element &>()))>, false, Parents..., visit>();
-            } else if constexpr (CborRangeComponent<element>) {
-                return allowed<element &&, false, Parents..., visit>();
+        } else if constexpr (IsArrayRangeWrapper<U> || IsMapRangeWrapper<U> || IsStringRangeWrapper<U>) {
+            // Restarting the ordinary encoder rewinds only the output. Each
+            // input range must support another traversal from its beginning.
+            using range = explicit_range_reference_t<T &>;
+            if constexpr (!std::ranges::forward_range<range>) {
+                return false;
+            } else if constexpr (IsStringRangeWrapper<U>) {
+                return true;
             } else {
-                return allowed<std::ranges::range_value_t<range> &&, false, Parents..., visit>();
+                using element = std::ranges::range_reference_t<range>;
+                if constexpr (IsMapRangeWrapper<U>) {
+                    return allowed<std::remove_reference_t<decltype(pair_first(std::declval<element &>()))>, false, Parents..., visit>() &&
+                           allowed<std::remove_reference_t<decltype(pair_second(std::declval<element &>()))>, false, Parents..., visit>();
+                } else if constexpr (CborRangeComponent<element>) {
+                    return allowed<element &&, false, Parents..., visit>();
+                } else {
+                    return allowed<std::ranges::range_value_t<range> &&, false, Parents..., visit>();
+                }
             }
-        } else if constexpr (IsString<U> || IsStringRangeWrapper<U> || IsEncodedItemView<U> || IsAnyHeader<U> ||
-                             is_static_tag_t<U>::value || is_dynamic_tag_t<U>) {
-            // Payload bytes and headers are written without child codec dispatch.
+        } else if constexpr (IsAnyHeader<U> || is_static_tag_t<U>::value || is_dynamic_tag_t<U>) {
             return true;
+        } else if constexpr (IsEncodedItemView<U>) {
+            return std::ranges::forward_range<const typename U::range_type>;
+        } else if constexpr (IsString<U>) {
+            return std::ranges::forward_range<const U>;
         } else if constexpr (IsOptional<U>) {
             return allowed<const typename U::value_type, false, Parents..., visit>();
         } else if constexpr (IsVariant<U>) {
             return with_variant_alternatives<U>([]<typename... V>() { return (allowed<const V, false, Parents..., visit>() && ...); });
         } else if constexpr (IsArray<U> || IsMap<U>) {
-            return elements<const U, IsMap<U>, Parents..., visit>();
+            // Indefinite encoding iterates the borrowed container directly.
+            using range = std::conditional_t<CoreOnly, T, const U>;
+            return elements<range, IsMap<U>, Parents..., visit>();
         } else if constexpr (IsTaggedTuple<U>) {
             // Tagged tuples dispatch their first element through encode().
             using tag     = std::remove_reference_t<decltype(std::get<0>(std::declval<const U &>()))>;
