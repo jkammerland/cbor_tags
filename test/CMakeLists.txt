@@ -1382,7 +1382,7 @@ foreach(CASE WEAK_DECODE STATIC_DIRECT RVALUE_INFO)
     "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_${CASE})
 endforeach()
 
-foreach(CASE MEMBER_DECODE ADL MIXIN_DIRECT MIXIN_HEADER MIXIN_TAG ENUM_DIRECT ENUM_HEADER ENUM_MUTABLE_HEADER ENUM_HIDDEN PLAIN OBSERVER_DECODE VARIANT_OBSERVER VIEW_OVERRIDE)
+foreach(CASE MEMBER_DECODE ADL MIXIN_DIRECT MIXIN_HEADER MIXIN_TAG ENUM_DIRECT ENUM_FORWARD PLAIN_ENUM_FORWARD ENUM_HEADER ENUM_MUTABLE_HEADER ENUM_HIDDEN PLAIN OBSERVER_DECODE VARIANT_OBSERVER VIEW_OVERRIDE)
   add_resumable_retry_failure(${CASE} "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_${CASE})
 endforeach()
 add_resumable_retry_failure(MEMBER_ENCODE "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_MEMBER_ENCODE)

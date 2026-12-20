@@ -20,6 +20,7 @@ template <typename Decoder, typename Codec> struct decode_owner_probe : Decoder,
 
 struct core_payload_overload {};
 struct forwarding_payload_overload {};
+struct const_header_forwarder : forwarding_payload_overload {};
 
 // Mirror the encoder overload signatures that can contain reflected groups, using
 // a distinct return type only for unevaluated overload resolution. An exact
@@ -54,9 +55,10 @@ template <typename Self, typename Codec> struct payload_encoder_overload_probe :
 // unevaluated probe distinguishes built-in results from codec status codes.
 // Keep the original decoder type for class customizations and CRTP mixins.
 template <typename Decoder> struct decode_signature {
-    using target            = Decoder;
-    using result            = status_code;
-    using forwarding_result = status_code;
+    using target              = Decoder;
+    using result              = status_code;
+    using forwarding_result   = status_code;
+    using const_header_result = status_code;
 };
 
 template <typename Self, typename Codec> struct decoder_probe_options : default_options {
@@ -65,9 +67,10 @@ template <typename Self, typename Codec> struct decoder_probe_options : default_
 
 template <typename Buffer, typename Self, typename Codec, template <typename> typename... Mixins>
 struct decode_signature<decoder<Buffer, decoder_probe_options<Self, Codec>, Mixins...>> {
-    using target            = Self;
-    using result            = core_payload_overload;
-    using forwarding_result = forwarding_payload_overload;
+    using target              = Self;
+    using result              = core_payload_overload;
+    using forwarding_result   = forwarding_payload_overload;
+    using const_header_result = const_header_forwarder;
 };
 
 template <typename Self, typename Codec>
