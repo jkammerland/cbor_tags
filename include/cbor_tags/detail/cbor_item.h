@@ -383,6 +383,13 @@ template <std::size_t MaxDepth = 256> class cbor_item_skipper {
             return false;
         }
 
+        // A tag observer can suspend after the header but before its payload
+        // frame exists. Retry it before popping a completed parent.
+        if constexpr (!std::is_same_v<TagObserver, std::nullptr_t>) {
+            if (pending_tag_ && !finish_header(initial_depth, status, observe_tag))
+                return false;
+        }
+
         for (;;) {
             if (payload_left_ && !cbor_item_reader::advance_payload(cursor, end, payload_left_, status))
                 return false;
@@ -493,9 +500,11 @@ template <std::size_t MaxDepth = 256> class cbor_item_skipper {
             break;
         case major_type::Tag:
             if constexpr (!std::is_same_v<TagObserver, std::nullptr_t>) {
-                status = observe_tag(depth_, header_);
+                pending_tag_ = true;
+                status       = observe_tag(depth_, header_);
                 if (status != status_code::success)
                     return false;
+                pending_tag_ = false;
             }
             count = 1;
             break;
@@ -514,6 +523,7 @@ template <std::size_t MaxDepth = 256> class cbor_item_skipper {
     std::array<cbor_item_frame, MaxDepth> stack_{};
     std::size_t                           depth_{};
     bool                                  started_{};
+    bool                                  pending_tag_{};
     std::optional<major_type>             chunk_major_;
     cbor_item_header                      header_{};
     std::uint8_t                          argument_left_{};

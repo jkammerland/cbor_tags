@@ -1,5 +1,6 @@
 #include <array>
 #include <cbor_tags/cbor_resumable.h>
+#include <cbor_tags/cbor_segments.h>
 #include <cbor_tags/codec/shared_ptr.h>
 #include <cbor_tags/codec/typed_array.h>
 #include <cstdint>
@@ -248,6 +249,23 @@ template <typename Self> struct item_observer : codec::encoder_base<Self> {
     template <typename Iterator> void observe_encoded_cbor_item(Iterator, Iterator) { ++calls; }
 };
 
+// A segmented item has an ADL encoder. Authorizing that call must leave
+// the installed observer's own retry declaration independent.
+template <> struct cbor::tags::resumable_retry_traits<encoded_item_segments> {
+    static constexpr bool encode = true;
+};
+
+template <typename Self> struct span_observer : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+    using iterator = std::span<const std::byte>::iterator;
+
+    void observe_encoded_cbor_item(iterator, iterator) {}
+};
+
+template <typename Self> struct cbor::tags::resumable_retry_traits<encoded_item_view, span_observer<Self>> {
+    static constexpr bool encode = true;
+};
+
 template <typename Self> struct typed_tag_encoder : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
     std::size_t calls{};
@@ -443,6 +461,10 @@ int main() {
     replay<encoded_item_view> value{};
     auto                      factory   = make_resumable_encoder<item_observer>(bytes);
     auto                      operation = factory(value);
+#elif defined(CBOR_RETRY_SEGMENT_OBSERVER_ENCODE)
+    const replay value{*encode_item_segments(42)};
+    auto         factory   = make_resumable_encoder<item_observer>(bytes);
+    auto         operation = factory(value);
 #elif defined(CBOR_RETRY_TYPED_TAG_ENCODE)
     std::vector<std::uint8_t> value{1, 2};
     auto                      factory   = make_resumable_encoder<typed_tag_encoder, codec::typed_array>(bytes);
@@ -578,6 +600,24 @@ int main() {
     auto factory = make_resumable_decoder(bytes);
     factory(value);
 #else
+    // The span observer opts in for a matching view. It never observes
+    // the segmented iterator, which needs no declaration for this mixin.
+    {
+        std::vector<std::byte> input;
+        const auto             segments = encode_item_segments(7);
+        if (!segments || !make_encoder(input)(42))
+            return 22;
+
+        std::vector<std::byte> output;
+        auto                   encoder = make_resumable_encoder<span_observer>(output);
+        if (!encoder(replay{encoded_item_view{std::span{input}}}, replay{*segments}).result())
+            return 23;
+
+        int first{}, second{};
+        if (!make_decoder(output)(first, second) || first != 42 || second != 7)
+            return 24;
+    }
+
     // A one-field record and an explicit item sequence do not generate an
     // implicit array header, so the header codec needs no retry declaration.
     {

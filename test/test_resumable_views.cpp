@@ -7,11 +7,13 @@
 #include <cbor_tags/cbor_resumable.h>
 #include <cstdint>
 #include <deque>
+#include <iterator>
 #include <list>
 #include <map>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,6 +43,7 @@ template <typename Self> struct view_codec : codec::decoder_base<Self> {
 };
 
 std::vector<std::uint64_t>          rejected_tags;
+std::vector<std::uint64_t>          tag_attempts;
 std::vector<std::vector<std::byte>> observed_items;
 
 template <typename Self> struct observe_item : codec::encoder_base<Self> {
@@ -58,6 +61,21 @@ template <typename Self> struct reject_tag : codec::decoder_base<Self> {
     }
 };
 
+template <typename Self> struct defer_tag : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    status_code observe_decoded_cbor_tag(std::uint64_t tag) {
+        tag_attempts.push_back(tag);
+        if (tag == 1000 && !deferred) {
+            deferred = true;
+            return status_code::incomplete;
+        }
+        return status_code::success;
+    }
+
+    bool deferred{};
+};
+
 } // namespace raw_view_test
 
 namespace cbor::tags {
@@ -67,6 +85,10 @@ template <typename T, typename Self> struct resumable_retry_traits<T, raw_view_t
 
 // The first complete tag always ends the operation, so incomplete reads have no effects.
 template <typename T, typename Self> struct resumable_retry_traits<T, raw_view_test::reject_tag<Self>> {
+    static constexpr bool decode = true;
+};
+
+template <typename T, typename Self> struct resumable_retry_traits<T, raw_view_test::defer_tag<Self>> {
     static constexpr bool decode = true;
 };
 } // namespace cbor::tags
@@ -279,6 +301,8 @@ TEST_SUITE("cbor_wire/resumable") {
             auto                            encoder   = make_resumable_encoder<raw_view_test::observe_item>(chunks);
             auto                            operation = encoder(item);
             REQUIRE_FALSE(operation.done());
+            REQUIRE(raw_view_test::observed_items.size() == 1);
+            CHECK(raw_view_test::observed_items.front() == wire);
 
             chunks.emplace_back(std::span{output}.subspan(1));
             operation.resume();
@@ -289,6 +313,32 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(output == wire);
         REQUIRE(raw_view_test::observed_items.size() == 1);
         CHECK(raw_view_test::observed_items.front() == wire);
+    }
+
+    TEST_CASE("only observed raw items need a forward range for direct forwarding") {
+        using iterator = std::istreambuf_iterator<char>;
+        using range    = std::ranges::subrange<iterator, iterator, std::ranges::subrange_kind::sized>;
+        std::istringstream             input{"a!"};
+        basic_encoded_item_view<range> item{range{iterator{input}, iterator{}, 2U}};
+        std::vector<std::byte>         output;
+
+        SUBCASE("the observer leaves single-pass input untouched") {
+            auto encoder   = make_resumable_encoder<raw_view_test::observe_item>(output);
+            auto operation = encoder(item);
+            REQUIRE(operation.done());
+            CHECK(operation.result() == unexpected<status_code>{status_code::unsupported_operation});
+            CHECK(operation.committed_bytes() == 0);
+            CHECK(output.empty());
+            CHECK(input.peek() == 'a');
+        }
+
+        SUBCASE("forwarding alone can consume a single-pass source") {
+            auto encoder   = make_resumable_encoder(output);
+            auto operation = encoder(item);
+            REQUIRE(operation.done());
+            REQUIRE(operation.result());
+            CHECK(output == to_bytes("6121"));
+        }
     }
 
     TEST_CASE("encoded item views report a rejected tag exactly once") {
@@ -323,6 +373,31 @@ TEST_SUITE("cbor_wire/resumable") {
         SUBCASE("resumable decoder with one byte at a time") { check_resumable({}); }
 
         CHECK(raw_view_test::rejected_tags == std::vector<std::uint64_t>{1000});
+    }
+
+    TEST_CASE("an incomplete tag observer resumes before publishing a raw map") {
+        // The key's tag succeeds before its payload arrives. The value's tag
+        // defers once, with its payload still missing at the end of the map.
+        const auto             wire = to_bytes("a1c701d903e802");
+        std::vector<std::byte> input;
+        raw_view_test::tag_attempts.clear();
+
+        auto                                decoder = make_resumable_decoder<raw_view_test::defer_tag>(input);
+        decltype(decoder)::encoded_map_view view;
+        auto                                operation = decoder(view);
+        for (const auto byte : wire) {
+            REQUIRE_FALSE(operation.done());
+            CHECK(operation.committed_bytes() == 0);
+            CHECK(view.size() == 0);
+            input.push_back(byte);
+            operation.resume();
+        }
+
+        REQUIRE(operation.done());
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == wire.size());
+        CHECK(copy_bytes(view.bytes()) == wire);
+        CHECK(raw_view_test::tag_attempts == std::vector<std::uint64_t>{7, 1000, 1000});
     }
 
     TEST_CASE("raw views reject the wrong major before waiting for a length") {

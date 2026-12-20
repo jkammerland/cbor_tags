@@ -347,6 +347,12 @@ header or payload. Feeding one byte at a time takes linear scanning work
 in the item's size. Larger input chunks reduce the number of calls to
 `resume()`.
 
+The scanner calls tag observers as each tag header completes. Once they
+accept a tag, waiting for its payload does not repeat the notification.
+If an observer returns `status_code::incomplete`, the scanner retries
+that tag's observers on the next resume. Any other error stops the scan
+without assigning the view or committing its bytes.
+
 The decoder assigns the view and commits its bytes only when the item is
 complete. Keep the entire string or encoded item in retained storage until
 then and for as long as you use the view. If the item might exceed a bounded
@@ -849,9 +855,18 @@ support for the selected overload. For example, if a square derives from a
 rectangle and a rectangle derives from a shape, a declaration for the shape
 codec cannot authorize the rectangle codec. If the owner of a conversion
 cannot be identified, every viable codec must opt in.
+
 Tag observers also need a declaration because they can see a complete tag
 before the rest of the item arrives.
 Calling `retry(value)` from a hook uses the same declaration checks.
+
+When forwarding an encoded item, array, or map view with `encoder(view)`,
+the encoder calls each matching `observe_encoded_cbor_item` once before
+writing any bytes. With an observer, the view must support a second traversal
+through a `std::ranges::forward_range`. Without one, a single pass suffices.
+If a hook uses `encoder.retry(view)`, each attempt can repeat the
+notification, so every matching observer needs an encode declaration
+for the view type. This also applies to retries of `encoded_item_segments`.
 
 Built-in encoding checks the overloads reached through enums, container
 elements, variant alternatives, record fields, and implicit array headers.

@@ -746,6 +746,18 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
     template <typename T> resumable<status_code> raw_view(T &value) {
+        // Observe the complete item once, before the first payload write.
+        // Later windows resume only the remaining bytes.
+        if constexpr (ObservesEncodedItem<encoder_type, T>) {
+            auto observe = [this, &value] {
+                notify_encoded_view(encoder_, value);
+                return status_code::success;
+            };
+            const auto status = write_once(observe);
+            if (status != status_code::success)
+                co_return status;
+        }
+
         auto bytes = value.bytes();
         co_return co_await payload(bytes);
     }

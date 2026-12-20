@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cbor_tags/cbor_raw_views.h"
 #include "cbor_tags/detail/cbor_item_shape.h"
 
 #include <concepts>
@@ -165,7 +166,8 @@ template <typename Transcoder, typename T, typename... Codecs> consteval bool re
 }
 
 template <typename Transcoder, typename Argument, typename Codec> consteval bool resumable_codec_encode_retry_allowed() {
-    return (!encoder_selects_codec<Transcoder, Argument, Codec>() && !RetryEncodeObserver<Codec>) ||
+    return (!encoder_selects_codec<Transcoder, Argument, Codec>() && !RetryEncodeObserver<Codec> &&
+            !ObservesEncodedItem<Codec, Argument>) ||
            resumable_retry_declared<Argument, Codec, true>();
 }
 
