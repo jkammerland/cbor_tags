@@ -601,8 +601,11 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
     // Named maps resume per entry, like positional records. The rules mirror
     // the ordinary encode_named_map.
+    template <typename T> struct has_encode_hook : std::bool_constant<hooked<T>()> {};
+
     template <typename Object> resumable<status_code> named_map(Object &object) {
         using object_type = std::remove_cvref_t<Object>;
+        check_named_field_items<encoder_type, object_type, payload_hooks<has_encode_hook>>();
         static_assert(named_fixed_member_keys_are_unique<object_type>(),
                       "as_named_map fixed field names must be unique after flattening as_named_group members");
         static_assert(named_flattened_extension_count<object_type>() <= 1U,

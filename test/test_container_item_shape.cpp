@@ -1,6 +1,7 @@
 #include <array>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_resumable.h>
 #include <cbor_tags/codec/shared_ptr.h>
 #include <cstddef>
 #include <cstdint>
@@ -116,7 +117,61 @@ template <typename T> void check_pair_wire(const std::vector<std::byte> &wire) {
 
 } // namespace
 
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+namespace named_shape_test {
+struct record {
+    unsigned   id;
+    empty_item value;
+};
+
+struct hook_item {
+    template <typename Encoder> resumable<status_code> resumable_encode(Encoder &enc) const { return enc(nullptr); }
+    template <typename Decoder> resumable<status_code> resumable_decode(Decoder &dec) {
+        std::nullptr_t value{};
+        co_return co_await dec(value);
+    }
+};
+struct hook_record {
+    unsigned  id;
+    hook_item value;
+};
+} // namespace named_shape_test
+#endif
+
 TEST_SUITE("cbor_wire/container_item_shape") {
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+    TEST_CASE("named maps require exactly one item from the selected field codec") {
+        std::vector<std::byte>         bytes;
+        const named_shape_test::record source{9, {}};
+        REQUIRE(make_encoder<empty_item_codec>(bytes)(as_named_map{source}));
+        named_shape_test::record result{};
+        REQUIRE(make_decoder<empty_item_codec>(bytes)(as_named_map{result}));
+        CHECK_EQ(result.id, 9U);
+
+        REQUIRE_FALSE(bytes.empty());
+        bytes.pop_back();
+        const auto truncated = make_decoder<empty_item_codec>(bytes)(as_named_map{result});
+        REQUIRE_FALSE(truncated);
+        CHECK_EQ(truncated.error(), status_code::incomplete);
+    }
+
+    TEST_CASE("named map field validation honors resumable hooks") {
+        std::vector<std::byte>        bytes;
+        named_shape_test::hook_record source{9, {}};
+        auto                          enc     = make_resumable_encoder(bytes);
+        auto                          encoded = enc(as_named_map{source});
+        REQUIRE(encoded.done());
+        REQUIRE(encoded.result());
+
+        named_shape_test::hook_record result{};
+        auto                          dec     = make_resumable_decoder(bytes);
+        auto                          decoded = dec(as_named_map{result});
+        REQUIRE(decoded.done());
+        REQUIRE(decoded.result());
+        CHECK_EQ(result.id, 9U);
+    }
+#endif
+
     TEST_CASE("a shareable header alone never completes a reference table entry") {
         const std::vector<std::byte>       bytes{std::byte{0xd8}, std::byte{0x1c}};
         smart_ptr::shared_ptr_decode_scope table;

@@ -943,6 +943,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     // The rules mirror the ordinary decode_named_map.
     template <typename Object> resumable<status_code> named_map(Object &object) {
         using object_type = std::remove_cvref_t<Object>;
+        check_named_field_items<decoder_type, object_type, payload_hooks<has_decode_hook>>();
         static_assert(named_fixed_member_keys_are_unique<object_type>(),
                       "as_named_map fixed field names must be unique after flattening as_named_group members");
         static_assert(named_flattened_extension_count<object_type>() <= 1U,

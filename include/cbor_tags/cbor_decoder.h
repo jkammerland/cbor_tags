@@ -960,6 +960,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     template <typename U> constexpr decode_result decode([[maybe_unused]] as_named_map<U> value) {
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
+        detail::check_named_field_items<self_t, U>();
         return detail::decode_named_map(*this, value.value_);
 #else
         static_assert(always_false<std::remove_cvref_t<U>>::value,

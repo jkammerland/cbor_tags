@@ -1165,6 +1165,17 @@ add_bounded_fixed_string_compile_fail_test(
   CBOR_TAGS_BOUNDED_FIXED_TEXT_SPAN)
 
 if(CBOR_TAGS_USE_STD_REFLECTION OR CBOR_TAGS_USE_BOOST_PFR_NAMES)
+  foreach(OPERATION IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE)
+    string(TOLOWER "named_map_zero_item_${OPERATION}_compile_fails" TEST_NAME)
+    add_executable(${TEST_NAME} EXCLUDE_FROM_ALL named_map_zero_item_compile_fail.cc)
+    target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+    target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_${OPERATION})
+    add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+      "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+      "-DPASS_REGEX=as_named_map field values must encode exactly one CBOR item"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  endforeach()
+
   function(add_named_map_duplicate_keys_compile_fail_test TEST_NAME COMPILE_DEFINITION)
     add_executable(${TEST_NAME} EXCLUDE_FROM_ALL named_map_duplicate_keys_compile_fail.cc)
     target_compile_definitions(${TEST_NAME} PRIVATE ${COMPILE_DEFINITION})
