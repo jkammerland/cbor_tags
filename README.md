@@ -70,8 +70,9 @@ Work through the [numbered examples](examples/README.md) for a gradual introduct
 
 ### Install and link
 
-With an [installed package](#-installation), use this `CMakeLists.txt` beside
-`main.cpp`:
+Use the source tree containing this README for the quick start.
+[Install the full CMake package](#install-a-cmake-package), then save this
+`CMakeLists.txt` beside `main.cpp`.
 
 ```cmake
 cmake_minimum_required(VERSION 3.25)
@@ -82,14 +83,15 @@ target_compile_features(cbor_message PRIVATE cxx_std_20)
 target_link_libraries(cbor_message PRIVATE cbor::tags)
 ```
 
-Configure with `cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/install`,
-then build with `cmake --build build`. The [installation guide](#-installation)
-also covers FetchContent, Conan, and vcpkg.
+After saving both files, configure with
+`cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/install` and build with
+`cmake --build build`. The [FetchContent project](#-installation) builds
+the same `main.cpp` directly against the source tree.
 
 ### Tagged record round trip
 
-A tagged record gives an application message one CBOR item. Save this as
-`main.cpp`:
+Save the following program as `main.cpp`. It encodes a tagged record as
+one CBOR item and checks that decoding recovers the original message.
 
 ```cpp
 #include <cbor_tags/cbor_message.h>
@@ -444,6 +446,11 @@ int main() {
     return 0;
 }
 ```
+
+For mixed scalar inputs, decode into `variant_t<decltype(buffer)>`. Unsigned
+integers select `positive`, negative integers select `negative`, and string
+views borrow from the input. With contiguous input the variant also accepts
+`as_array_any`, `as_map_any` and `as_tag_any`. Read the children separately.
 
 Use `walk_item` (below) to check legal break placement, map key/value pairing,
 string chunk types, and nesting limits. A header decode succeeds when the
@@ -1080,26 +1087,23 @@ The full `cbor::tags` target includes diagnostic output and CDDL generation.
 For C++20 encoding and decoding without fmt or nameof, set
 `CBOR_TAGS_CORE_ONLY=ON` and link to `cbor::core`.
 
+To build the [quick start](#-quick-start) with FetchContent, put the source
+tree containing this README in a `cbor_tags/` subdirectory of your application.
+Save the following `CMakeLists.txt` alongside the application's `main.cpp`.
 CMake checks for installed packages before downloading missing dependencies.
-Set `CBOR_TAGS_OFFLINE=ON` to require installed packages when adding a local
-source tree. To fetch the full library with CMake, use FetchContent.
+Set `CBOR_TAGS_OFFLINE=ON` at configure time to require installed dependencies.
 
 ```cmake
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+cmake_minimum_required(VERSION 3.25)
+project(cbor_message LANGUAGES CXX)
 
 include(FetchContent)
-
-FetchContent_Declare(
-  cbor_tags
-  GIT_REPOSITORY https://github.com/jkammerland/cbor_tags.git
-  GIT_TAG v0.29.0 # or a newer release/commit for newer extension features
-)
-
+FetchContent_Declare(cbor_tags SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cbor_tags")
 FetchContent_MakeAvailable(cbor_tags)
 
-add_executable(my_target main.cpp)
-target_link_libraries(my_target PRIVATE cbor::tags)
+add_executable(cbor_message main.cpp)
+target_compile_features(cbor_message PRIVATE cxx_std_20)
+target_link_libraries(cbor_message PRIVATE cbor::tags)
 ```
 
 ### Release Artifacts
@@ -1124,8 +1128,8 @@ target_link_libraries(my_target PRIVATE cbor::tags)
 
 To use `find_package(cbor_tags REQUIRED)`, install the library first. Installation
 requires CMake 3.25 or newer and, for the default C++20 build, the CMake
-packages for fmt and nameof. To install offline, extract the source archive
-and run the following commands in its root directory. Set `CMAKE_PREFIX_PATH`
+packages for fmt and nameof. To install offline, run these commands from the
+root of the checkout or extracted source archive. Set `CMAKE_PREFIX_PATH`
 to the dependency installation prefix if it is outside CMake's search paths.
 
 ```bash
@@ -1202,15 +1206,21 @@ add_executable(my_target main.cpp)
 target_link_libraries(my_target PRIVATE cbor::core)
 ```
 
-For diagnostic output, CDDL generation or the CWT targets, use the full
-installation. The default package lookup loads all configured dependencies.
+For diagnostic output, CDDL generation or the CWT targets, request the
+`tags` component. A full installation also provides it when you omit the
+component list.
 
 ```cmake
-find_package(cbor_tags REQUIRED)
+find_package(cbor_tags CONFIG REQUIRED COMPONENTS tags)
 
 add_executable(my_target main.cpp)
 target_link_libraries(my_target PRIVATE cbor::tags)
 ```
+
+If your application can use either target, request
+`find_package(cbor_tags CONFIG REQUIRED COMPONENTS core OPTIONAL_COMPONENTS tags)`.
+This imports `cbor::core` when only the core dependencies are available.
+Check `cbor_tags_tags_FOUND` before linking to `cbor::tags`.
 
 Point `CMAKE_PREFIX_PATH` at the installation prefix containing the package
 config. The extracted source tree alone has no `cbor_tagsConfig.cmake`.

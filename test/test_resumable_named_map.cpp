@@ -58,6 +58,24 @@ bool same_extended(const named_extended &lhs, const named_extended &rhs) {
     return lhs.id == rhs.id && lhs.extra.value_ == rhs.extra.value_;
 }
 
+struct named_sensor {
+    int id{};
+};
+
+template <typename Self> struct sensor_key : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    resumable<status_code> resumable_decode(std::string &key) {
+        std::string alias;
+        auto        text   = as_tstr_sink([&](std::string_view piece) { alias.append(piece); });
+        const auto  status = co_await static_cast<Self &>(*this)(text);
+        if (status == status_code::success)
+            key = alias == "sensor" ? "id" : alias;
+
+        co_return status;
+    }
+};
+
 // What a wire has to give at every input split: the value in sent, or the
 // status when there is no value. The ordinary decoder has to give the same
 template <typename T, typename Equal>
@@ -222,6 +240,32 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE(operation.done());
         REQUIRE_FALSE(operation.result());
         CHECK(operation.result().error() == status_code::unexpected_group_size);
+    }
+
+    TEST_CASE("a resumable key hook can accept names longer than the fixed field") {
+        // Both maps contain {"sensor": 7}. The hook translates "sensor" to "id".
+        for (std::string_view hex : {"a16673656e736f7207", "bf6673656e736f7207ff"}) {
+            CAPTURE(hex);
+            const auto wire = to_bytes(hex);
+            for (std::size_t split = 0; split <= wire.size(); ++split) {
+                CAPTURE(split);
+                input_chunks storage{std::span{wire}.first(split)};
+                named_sensor actual;
+                auto         decoder   = make_resumable_decoder<sensor_key>(storage);
+                auto         operation = decoder(as_named_map{actual});
+
+                if (split != wire.size()) {
+                    REQUIRE_FALSE(operation.done());
+                    storage.emplace_back(std::span{wire}.subspan(split));
+                    operation.resume();
+                }
+
+                REQUIRE(operation.done());
+                REQUIRE(operation.result());
+                CHECK(*operation.result() == wire.size());
+                CHECK(actual.id == 7);
+            }
+        }
     }
 
     TEST_CASE("named maps encode per entry with the ordinary bytes at every output split") {

@@ -102,8 +102,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
      * Writes stay tentative until the complete call succeeds.
      */
     template <typename T> resumable<status_code> retry(T &value) {
-        static_assert(resumable_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>(),
-                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
+        require_retry<T>();
         return attempt([this, &value] {
             const auto result = encoder_(value);
             return result ? status_code::success : result.error();
@@ -111,6 +110,11 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
   private:
+    template <typename T> static consteval void require_retry() {
+        static_assert(resumable_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>(),
+                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
+    }
+
     // Other library code uses these through resumable_context_access
     Source &source() noexcept { return source_; }
 
@@ -295,8 +299,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     // The calling frame owns this argument across each retry. A declared
     // rvalue overload is responsible for preserving it on incomplete output.
     template <typename T> resumable<status_code> retry_temporary(T &value) {
-        static_assert(resumable_rvalue_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>() && observers_declared<T>(),
-                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
+        require_retry<T &&>();
         return attempt([this, &value] {
             const auto result = encoder_(std::move(value));
             return result ? status_code::success : result.error();
@@ -486,14 +489,16 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                       "an installed codec without the codec base defines encode for this type, an ordinary encoder would "
                       "call it and this one writes the value itself, derive the codec from cbor::tags::codec::encoder_base<Self>");
 
+        // A whole ordinary call can select an rvalue overload through a conversion
+        // even when the exact overload probe did not find a codec.
         if constexpr (has_mixin<T>())
             return mixin(value);
         else if constexpr (hook != explicit_hook_type::none)
             return explicit_hook<hook>(value);
-        else if constexpr (Temporary && has_codec<T &&>())
+        else if constexpr (Temporary && (has_codec<T &&>() || written_in_one_piece<ordinary_argument>()))
             return retry_temporary(value);
         else if constexpr (written_in_one_piece<ordinary_argument>())
-            return retry(static_cast<ordinary_argument &>(value));
+            return retry(value);
         else if constexpr (IsAnyBoundedSizeWrapper<U>) {
             if constexpr (IsBoundedSizeWrapper<U>)
                 return bounded(value.value(), U::min_size, U::max_size);

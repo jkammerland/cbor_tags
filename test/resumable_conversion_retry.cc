@@ -41,6 +41,9 @@ template <typename Self> struct narrow : codec::base<Self> {
 
 #if defined(CBOR_RETRY_STATIC_ENCODE)
     static void encode(const rectangle &) {}
+#elif defined(CBOR_RETRY_WEAK_TEMPORARY)
+    // Only the const lvalue would select the declared wide codec.
+    void encode(rectangle &&value) { static_cast<Self &>(*this).encode(value.side); }
 #else
     void encode(const rectangle &value) { static_cast<Self &>(*this).encode(value.side); }
 #endif
@@ -78,7 +81,8 @@ template <typename Self> struct resumable_retry_traits<unsigned, header_choice<S
     static constexpr bool decode = true;
 };
 
-#if defined(CBOR_RETRY_WEAK_ENCODE) || defined(CBOR_RETRY_CORE_CONVERSION) || defined(CBOR_RETRY_WEAK_DECODE)
+#if defined(CBOR_RETRY_WEAK_ENCODE) || defined(CBOR_RETRY_CORE_CONVERSION) || defined(CBOR_RETRY_WEAK_DECODE) ||                           \
+    defined(CBOR_RETRY_WEAK_TEMPORARY)
 template <typename Self> struct resumable_retry_traits<square, wide<Self>> {
     static constexpr bool encode = true;
     static constexpr bool decode = true;
@@ -98,7 +102,11 @@ int main() {
     if (!make_encoder(bytes)(source.side))
         return 1;
 
-#if defined(CBOR_RETRY_WEAK_ENCODE) || defined(CBOR_RETRY_CORE_CONVERSION)
+#if defined(CBOR_RETRY_WEAK_TEMPORARY)
+    auto encoder   = make_resumable_encoder<wide, narrow>(bytes);
+    auto operation = encoder(square{1000});
+    return operation.done() ? 0 : 1;
+#elif defined(CBOR_RETRY_WEAK_ENCODE) || defined(CBOR_RETRY_CORE_CONVERSION)
     auto encoder   = make_resumable_encoder<wide, narrow>(bytes);
     auto operation = encoder(source);
     return operation.done() ? 0 : 1;

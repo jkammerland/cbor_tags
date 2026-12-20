@@ -55,6 +55,9 @@ int main() {
 | Decode failure | Terminal; the reader and already-decoded fields are not rolled back. |
 | Borrowed text | Keep the input buffer alive and unchanged. |
 
-The field group references its variables; keep them alive too. Owning destinations support noncontiguous input.
+Keep the referenced variables alive while using the field group. Owning destinations support noncontiguous input.
 
-Values use the selected codecs and ordinary encode/decode customizations; see [custom headers](cwt_headers.md) for a complete application type.
+Each present field must encode and decode exactly one CBOR item. This rule
+applies to the underlying type of an optional field. An empty aggregate needs
+a codec or an ordinary encode/decode customization that supplies that item.
+See [custom headers](cwt_headers.md) for a complete application type.

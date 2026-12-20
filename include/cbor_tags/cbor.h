@@ -4,6 +4,7 @@
 
 // Float 16, c++23 has std::float16_t from <stdfloat> maybe, for now use float16_t below
 #include "cbor_tags/cbor_concepts.h"
+#include "cbor_tags/cbor_integer.h"
 #include "cbor_tags/cbor_ranges.h"
 #include "cbor_tags/cbor_raw_views.h"
 #include "cbor_tags/cbor_simple.h"
@@ -453,12 +454,12 @@ struct tstr_view : std::ranges::view_interface<tstr_view<R>> {
     constexpr auto view() const { return std::ranges::subrange(begin(), end()); }
 };
 
-using variant_contiguous = std::variant<std::uint64_t, std::int64_t, std::span<const std::byte>, std::string_view, binary_array_view,
-                                        binary_map_view, binary_tag_view, float16_t, float, double, bool, std::nullptr_t>;
+// Strings borrow their payload. Array, map and tag headers leave the children for the next call.
+using variant_contiguous = std::variant<positive, negative, std::span<const std::byte>, std::string_view, as_array_any, as_map_any,
+                                        as_tag_any, float16_t, float, double, bool, std::nullptr_t>;
 
 template <typename R>
-using variant_ranges =
-    std::variant<std::uint64_t, std::int64_t, bstr_view<R>, tstr_view<R>, float16_t, float, double, bool, std::nullptr_t>;
+using variant_ranges = std::variant<positive, negative, bstr_view<R>, tstr_view<R>, float16_t, float, double, bool, std::nullptr_t>;
 
 template <typename T> using subrange  = std::ranges::subrange<typename detail::iterator_type<T>::type>;
 template <typename T> using variant_t = std::conditional_t<IsContiguous<T>, variant_contiguous, variant_ranges<subrange<T>>>;

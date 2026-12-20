@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cbor_tags/cbor_message.h>
 #include <cbor_tags/codec/unique_ptr.h>
+#include <cbor_tags/cwt/cwt.h>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -50,6 +51,22 @@ static_assert(!CanDecodeExact<configured, bytes &> && !CanDecodePrefix<configure
 static_assert(!CanDecodeExact<const unsigned, bytes &> && !CanDecodePrefix<unsigned &, bytes &>);
 
 TEST_SUITE("roundtrip/message") {
+
+    TEST_CASE("claims select the CWT codec once with either message helper") {
+        cwt::claims_set claims{.issuer = "station"};
+        const auto      implicit       = encode_to_bytes(claims);
+        const auto      explicit_codec = encode_to_bytes<codec::cwt>(claims);
+        const auto      qualified      = cwt::encode_to_bytes(claims);
+        REQUIRE(implicit);
+        REQUIRE(explicit_codec);
+        REQUIRE(qualified);
+
+        for (const auto *bytes : {&*implicit, &*explicit_codec, &*qualified}) {
+            const auto decoded = decode_exact<cwt::claims_set, codec::cwt>(*bytes);
+            REQUIRE(decoded);
+            CHECK(decoded->issuer == claims.issuer);
+        }
+    }
 
     TEST_CASE("message helpers return independent owning records from contiguous and non-contiguous input") {
         const record source{42, {"ready", "", "ok"}};

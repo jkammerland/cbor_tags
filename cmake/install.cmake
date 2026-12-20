@@ -24,21 +24,21 @@ if(CBOR_TAGS_USE_BOOST_PFR_NAMES)
   string(APPEND CBOR_TAGS_CORE_DEPENDENCIES "find_dependency(Boost 1.84 CONFIG)\n")
 endif()
 if(CBOR_TAGS_DEBUG AND NOT CBOR_TAGS_STL_ONLY)
-  string(APPEND CBOR_TAGS_CORE_DEPENDENCIES "find_dependency(fmt CONFIG)\n")
+  string(APPEND CBOR_TAGS_CORE_DEPENDENCIES "_cbor_tags_dependency(fmt fmt::fmt ${CBOR_TAGS_FMT_MIN_VERSION} CONFIG)\n")
 endif()
 
 set(CBOR_TAGS_DEPENDENCIES "")
 if(NOT CBOR_TAGS_STL_ONLY AND NOT CBOR_TAGS_CORE_ONLY)
   if(NOT CBOR_TAGS_DEBUG)
-    string(APPEND CBOR_TAGS_DEPENDENCIES "find_dependency(fmt CONFIG)\n")
+    string(APPEND CBOR_TAGS_DEPENDENCIES "_cbor_tags_dependency(fmt fmt::fmt ${CBOR_TAGS_FMT_MIN_VERSION} CONFIG)\n")
   endif()
-  string(APPEND CBOR_TAGS_DEPENDENCIES "find_dependency(nameof CONFIG)\n")
+  string(APPEND CBOR_TAGS_DEPENDENCIES "_cbor_tags_dependency(nameof nameof::nameof ${CBOR_TAGS_NAMEOF_MIN_VERSION} CONFIG)\n")
 endif()
 if(CBOR_TAGS_USE_MAGIC_ENUM_NAMES)
-  string(APPEND CBOR_TAGS_DEPENDENCIES "find_dependency(magic_enum 0.9.7 CONFIG)\n")
+  string(APPEND CBOR_TAGS_DEPENDENCIES "_cbor_tags_dependency(magic_enum magic_enum::magic_enum \"\" 0.9.7 CONFIG)\n")
 endif()
 if(TARGET cbor_tags_cwt_openssl)
-  string(APPEND CBOR_TAGS_DEPENDENCIES "find_dependency(OpenSSL COMPONENTS Crypto)\n")
+  string(APPEND CBOR_TAGS_DEPENDENCIES "_cbor_tags_dependency(OpenSSL OpenSSL::Crypto \"\" COMPONENTS Crypto)\n")
 endif()
 
 # Release builds use the helper from the signed immutable v7.1.0 release.
@@ -59,7 +59,7 @@ if(CBOR_TAGS_ENABLE_CPACK OR CBOR_TAGS_ENABLE_SBOM)
   endif()
 
   target_install_package(
-    ${CBOR_TAGS_PACKAGE_TARGET} NAMESPACE cbor:: EXPORT_NAME cbor_tags
+    ${CBOR_TAGS_PACKAGE_TARGET} NAMESPACE cbor:: EXPORT_NAME cbor_tags ARCH_INDEPENDENT
     CONFIG_TEMPLATE "${CMAKE_CURRENT_LIST_DIR}/cbor_tagsConfig.cmake.in"
     ADDITIONAL_TARGETS ${CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS})
   # A parent project may defer generation until our dependency variables
@@ -82,6 +82,6 @@ configure_package_config_file(
   INSTALL_DESTINATION "${CBOR_TAGS_CONFIG_DIR}")
 write_basic_package_version_file(
   "${PROJECT_BINARY_DIR}/cbor_tagsConfigVersion.cmake"
-  COMPATIBILITY SameMajorVersion)
+  COMPATIBILITY SameMajorVersion ARCH_INDEPENDENT)
 install(FILES "${PROJECT_BINARY_DIR}/cbor_tagsConfig.cmake" "${PROJECT_BINARY_DIR}/cbor_tagsConfigVersion.cmake"
         DESTINATION "${CBOR_TAGS_CONFIG_DIR}" COMPONENT Development)

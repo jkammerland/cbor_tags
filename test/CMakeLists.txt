@@ -407,7 +407,15 @@ foreach(STORAGE IN ITEMS OWNED VIEW)
     set_tests_properties(${TEST_NAME} PROPERTIES LABELS "cwt;compile-fail")
   endforeach()
 endforeach()
-foreach(CASE IN ITEMS DUPLICATE TEMPORARY BOOLEAN MISSING_ENCODER MISSING_DECODER)
+foreach(CASE IN ITEMS DUPLICATE TEMPORARY BOOLEAN MISSING_ENCODER MISSING_DECODER
+                      EMPTY_ENCODER EMPTY_DECODER OPTIONAL_EMPTY_ENCODER OPTIONAL_EMPTY_DECODER
+                      NAMED_EMPTY_ENCODER NAMED_EMPTY_DECODER
+                      ARRAY_RANGE_TAG_ENCODER MAP_RANGE_TAG_KEY_ENCODER MAP_RANGE_TAG_VALUE_ENCODER
+                      WRAPPED_EMPTY_GENERIC_ENCODER NESTED_RANGE_TAG_ENCODER
+                      ARRAY_HEADER_ENCODER ARRAY_HEADER_DECODER WRAPPED_EMPTY_ENCODER WRAPPED_EMPTY_DECODER)
+  if(CASE MATCHES "^NAMED_" AND NOT CBOR_TAGS_USE_STD_REFLECTION AND NOT CBOR_TAGS_USE_BOOST_PFR_NAMES)
+    continue()
+  endif()
   string(TOLOWER "cwt_fields_${CASE}_compile_fails" TEST_NAME)
   add_executable(${TEST_NAME} EXCLUDE_FROM_ALL cwt_fields_compile_fail.cc)
   target_compile_definitions(${TEST_NAME} PRIVATE CWT_FIELDS_${CASE})
@@ -416,6 +424,8 @@ foreach(CASE IN ITEMS DUPLICATE TEMPORARY BOOLEAN MISSING_ENCODER MISSING_DECODE
     set(DIAGNOSTIC "CWT fields require unique labels")
   elseif(CASE MATCHES "MISSING")
     set(DIAGNOSTIC "CWT fields require codec::cwt")
+  elseif(CASE MATCHES "EMPTY|ARRAY_HEADER|RANGE_TAG")
+    set(DIAGNOSTIC "CWT field value must (encode|decode) exactly one CBOR item")
   else()
     # MSVC inserts "overloaded" in the no-matching-function diagnostic.
     set(DIAGNOSTIC "no matching (overloaded )?function")
@@ -930,6 +940,26 @@ add_test(
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
+foreach(SHAPE IN ITEMS AGGREGATE TUPLE OPTIONAL)
+  foreach(OPERATION IN ITEMS ENCODE DECODE CDDL)
+    string(TOLOWER "smart_ptr_transparent_null_${SHAPE}_${OPERATION}_compile_fails" TEST_NAME)
+    if(SHAPE STREQUAL "OPTIONAL")
+      set(DIAGNOSTIC "both empty states use CBOR null")
+    else()
+      set(DIAGNOSTIC "also has a CBOR null state")
+    endif()
+    add_smart_ptr_cddl_compile_fail_test(${TEST_NAME} smart_ptr_transparent_null_compile_fail.cc "${DIAGNOSTIC}")
+    target_compile_definitions(${TEST_NAME} PRIVATE SMART_PTR_${SHAPE} SMART_PTR_${OPERATION})
+  endforeach()
+endforeach()
+
+foreach(OPERATION IN ITEMS DECODE CDDL)
+  string(TOLOWER "smart_ptr_transparent_null_variant_${OPERATION}_compile_fails" TEST_NAME)
+  add_smart_ptr_cddl_compile_fail_test(${TEST_NAME} smart_ptr_transparent_null_compile_fail.cc
+                                      "[Pp]ointer variant alternatives overlap on the CBOR wire")
+  target_compile_definitions(${TEST_NAME} PRIVATE SMART_PTR_VARIANT SMART_PTR_${OPERATION})
+endforeach()
+
 add_executable(smart_ptr_optional_pointer_compile_fails EXCLUDE_FROM_ALL smart_ptr_optional_pointer_compile_fail.cc)
 target_link_libraries(smart_ptr_optional_pointer_compile_fails PRIVATE cbor::tags)
 add_test(
@@ -1371,7 +1401,7 @@ endfunction()
 add_executable(resumable_conversion_retry resumable_conversion_retry.cc)
 target_link_libraries(resumable_conversion_retry PRIVATE cbor::tags)
 add_test(NAME resumable_conversion_retry COMMAND resumable_conversion_retry)
-foreach(CASE WEAK_ENCODE CORE_CONVERSION)
+foreach(CASE WEAK_ENCODE WEAK_TEMPORARY CORE_CONVERSION)
   add_resumable_retry_failure_from(resumable_conversion_retry.cc ${CASE}
     "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
 endforeach()
@@ -1395,7 +1425,7 @@ add_resumable_retry_failure(BASE_CLASS_OBSERVED_ENCODE "retrying an encode custo
 add_resumable_retry_failure(BASE_CLASS_OBSERVED_DECODE "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_BASE_CLASS_DECODE CBOR_RETRY_DECLARED_OBSERVER)
 
 # Built-in delegation cannot authorize a nested custom encoder.
-foreach(CASE MUTABLE_ENCODE BOUNDED_ENCODE TAGGED_TUPLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE ENUM_TEMPORARY_ENCODE)
+foreach(CASE MUTABLE_ENCODE BOUNDED_ENCODE TAGGED_TUPLE_ENCODE ENUM_ENCODE ENUM_HIDDEN_ENCODE ENUM_TEMPORARY_ENCODE TYPED_TAG_ENCODE)
   add_resumable_retry_failure(${CASE} "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
 endforeach()
 

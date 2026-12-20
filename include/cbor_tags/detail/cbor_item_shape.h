@@ -1,12 +1,14 @@
 #pragma once
 
 #include "cbor_tags/cbor.h"
+#include "cbor_tags/cbor_ranges.h"
 #include "cbor_tags/cbor_reflection.h"
 #include "cbor_tags/detail/cbor_codec_fwd.h"
 #include "cbor_tags/detail/cbor_payload_overload.h"
 #include "cbor_tags/detail/cbor_variant_traits.h"
 
 #include <cstddef>
+#include <ranges>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -24,6 +26,10 @@ template <typename Self> struct codec_payload_mixin_customization;
 // A viable conversion alone does not mean a mixin wins against the core overload.
 template <typename Encoder, typename Argument>
 concept CanEncodeArgument = requires(Encoder &encoder) { encoder.encode(std::declval<Argument>()); };
+
+// A static winner needs no implicit object, even if a core conversion is viable.
+template <typename Encoder, typename Argument>
+concept SelectsStaticEncode = requires { Encoder::encode(std::declval<Argument>()); };
 
 // A codec base supplies the encode name without instantiating an unused deduced
 // return type. Plain mixins must have a viable encode before the probe imports it.
@@ -46,16 +52,51 @@ template <typename Buffer, IsOptions Options, template <typename> typename... Co
 struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
     using self_type = encoder<Buffer, Options, Codecs...>;
 
-    template <typename T, typename Codec> static consteval bool accepts_codec() {
-        if constexpr (std::is_void_v<T> || !std::is_base_of_v<codec::encoder_base<self_type>, Codec>) {
+    template <typename Argument, typename Codec> static consteval bool accepts_argument() {
+        if constexpr (!std::is_base_of_v<codec::encoder_base<self_type>, Codec>) {
             return false;
         } else {
-            return encoder_selects_codec<self_type, const T &, Codec>();
+            return encoder_selects_codec<self_type, Argument, Codec>();
         }
     }
 
-    template <typename T> static consteval bool accepts() { return (accepts_codec<T, Codecs<self_type>>() || ...); }
+    template <typename T> static consteval bool accepts() {
+        if constexpr (std::is_void_v<T>)
+            return false;
+        else
+            return (accepts_argument<const T &, Codecs<self_type>>() || ...);
+    }
+
+    // Only the winning application overload owns an item's representation.
+    // Probe the full overload set so a generic mixin cannot hide a more
+    // specific built-in wrapper that still needs its children checked.
+    template <typename Argument> static consteval bool selects_argument() {
+        if constexpr (SelectsStaticEncode<self_type, Argument>)
+            return true;
+        else if constexpr (!CanEncodeArgument<self_type, Argument>)
+            return false;
+        else {
+            constexpr auto selected = []<typename Codec> {
+                if constexpr (std::same_as<Codec, cbor_header_encoder<self_type>> ||
+                              std::same_as<Codec, cbor_indefinite_encoder<self_type>> ||
+                              std::same_as<Codec, cbor_optional_encoder<self_type>> || std::same_as<Codec, cbor_variant_encoder<self_type>>)
+                    return false;
+                else
+                    return !CanEncodeArgument<encode_owner_probe<self_type, Codec>, Argument>;
+            };
+            return (selected.template operator()<Codecs<self_type>>() || ...);
+        }
+    }
 };
+
+template <typename Self, typename Argument>
+concept EncoderArgumentOverride =
+    !std::is_void_v<Self> && !payload_is_decoder<Self> && codec_payload_mixin_customization<Self>::template selects_argument<Argument>();
+
+// A pointer or field binding can expose a mutable object through a const wrapper.
+// Ordinary reflected members are encoded by const reference.
+template <typename Self, typename Argument>
+concept BoundEncoderOverride = std::is_lvalue_reference_v<Argument> && EncoderArgumentOverride<Self, Argument>;
 
 // These probes check whether a call is well formed. Ordinary overload selection
 // also considers the competing core decoder overloads.
@@ -218,13 +259,18 @@ template <typename Self, typename T, payload_decode_context Context> consteval b
 // After a header or tag, item dispatch can return to a codec's first byte.
 // Keep this separate from the exact-form probes used to select an overload.
 template <typename Self, typename T, payload_decode_context Context> consteval bool codec_payload_has_item_customization() {
-    if constexpr (codec_payload_has_customization<Self, T, Context>()) {
-        return true;
-    } else if constexpr (payload_is_decoder<Self> &&
-                         (Context == payload_decode_context::header || Context == payload_decode_context::tag)) {
-        return codec_payload_mixin_customization<Self>::template accepts<T, payload_decode_context::direct>();
-    } else {
+    using dispatch = codec_payload_mixin_customization<Self>;
+    if constexpr (std::is_void_v<T>) {
         return false;
+    } else if constexpr (payload_is_decoder<Self>) {
+        if constexpr (IsClassWithDecodingOverload<Self, T> || dispatch::template selects_codec<T, Context>())
+            return true;
+        else if constexpr (Context == payload_decode_context::header || Context == payload_decode_context::tag)
+            return dispatch::template starts_on_first_byte<T>();
+        else
+            return false;
+    } else {
+        return IsClassWithEncodingOverload<Self, T> || dispatch::template selects_argument<const T &>();
     }
 }
 
@@ -268,6 +314,9 @@ template <typename Self, typename T, template <typename> typename HasHook> const
     }
 }
 
+// Group encoders read const fields even when a reflected tuple holds references.
+template <typename Tuple, std::size_t Index> using group_field_t = std::remove_cvref_t<std::tuple_element_t<Index, Tuple>>;
+
 template <typename Self, typename Tuple, std::size_t Offset, typename... Parents,
           payload_decode_context Context = payload_decode_context::direct>
 consteval bool codec_group_encodes_one_item(payload_context<Context> = {}) {
@@ -275,10 +324,10 @@ consteval bool codec_group_encodes_one_item(payload_context<Context> = {}) {
     if constexpr (size <= Offset || (size - Offset > 1U && !Self::options::wrap_groups)) {
         return false;
     } else if constexpr (size - Offset == 1U && Context == payload_decode_context::header) {
-        return codec_payload_encodes_one_item<Self, std::tuple_element_t<Offset, Tuple>, Parents...>(payload_context<Context>{});
+        return codec_payload_encodes_one_item<Self, group_field_t<Tuple, Offset>, Parents...>(payload_context<Context>{});
     } else {
         return []<std::size_t... Is>(std::index_sequence<Is...>) {
-            return (codec_payload_encodes_one_item<Self, std::tuple_element_t<Offset + Is, Tuple>, Parents...>() && ...);
+            return (codec_payload_encodes_one_item<Self, group_field_t<Tuple, Offset + Is>, Parents...>() && ...);
         }(std::make_index_sequence<size - Offset>{});
     }
 }
@@ -296,6 +345,55 @@ consteval bool codec_range_child_encodes_one_item(payload_context<Context>) {
     }
 }
 
+template <typename Self, typename Wrapper, typename... Parents> consteval bool codec_explicit_range_encodes_items() {
+    // Explicit bindings and forwarded range elements carry the actual reference.
+    // Type-only children of groups, optionals and containers are read as const.
+    using argument       = std::conditional_t<std::is_reference_v<Wrapper>, Wrapper, const Wrapper &>;
+    using range          = explicit_range_reference_t<argument &>;
+    using element        = std::ranges::range_reference_t<range>;
+    constexpr auto check = []<typename Argument>() {
+        if constexpr (EncoderArgumentOverride<Self, Argument>)
+            return true;
+        else
+            return codec_payload_encodes_one_item<Self, Argument, Parents...>();
+    };
+
+    // The range encoder names each map entry before dispatching its two parts.
+    // Arrays forward the element, materializing a value only for a proxy.
+    if constexpr (IsMapRangeWrapper<Wrapper>) {
+        return check.template operator()<decltype(pair_first(std::declval<element &>()))>() &&
+               check.template operator()<decltype(pair_second(std::declval<element &>()))>();
+    } else if constexpr (CborRangeComponent<element>) {
+        return check.template operator()<element &&>();
+    } else {
+        return check.template operator()<std::ranges::range_value_t<range> &&>();
+    }
+}
+
+template <typename Self, typename Object, typename... Parents> consteval bool codec_named_fields_encode_items() {
+    using fields = std::remove_cvref_t<decltype(to_tuple(std::declval<Object &>()))>;
+
+    // Groups and extensions contribute entries directly to the enclosing map.
+    // Check each value with the codec selected for that value.
+    constexpr auto check_field = []<typename Field>() {
+        if constexpr (IsNamedGroupWrapper<Field>) {
+            return codec_named_fields_encode_items<Self, named_group_value_t<Field>, Parents...>();
+        } else if constexpr (IsNamedExtensionWrapper<Field>) {
+            using extension = named_extension_value_t<Field>;
+            return codec_payload_encodes_one_item<Self, typename extension::mapped_type, Parents...>();
+        } else if constexpr (IsOptional<Field>) {
+            // Presence is determined by the key. A present value reads its own header.
+            return codec_payload_encodes_one_item<Self, typename Field::value_type, Parents...>();
+        } else {
+            return codec_payload_encodes_one_item<Self, Field, Parents...>();
+        }
+    };
+
+    return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+        return (check_field.template operator()<std::remove_cvref_t<std::tuple_element_t<Is, fields>>>() && ...);
+    }(std::make_index_sequence<std::tuple_size_v<fields>>{});
+}
+
 template <typename Self, typename T, typename... Parents, payload_decode_context Context, bool CoreOnly>
 consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::bool_constant<CoreOnly>) {
     using type                       = std::remove_cvref_t<T>;
@@ -307,11 +405,18 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
         // Only a revisit through the same dispatch route is already checked.
         // Runtime recursion and resource policy remain caller-owned.
         return true;
-    } else if constexpr (IsAnyHeader<type> || is_static_tag_t<type>::value || is_dynamic_tag_t<type>) {
+    } else if constexpr (IsAnyHeader<type> || std::same_as<type, as_array> || std::same_as<type, as_map> || IsIndefiniteBreak<type> ||
+                         is_static_tag_t<type>::value || is_dynamic_tag_t<type>) {
         return false;
     } else if constexpr (!CoreOnly && codec_payload_has_item_customization<Self, type, Context>()) {
         // Application customizations own the item selected on this route.
         return true;
+    } else if constexpr (IsNamedMapWrapper<type>) {
+        return codec_named_fields_encode_items<Self, named_map_value_t<type>, Parents..., visit>();
+    } else if constexpr (is_wrap_as_array<type>) {
+        // An explicit array supplies its own header, including for zero fields.
+        using fields = std::remove_cvref_t<decltype(std::declval<type>().values_)>;
+        return std::tuple_size_v<fields> == 0U || codec_group_encodes_one_item<Self, fields, 0, Parents..., visit>();
     } else if constexpr (IsOptional<type>) {
         return codec_payload_encodes_one_item<Self, typename type::value_type, Parents..., visit>(
             payload_context<payload_decode_context::header>{});
@@ -340,6 +445,8 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
                         std::bool_constant < payload_is_decoder<Self> && IsVariant < Ts >> {}) &&
                     ...);
         });
+    } else if constexpr (IsArrayRangeWrapper<type> || IsMapRangeWrapper<type>) {
+        return codec_explicit_range_encodes_items<Self, T, Parents..., visit>();
     } else if constexpr (IsMap<type> && HasMapTypes<type>) {
         return codec_range_child_encodes_one_item<Self, typename type::key_type, false, Parents..., visit>(payload_context<Context>{}) &&
                codec_range_child_encodes_one_item<Self, typename type::mapped_type, false, Parents..., visit>(payload_context<Context>{});

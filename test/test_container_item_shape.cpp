@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -140,6 +141,25 @@ TEST_SUITE("cbor_wire/container_item_shape") {
         REQUIRE_FALSE(result);
         CHECK_EQ(result.error(), status_code::incomplete);
         CHECK(missing.empty());
+    }
+
+    TEST_CASE("zero-width children in reservable containers need no trailing bytes") {
+        using bounded_vector = max_size<std::vector<empty_item>, 2>;
+        for (const auto &wire : {std::vector{std::byte{0x82}}, std::vector{std::byte{0x82}, std::byte{1}, std::byte{2}}}) {
+            bounded_vector value;
+            auto           dec = make_decoder(wire);
+            REQUIRE(dec(value));
+            CHECK_EQ(value.value().size(), 2U);
+            CHECK_EQ(dec.byte_offset(), 1U);
+        }
+
+        // Each integer key consumes a byte, while its mapped value consumes none.
+        const std::vector<std::byte>             wire{std::byte{0xa1}, std::byte{1}};
+        std::unordered_map<unsigned, empty_item> map;
+        auto                                     dec = make_decoder(wire);
+        REQUIRE(dec(map));
+        CHECK(map.contains(1U));
+        CHECK(dec.tell() == wire.end());
     }
 
     TEST_CASE("explicit count bounds permit zero-byte entries and reject excess counts") {

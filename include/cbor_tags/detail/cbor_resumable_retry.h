@@ -156,10 +156,6 @@ template <typename Transcoder, typename Argument, typename Codec> consteval bool
            resumable_retry_declared<Argument, Codec, true>();
 }
 
-// A static winner needs no implicit object, even if a core conversion is viable.
-template <typename Encoder, typename Argument>
-concept SelectsStaticEncode = requires { Encoder::encode(std::declval<Argument>()); };
-
 // The encoder a resumable one is made of, without the installed codecs
 template <typename Transcoder> struct encoder_without_codecs;
 
@@ -175,9 +171,9 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
     // Whether the encoder writes the type by itself. When it does not, the call
     // that compiles ends in an installed codec: one that takes a base class of
     // the type, or something the type converts to
-    template <typename U> static consteval bool written_without_codecs() {
+    template <typename Argument> static consteval bool written_without_codecs() {
         using core = typename encoder_without_codecs<Transcoder>::type;
-        return requires(core &encoder, const U &value) { encoder.encode(value); };
+        return CanEncodeArgument<core, Argument>;
     }
 
     template <typename Object, typename... Parents> static consteval bool named_fields() {
@@ -302,7 +298,7 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
             return (
                 (CanEncodeArgument<encode_owner_probe<Transcoder, Codecs>, argument_type> || resumable_retry_declared<T, Codecs, true>()) &&
                 ...);
-        } else if constexpr (written_without_codecs<U>() && !SelectsStaticEncode<Transcoder, argument_type>) {
+        } else if constexpr (written_without_codecs<argument_type>() && !SelectsStaticEncode<Transcoder, argument_type>) {
             return true;
         } else {
             return (CanEncodeArgument<Codecs, argument_type> || ...) &&

@@ -32,22 +32,17 @@ concept SmartPointer = cbor::tags::detail::IsSmartPointer<T>;
 
 template <SmartPointer Pointer> using pointer_element_t = cbor::tags::detail::smart_pointer_element_t<Pointer>;
 
-template <typename T> inline constexpr bool known_null_wire_v = cbor::tags::detail::has_known_null_wire_v<T>;
+template <typename T, typename Self = void> inline constexpr bool known_null_wire_v = cbor::tags::detail::has_known_null_wire_v<T, Self>;
 
 template <typename T> inline constexpr char graph_type_token{};
 template <typename T> constexpr const void *graph_type_id() noexcept { return &graph_type_token<std::remove_cvref_t<T>>; }
 
 template <typename Options, typename T> consteval bool encodes_one_cbor_item();
 
-template <typename T, bool = IsAggregate<std::remove_cvref_t<T>>> struct pointer_tuple {
-    using type = std::remove_cvref_t<T>;
-};
-
-template <typename T> struct pointer_tuple<T, true> {
-    using type = std::remove_cvref_t<decltype(to_tuple(std::declval<std::remove_cvref_t<T> &>()))>;
-};
-
-template <typename T> using pointer_tuple_t = typename pointer_tuple<T>::type;
+using cbor::tags::detail::pointer_group_member_t;
+using cbor::tags::detail::pointer_group_members;
+using cbor::tags::detail::pointer_tuple_t;
+using cbor::tags::detail::TransparentPointerGroup;
 
 template <typename Options, typename Tuple, std::size_t Offset, std::size_t... Is>
 consteval bool tuple_members_encode_one_item(std::index_sequence<Is...>) {
@@ -161,30 +156,38 @@ template <typename T> inline constexpr bool contains_decodable_unique_pointer_v 
 template <typename T> inline constexpr bool contains_shared_pointer_v           = contains_shared_pointer<T>();
 template <typename T> inline constexpr bool contains_decodable_shared_pointer_v = contains_shared_pointer<T>();
 
-template <bool AllowUnique, bool AllowShared, typename T> consteval bool has_pointer_null_wire() {
-    using type = std::remove_cvref_t<T>;
+template <bool AllowUnique, bool AllowShared, typename T, typename Self> consteval bool has_pointer_null_wire() {
+    using type = cbor::tags::detail::pointer_wire_type_t<T, Self>;
     if constexpr (UniquePointer<type>) {
         return AllowUnique;
     } else if constexpr (SharedPointer<type>) {
         return AllowShared;
     } else if constexpr (IsOptional<type>) {
-        return has_pointer_null_wire<AllowUnique, AllowShared, typename type::value_type>();
+        return has_pointer_null_wire<AllowUnique, AllowShared, typename type::value_type, Self>();
     } else if constexpr (IsVariant<type>) {
         return cbor::tags::detail::with_variant_alternatives<type>(
-            []<typename... Ts>() { return (has_pointer_null_wire<AllowUnique, AllowShared, Ts>() || ...); });
+            []<typename... Ts>() { return (has_pointer_null_wire<AllowUnique, AllowShared, Ts, Self>() || ...); });
+    } else if constexpr (TransparentPointerGroup<type, Self>) {
+        return has_pointer_null_wire<AllowUnique, AllowShared, pointer_group_member_t<type>, Self>();
     } else {
         return false;
     }
 }
 
-template <bool AllowUnique, bool AllowShared, typename T>
-inline constexpr bool has_pointer_null_wire_v = has_pointer_null_wire<AllowUnique, AllowShared, T>();
+template <bool AllowUnique, bool AllowShared, typename T, typename Self = void>
+inline constexpr bool has_pointer_null_wire_v = has_pointer_null_wire<AllowUnique, AllowShared, T, Self>();
 
 template <typename T> consteval bool wire_matches_null() {
     using type = std::remove_cvref_t<T>;
     if constexpr (SmartPointer<type>) {
         return true;
+    } else if constexpr (TransparentPointerGroup<type>) {
+        return wire_matches_null<pointer_group_member_t<type>>();
+    } else if constexpr (IsVariant<type>) {
+        return cbor::tags::detail::with_variant_alternatives<type>([]<typename... Ts>() { return (wire_matches_null<Ts>() || ...); });
     } else {
+        // Only exact null alternatives compete with a pointer. The simple
+        // catch-all is considered after all exact matches.
         using one_type_variant = std::variant<type>;
         constexpr auto mapping = valid_concept_mapping_array_v<one_type_variant>;
         return mapping[cbor::tags::detail::MajorIndex::Null] != 0U;

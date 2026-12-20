@@ -279,7 +279,8 @@ template <typename T> constexpr std::remove_cvref_t<T> make_decode_value_for_exi
             return type{std::in_place, make_decode_value_for_existing(*value)};
         }
         return type{};
-    } else if constexpr (is_mutable_byte_span_v<type>) {
+    } else if constexpr (is_fixed_array_span_v<type>) {
+        // A writable span carries the caller's storage and runtime extent.
         return value;
     } else if constexpr (HasAllocator<T>) {
         return std::make_from_tuple<type>(std::uses_allocator_construction_args<type>(value.get_allocator()));
@@ -760,6 +761,11 @@ constexpr status_code decode_variant_alternative(std::uint64_t index, span_reade
             using alternative_type = variant_alternative_t<I, variant_type>;
             auto make_alternative  = [&]() -> alternative_type {
                 if constexpr (std::default_initializable<alternative_type>) {
+                    // Only the active alternative can supply existing storage
+                    // for a writable span or a record containing one.
+                    if (variant_index(value) == I) {
+                        return make_decode_value_for_existing(variant_get<I>(value));
+                    }
                     return alternative_type{};
                 } else if constexpr (std::copy_constructible<alternative_type>) {
                     return alternative_type{variant_get<I>(value)};

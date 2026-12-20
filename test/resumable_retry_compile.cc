@@ -240,6 +240,16 @@ template <typename Self> struct stateful_observer : codec::base<Self> {
     void observe_encoded_cbor_tag(std::uint64_t) { ++calls; }
 };
 
+template <typename Self> struct typed_tag_encoder : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+    std::size_t calls{};
+
+    void encode(static_tag<64>) {
+        ++calls;
+        static_cast<Self &>(*this).encode_tag_argument(64);
+    }
+};
+
 // Allow the record payload and variant alternatives so only the metadata
 // tag and variant tag lookahead lack observer retry declarations.
 template <typename Self> struct reference_observer : codec::base<Self> {
@@ -421,6 +431,10 @@ int main() {
     rfc8746::typed_array<std::uint16_t> value{1};
     auto                                factory   = make_resumable_encoder<stateful_observer, codec::typed_array>(bytes);
     auto                                operation = factory(value);
+#elif defined(CBOR_RETRY_TYPED_TAG_ENCODE)
+    std::vector<std::uint8_t> value{1, 2};
+    auto                      factory   = make_resumable_encoder<typed_tag_encoder, codec::typed_array>(bytes);
+    auto                      operation = factory(rfc8746::as_typed_array(value));
 #elif defined(CBOR_RETRY_MEMBER_ENCODE)
     record value;
     auto   factory   = make_resumable_encoder(bytes);

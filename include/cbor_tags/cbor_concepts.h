@@ -873,10 +873,10 @@ template <typename T> struct always_false : std::false_type {};
 namespace literals {
 
 /** Builds a static tag from decimal digits, e.g. `100_tag`. */
-template <char... Chars> constexpr auto operator""_tag() { return static_tag<detail::parse_decimal<Chars...>()>{}; }
+template <char... Chars> constexpr auto operator""_tag() { return static_tag<detail::parse_tag_literal<10, Chars...>()>{}; }
 
 /** Builds a static tag from hexadecimal digits, e.g. `0xFF_hex_tag`. */
-template <char... Chars> constexpr auto operator""_hex_tag() { return static_tag<detail::parse_hex<Chars...>()>{}; }
+template <char... Chars> constexpr auto operator""_hex_tag() { return static_tag<detail::parse_tag_literal<16, Chars...>()>{}; }
 
 } // namespace literals
 

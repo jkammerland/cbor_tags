@@ -295,20 +295,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <IsUnsigned T> constexpr decode_result decode(T &value, major_type major, byte additionalInfo) {
-        if (major != major_type::UnsignedInteger) {
-            return status_code::no_match_for_uint_on_buffer;
-        }
-
-        // Narrowing is allowed by default.
-        const auto decoded = decode_unsigned(additionalInfo);
-        if constexpr (detail::strict_integer_decode_option_v<Options>) {
-            if (!detail::unsigned_value_fits<T>(decoded)) {
-                return status_code::no_match_for_uint_on_buffer;
-            }
-        }
-
-        value = static_cast<T>(decoded);
-        return status_code::success;
+        return decode_unsigned_value(value, major, additionalInfo);
     }
 
     constexpr decode_result decode(negative &value, major_type major, byte additionalInfo) {
@@ -574,7 +561,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
 
         if constexpr (HasReserve<T>) {
-            if constexpr (std::ranges::sized_range<const InputBuffer>) {
+            // Zero-width children invalidate the lower bound. Decode them without reserving.
+            if constexpr (std::ranges::sized_range<const InputBuffer> && has_minimum_entry_payload<T>()) {
                 // This reservation guard counts at least one byte per element or two per map pair.
                 // The element loop still needs to check each item.
                 auto minimum_payload_length = length;
@@ -2004,9 +1992,10 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         // A variadic call can consume a prefix, several items, or no bytes.
         // Return that range directly without asserting a complete-item shape.
-        const auto cursor = tell();
-        const auto size   = current_offset() - start_offset;
         using byte_range  = typename encoded_byte_view::range_type;
+        using count_type  = std::ranges::range_size_t<byte_range>;
+        const auto cursor = tell();
+        const auto size   = static_cast<count_type>(current_offset() - start_offset);
         return expected_type{encoded_byte_view{byte_range{start, cursor, size}}};
     }
 
@@ -2065,6 +2054,33 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         } else {
             static_cast<void>(tag_end);
             return no_tag_observer{};
+        }
+    }
+
+    // The wire walker also reads unsigned integers, bypassing installed value codecs.
+    template <IsUnsigned T> constexpr status_code decode_unsigned_value(T &value, major_type major, byte additionalInfo) {
+        if (major != major_type::UnsignedInteger) {
+            return status_code::no_match_for_uint_on_buffer;
+        }
+
+        // Narrowing is allowed by default.
+        const auto decoded = decode_unsigned(additionalInfo);
+        if constexpr (detail::strict_integer_decode_option_v<Options>) {
+            if (!detail::unsigned_value_fits<T>(decoded)) {
+                return status_code::no_match_for_uint_on_buffer;
+            }
+        }
+
+        value = static_cast<T>(decoded);
+        return status_code::success;
+    }
+
+    template <typename T> static consteval bool has_minimum_entry_payload() {
+        if constexpr (IsMap<T>) {
+            return !detail::builtin_decode_consumes_zero_bytes<self_t, typename T::key_type>() &&
+                   !detail::builtin_decode_consumes_zero_bytes<self_t, typename T::mapped_type>();
+        } else {
+            return !detail::builtin_decode_consumes_zero_bytes<self_t, typename T::value_type>();
         }
     }
 
@@ -2249,6 +2265,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 return decode_after_tag(value, *tag, info);
             else
                 return decode(value, *tag);
+        } else if constexpr (!FirstByteCodecs && IsUnsigned<T>) {
+            // Unsigned integers use a templated decode overload that a mixin can outrank.
+            return decode_unsigned_value(value, major, info);
         } else if constexpr (!FirstByteCodecs) {
             return decode(value, major, info);
         } else {

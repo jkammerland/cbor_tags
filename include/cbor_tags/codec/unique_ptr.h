@@ -11,7 +11,7 @@ template <typename Self> struct unique_ptr : base<Self> {
 
     template <smart_ptr::IsUniquePointer Pointer> void encode(const Pointer &value) {
         using element_type = smart_ptr::detail::pointer_element_t<Pointer>;
-        static_assert(!smart_ptr::detail::known_null_wire_v<element_type>,
+        static_assert(!smart_ptr::detail::known_null_wire_v<decltype(*value), Self>,
                       "unique pointer cannot encode a pointee that also has a CBOR null state");
         static_assert(smart_ptr::detail::encodes_one_cbor_item<typename Self::options, element_type>(),
                       "smart pointer pointee must encode exactly one CBOR item");
@@ -26,14 +26,14 @@ template <typename Self> struct unique_ptr : base<Self> {
     }
 
     template <typename T>
-        requires smart_ptr::detail::has_pointer_null_wire_v<true, false, T>
+        requires smart_ptr::detail::has_pointer_null_wire_v<true, false, T, Self>
     void encode(const std::optional<T> &) {
         static_assert(always_false<T>::value,
                       "std::optional<T> cannot contain a unique pointer null state because both empty states use CBOR null");
     }
 
     template <typename T>
-        requires smart_ptr::detail::has_pointer_null_wire_v<true, false, T>
+        requires smart_ptr::detail::has_pointer_null_wire_v<true, false, T, Self>
     [[nodiscard]] status_code decode(std::optional<T> &, major_type, std::byte) {
         static_assert(always_false<T>::value,
                       "std::optional<T> cannot contain a unique pointer null state because both empty states use CBOR null");
