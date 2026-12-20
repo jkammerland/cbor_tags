@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -109,7 +110,12 @@ class typed_array_ref {
     static constexpr auto          byte_order     = ByteOrder;
     static constexpr std::uint64_t cbor_array_tag = typed_array_traits<value_type, ByteOrder>::tag;
 
-    constexpr explicit typed_array_ref(std::span<const value_type> values) noexcept : values_(values) {}
+    // Check the source lifetime before converting it to a read-only span.
+    template <typename R>
+        requires((std::is_lvalue_reference_v<R> || std::ranges::borrowed_range<R>) &&
+                 std::convertible_to<R &&, std::span<const value_type>>)
+    constexpr explicit typed_array_ref(R &&values) noexcept(std::is_nothrow_constructible_v<std::span<const value_type>, R &&>)
+        : values_(std::forward<R>(values)) {}
 
     [[nodiscard]] constexpr std::span<const value_type> values() const noexcept { return values_; }
 
@@ -145,6 +151,15 @@ class homogeneous_array {
     Array values_{};
 };
 
+namespace detail {
+
+// Structural wrappers store object addresses. Converting an lvalue to a
+// different array type could create a temporary, so check pointer conversion.
+template <typename Source, typename Array>
+concept ArrayLvalue = std::is_lvalue_reference_v<Source> && std::convertible_to<std::remove_reference_t<Source> *, const Array *>;
+
+} // namespace detail
+
 template <typename Array>
     requires IsArray<std::remove_cvref_t<Array>>
 class homogeneous_array_ref {
@@ -152,7 +167,8 @@ class homogeneous_array_ref {
     using array_type                              = std::remove_cvref_t<Array>;
     static constexpr std::uint64_t cbor_array_tag = homogeneous_array_tag;
 
-    constexpr explicit homogeneous_array_ref(const array_type &values) noexcept : values_(&values) {}
+    template <detail::ArrayLvalue<array_type> Values>
+    constexpr explicit homogeneous_array_ref(Values &&values) noexcept : values_(std::addressof(values)) {}
 
     [[nodiscard]] constexpr const array_type &values() const noexcept { return *values_; }
 
@@ -201,8 +217,9 @@ class multi_dimensional_array_ref {
     static constexpr std::uint64_t cbor_array_tag =
         Layout == multi_dimensional_layout::row_major ? multi_dimensional_array_tag : multi_dimensional_column_major_array_tag;
 
-    constexpr multi_dimensional_array_ref(const dimensions_type &dimensions, const array_type &values) noexcept
-        : dimensions_(&dimensions), values_(&values) {}
+    template <detail::ArrayLvalue<dimensions_type> Shape, detail::ArrayLvalue<array_type> Values>
+    constexpr multi_dimensional_array_ref(Shape &&dimensions, Values &&values) noexcept
+        : dimensions_(std::addressof(dimensions)), values_(std::addressof(values)) {}
 
     [[nodiscard]] constexpr const dimensions_type &dimensions() const noexcept { return *dimensions_; }
     [[nodiscard]] constexpr const array_type      &values() const noexcept { return *values_; }

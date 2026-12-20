@@ -1319,20 +1319,93 @@ TEST_CASE("rfc8746 big-endian typed array view decodes non-contiguous byte strin
     CHECK_EQ(values_view.front(), values.front());
 }
 
+TEST_CASE("rfc8746 direct array references reject temporary owners") {
+    using values      = std::vector<std::int32_t>;
+    using dimensions  = std::vector<std::uint64_t>;
+    using typed       = typed_array_ref<std::int32_t>;
+    using homogeneous = homogeneous_array_ref<values>;
+    using matrix      = multi_dimensional_array_ref<dimensions, values>;
+
+    static_assert(std::is_constructible_v<typed, values &>);
+    static_assert(std::is_constructible_v<typed, const values &>);
+    static_assert(!std::is_constructible_v<typed, values &&>);
+    static_assert(!std::is_constructible_v<typed, const values &&>);
+    static_assert(!std::is_constructible_v<typed, std::array<std::int32_t, 2> &&>);
+
+    struct SpanOwner {
+        values cells;
+               operator std::span<const std::int32_t>() const noexcept { return cells; }
+    };
+    static_assert(std::is_constructible_v<typed, const SpanOwner &>);
+    static_assert(!std::is_constructible_v<typed, SpanOwner &&>);
+    static_assert(!std::is_constructible_v<typed, const SpanOwner &&>);
+
+    static_assert(std::is_constructible_v<homogeneous, values &>);
+    static_assert(std::is_constructible_v<homogeneous, const values &>);
+    static_assert(!std::is_constructible_v<homogeneous, values &&>);
+    static_assert(!std::is_constructible_v<homogeneous, const values &&>);
+
+    static_assert(std::is_constructible_v<matrix, dimensions &, values &>);
+    static_assert(std::is_constructible_v<matrix, const dimensions &, const values &>);
+    static_assert(!std::is_constructible_v<matrix, dimensions &&, values &>);
+    static_assert(!std::is_constructible_v<matrix, const dimensions &&, values &>);
+    static_assert(!std::is_constructible_v<matrix, dimensions &, values &&>);
+    static_assert(!std::is_constructible_v<matrix, dimensions &, const values &&>);
+
+    // Implicit conversions must not create temporary objects behind the stored pointers.
+    struct ConvertedArray {
+        operator values() const;
+        operator dimensions() const;
+    };
+    static_assert(!std::is_constructible_v<homogeneous, ConvertedArray &>);
+    static_assert(!std::is_constructible_v<matrix, ConvertedArray &, values &>);
+    static_assert(!std::is_constructible_v<matrix, dimensions &, ConvertedArray &>);
+}
+
+TEST_CASE("rfc8746 typed references copy spans while structural references borrow descriptors") {
+    using span       = std::span<const std::int32_t>;
+    using dimensions = std::array<std::uint64_t, 1>;
+    using matrix     = multi_dimensional_array_ref<dimensions, span>;
+    static_assert(!std::is_constructible_v<homogeneous_array_ref<span>, span &&>);
+    static_assert(!std::is_constructible_v<matrix, dimensions &, span &&>);
+
+    std::array<std::int32_t, 2>         cells{1, 2};
+    const typed_array_ref<std::int32_t> direct{std::span{cells}};
+    const typed_array_ref<std::int32_t> subrange{std::ranges::subrange{cells}};
+    const auto                          factory = as_typed_array(span{cells});
+
+    cells[0] = 9;
+    CHECK_EQ(direct.values().front(), 9);
+    CHECK_EQ(subrange.values().front(), 9);
+    CHECK_EQ(factory.values().front(), 9);
+
+    const span                        descriptor{cells};
+    const dimensions                  shape{2};
+    const homogeneous_array_ref<span> homogeneous{descriptor};
+    const matrix                      grid{shape, descriptor};
+    CHECK_EQ(&homogeneous.values(), &descriptor);
+    CHECK_EQ(&grid.dimensions(), &shape);
+    CHECK_EQ(&grid.values(), &descriptor);
+}
+
 TEST_CASE("rfc8746 typed array borrowed encode wrapper rejects rvalue containers") {
     static_assert(CanWrapAsTypedArray<const std::vector<std::int32_t> &>);
     static_assert(!CanWrapAsTypedArray<std::vector<std::int32_t> &&>);
+    static_assert(!CanWrapAsTypedArray<const std::vector<std::int32_t> &&>);
 
     using dimensions_type = std::vector<std::uint64_t>;
     using values_type     = std::vector<std::int32_t>;
     static_assert(CanWrapAsHomogeneousArray<const values_type &>);
     static_assert(!CanWrapAsHomogeneousArray<values_type &&>);
+    static_assert(!CanWrapAsHomogeneousArray<const values_type &&>);
     static_assert(!CanWrapAsHomogeneousArray<int &>);
     static_assert(CanWrapAsMultiDimensionalArray<const dimensions_type &, const typed_array<std::int32_t> &>);
     static_assert(!CanWrapAsMultiDimensionalArray<const std::vector<int> &, const typed_array<std::int32_t> &>);
     static_assert(!CanWrapAsMultiDimensionalArray<const dimensions_type &, const int &>);
     static_assert(!CanWrapAsMultiDimensionalArray<dimensions_type &&, const typed_array<std::int32_t> &>);
     static_assert(!CanWrapAsMultiDimensionalArray<const dimensions_type &, typed_array<std::int32_t> &&>);
+    static_assert(!CanWrapAsMultiDimensionalArray<const dimensions_type &&, const values_type &>);
+    static_assert(!CanWrapAsMultiDimensionalArray<const dimensions_type &, const values_type &&>);
     static_assert(CanWrapAsMultiDimensionalColumnMajorArray<const dimensions_type &, const typed_array<std::int32_t> &>);
     static_assert(!CanWrapAsMultiDimensionalColumnMajorArray<dimensions_type &&, const typed_array<std::int32_t> &>);
     static_assert(!CanWrapAsMultiDimensionalColumnMajorArray<const dimensions_type &, typed_array<std::int32_t> &&>);

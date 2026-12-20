@@ -174,12 +174,18 @@ factories expect the selected tag; they do not automatically accept either byte
 order. On success, destination values have native C++ representation and do not
 borrow the encoded input.
 
-Wrappers borrow owning lvalues; temporary owning containers, including const
-temporaries, are rejected. Copyable borrowed view descriptors, such as spans
-and subranges, are copied whether passed as lvalues or temporaries. Keep the
-owning container or view's backing storage alive throughout wrapper use.
-Read-only elements are encode-only; a const `std::span<T>` still exposes
-writable elements.
+Wrappers borrow owning lvalues and reject temporary owners, including const
+temporaries. Keep the backing storage alive throughout wrapper use.
+
+The typed-array factories store copyable borrowed views, such as spans and
+subranges, by value. These views can be temporaries. A `typed_array_ref<T>`
+stores a read-only span over the elements. You can construct it directly from
+a temporary span if its backing storage stays valid. For writable destinations,
+use the factories. A const `std::span<T>` still exposes writable elements.
+
+`homogeneous_array_ref` and `multi_dimensional_array_ref` store pointers to
+the supplied objects. Pass lvalues for the payload and any dimensions, even
+when they are views, and keep those objects alive while using the wrapper.
 
 Decode into `typed_array<T>` when you want the result object to store its own
 `std::vector<T>` copy of the decoded values:
