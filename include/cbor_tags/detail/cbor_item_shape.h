@@ -47,7 +47,7 @@ struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
     using self_type = encoder<Buffer, Options, Codecs...>;
 
     template <typename T, typename Codec> static consteval bool accepts_codec() {
-        if constexpr (std::is_void_v<T> || !std::is_base_of_v<cbor::tags::codec::encoder_base<self_type>, Codec>) {
+        if constexpr (std::is_void_v<T> || !std::is_base_of_v<codec::encoder_base<self_type>, Codec>) {
             return false;
         } else {
             return encoder_selects_codec<self_type, const T &, Codec>();
@@ -116,7 +116,7 @@ struct codec_payload_mixin_customization<decoder<Buffer, Options, Codecs...>> {
     static constexpr bool has_codecs = (!is_core_decoder_mixin<Codecs> || ...);
 
     template <typename T, payload_decode_context Context, typename Codec> static consteval bool accepts_codec() {
-        if constexpr (std::is_void_v<T> || !std::is_base_of_v<cbor::tags::codec::decoder_base<self_type>, Codec>) {
+        if constexpr (std::is_void_v<T> || !std::is_base_of_v<codec::decoder_base<self_type>, Codec>) {
             return false;
         } else {
             return codec_overload_selected<T, Context, Codec>();
@@ -333,7 +333,7 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
         return codec_payload_encodes_one_item<Self, indefinite_value_t<type>, Parents..., visit>(
             payload_context<payload_decode_context::indefinite>{}, std::true_type{});
     } else if constexpr (IsVariant<type>) {
-        return cbor::tags::detail::with_variant_alternatives<type>([]<typename... Ts>() {
+        return with_variant_alternatives<type>([]<typename... Ts>() {
             return (codec_payload_encodes_one_item<Self, Ts, Parents..., visit>(
                         payload_context < payload_is_decoder<Self> && IsTag<Ts> ? payload_decode_context::tag
                                                                                 : payload_decode_context::header > {},
@@ -346,13 +346,13 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
     } else if constexpr (IsArray<type> && HasValueType<type>) {
         // Fixed empty arrays/spans have no child items to validate.
         if constexpr (IsFixedArray<type>) {
-            if constexpr (cbor::tags::detail::is_static_array<type>::value) {
-                if constexpr (cbor::tags::detail::is_static_array<type>::extent == 0U) {
+            if constexpr (is_static_array<type>::value) {
+                if constexpr (is_static_array<type>::extent == 0U) {
                     return true;
                 }
             }
         }
-        if constexpr (cbor::tags::detail::is_static_extent_span_v<type>) {
+        if constexpr (is_static_extent_span_v<type>) {
             if constexpr (type::extent == 0U) {
                 return true;
             }

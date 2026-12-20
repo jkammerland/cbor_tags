@@ -319,7 +319,7 @@ template <typename... T> struct Options {
     // When true, mutable string decode checks common input/output storage overlap at runtime.
     static constexpr bool check_input_output_aliasing = !contains<assume_no_input_output_aliasing, T...>();
     // When true, decoder call operators return a borrowed view of all bytes consumed on success.
-    static constexpr bool return_consumed_bytes = contains<::cbor::tags::return_consumed_bytes, T...>();
+    static constexpr bool return_consumed_bytes = contains<tags::return_consumed_bytes, T...>();
 
     constexpr Options() = default;
 };
