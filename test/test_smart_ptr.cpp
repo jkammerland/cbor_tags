@@ -177,9 +177,46 @@ template <typename Self> struct count_raw_observations : codec::base<Self> {
     }
 };
 
+template <typename Self> struct application_graph : codec::shared_ptr<Self> {};
+
+template <typename Self> struct record_tags : codec::base<Self> {
+    using codec::base<Self>::decode;
+    using codec::base<Self>::encode;
+    std::vector<std::uint64_t> tags;
+
+    // A reference-taking observer must not change the next observer's input.
+    void observe_encoded_cbor_tag(std::uint64_t &tag) {
+        tags.push_back(tag);
+        tag = 0;
+    }
+
+    status_code observe_decoded_cbor_tag(std::uint64_t &tag) {
+        observe_encoded_cbor_tag(tag);
+        return status_code::success;
+    }
+};
+
+struct shared_envelope {
+    ordinary_shareable value;
+};
+
 template <typename Self> struct read_shared_value : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
     unsigned calls{};
+
+    status_code decode(shared_envelope &out) {
+        auto &dec                = static_cast<Self &>(*this);
+        const auto [major, info] = dec.read_initial_byte();
+        if (major != major_type::Tag)
+            return status_code::no_match_for_tag_on_buffer;
+
+        std::uint64_t tag{};
+        const auto    status = dec.decode_tag_argument(info, tag);
+        if (status != status_code::success)
+            return status;
+
+        return dec.decode_after_tag(out.value, tag, info);
+    }
 
     status_code decode(ordinary_shareable &out) {
         ++calls;
@@ -1430,6 +1467,100 @@ TEST_CASE("a variant codec rereading a shareable through a typed pointer uses on
     CHECK_EQ(*decoded, 2U);
     CHECK(ref == decoded);
     CHECK_EQ(table.size(), 2U);
+}
+
+TEST_CASE("a full table reports a shareable registration failure before a payload mismatch") {
+    const auto             pointer = std::make_shared<bool>(false);
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::shared_ptr>(bytes)(pointer));
+
+    smart_ptr_test::decode_table table{0};
+    auto                         dec = make_decoder<codec::shared_ptr>(bytes);
+    dec.set_shared_ptr_scope(table);
+
+    smart_ptr_test::ordinary_shareable value;
+    const auto                         result = dec(value);
+    REQUIRE_FALSE(result);
+    CHECK_EQ(result.error(), status_code::size_limit_exceeded);
+}
+
+TEST_CASE("a derived shared pointer codec owns the same registration as its base") {
+    const auto             first   = std::make_shared<int>(7);
+    const auto             pointer = std::make_shared<int>(42);
+    std::vector<std::byte> bytes;
+    std::shared_ptr<int>   head, decoded, ref;
+
+    // Cross the codec boundary so matching errors cannot cancel each other.
+    SUBCASE("derived encoder") {
+        REQUIRE(make_encoder<smart_ptr_test::application_graph>(bytes)(first, pointer, pointer));
+        REQUIRE(make_decoder<codec::shared_ptr>(bytes)(head, decoded, ref));
+    }
+
+    SUBCASE("derived decoder") {
+        REQUIRE(make_encoder<codec::shared_ptr>(bytes)(first, pointer, pointer));
+        REQUIRE(make_decoder<smart_ptr_test::application_graph>(bytes)(head, decoded, ref));
+    }
+
+    REQUIRE(head);
+    CHECK_EQ(*head, 7);
+    REQUIRE(decoded);
+    CHECK_EQ(*decoded, 42);
+    CHECK(ref == decoded);
+}
+
+TEST_CASE("a bounded table resolves both references when a codec rereads the first tag") {
+    const auto             first  = std::make_shared<std::uint64_t>(1U);
+    const auto             second = std::make_shared<std::uint64_t>(2U);
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::shared_ptr>(bytes)(first, first, second, second));
+
+    smart_ptr_test::decode_table table{2};
+    auto dec = make_decoder<codec::shared_ptr, smart_ptr_test::read_shared_value, smart_ptr_test::record_tags>(bytes);
+    dec.set_shared_ptr_scope(table);
+
+    SUBCASE("variant dispatch") {
+        std::variant<int, smart_ptr_test::ordinary_shareable> choice;
+        REQUIRE(dec(choice));
+        REQUIRE(choice.index() == 1);
+        CHECK_EQ(std::get<1>(choice).value, 1U);
+    }
+
+    SUBCASE("explicit tag handoff") {
+        smart_ptr_test::shared_envelope envelope;
+        REQUIRE(dec(envelope));
+        CHECK_EQ(envelope.value.value, 1U);
+    }
+
+    std::shared_ptr<std::uint64_t> first_ref, decoded, second_ref;
+    REQUIRE(dec(first_ref, decoded, second_ref));
+    REQUIRE(first_ref);
+    CHECK_EQ(*first_ref, 1U);
+    REQUIRE(decoded);
+    CHECK_EQ(*decoded, 2U);
+    CHECK(second_ref == decoded);
+    CHECK(second_ref != first_ref);
+    CHECK(dec.tags == std::vector<std::uint64_t>{28, 29, 28, 29});
+}
+
+TEST_CASE("a reference-taking observer cannot change the tags seen by the shared pointer codec") {
+    const smart_ptr_test::ordinary_shareable first{{}, 1U};
+    const auto                               pointer = std::make_shared<std::uint64_t>(2U);
+    const std::vector<std::uint64_t>         tags{28, 28, 29};
+
+    std::vector<std::byte> bytes;
+    auto                   enc = make_encoder<smart_ptr_test::record_tags, codec::shared_ptr>(bytes);
+    REQUIRE(enc(first, pointer, pointer));
+    CHECK(enc.tags == tags);
+
+    smart_ptr_test::ordinary_shareable decoded_first;
+    std::shared_ptr<std::uint64_t>     decoded, ref;
+    auto                               dec = make_decoder<smart_ptr_test::record_tags, codec::shared_ptr>(bytes);
+    REQUIRE(dec(decoded_first, decoded, ref));
+    CHECK(dec.tags == tags);
+    CHECK_EQ(decoded_first.value, 1U);
+    REQUIRE(decoded);
+    CHECK_EQ(*decoded, 2U);
+    CHECK(ref == decoded);
 }
 
 TEST_CASE("raw map views count nested shareables in both external scopes") {

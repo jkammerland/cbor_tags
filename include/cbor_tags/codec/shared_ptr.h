@@ -22,6 +22,7 @@ template <typename Self> struct shared_ptr : base<Self> {
     template <smart_ptr::SharedPtrDecodeScope Scope, typename S = Self>
         requires smart_ptr::detail::DecoderSelf<S>
     void set_shared_ptr_scope(Scope &scope) {
+        pending_shareable_end_ = 0;
         external_decode_scope_.emplace(scope);
     }
 
@@ -34,6 +35,7 @@ template <typename Self> struct shared_ptr : base<Self> {
     template <typename S = Self>
         requires smart_ptr::detail::DecoderSelf<S>
     void use_default_shared_ptr_scope() {
+        pending_shareable_end_ = 0;
         external_decode_scope_.reset();
     }
 
@@ -51,6 +53,7 @@ template <typename Self> struct shared_ptr : base<Self> {
     template <typename S = Self>
         requires smart_ptr::detail::DecoderSelf<S>
     void reset_shared_ptr_scope() {
+        pending_shareable_end_ = 0;
         if (external_decode_scope_) {
             external_decode_scope_->reset();
         } else {
@@ -95,11 +98,25 @@ template <typename Self> struct shared_ptr : base<Self> {
     template <typename S = Self>
         requires smart_ptr::detail::DecoderSelf<S>
     [[nodiscard]] status_code observe_decoded_cbor_tag(std::uint64_t tag) {
-        if (tag != smart_ptr::detail::shareable_tag) {
-            return status_code::success;
-        }
-        auto inserted = current_decode_scope().insert_untracked();
-        return inserted ? status_code::success : inserted.error();
+        const auto status = finish_decoded_cbor_tag();
+        if (status != status_code::success || tag != smart_ptr::detail::shareable_tag)
+            return status;
+
+        return insert_untracked();
+    }
+
+    // Dispatch can replay this header through a typed pointer. Wait until
+    // the next tag or the end of this argument before assigning an untracked index.
+    [[nodiscard]] status_code defer_decoded_cbor_tag(std::uint64_t tag, std::size_t end) {
+        const auto status = finish_decoded_cbor_tag();
+        if (status == status_code::success && tag == smart_ptr::detail::shareable_tag)
+            pending_shareable_end_ = end;
+
+        return status;
+    }
+
+    [[nodiscard]] status_code finish_decoded_cbor_tag() {
+        return std::exchange(pending_shareable_end_, 0U) ? insert_untracked() : status_code::success;
     }
 
     template <smart_ptr::IsSharedPointer Pointer> void encode(const Pointer &value) { encode_shared_pointer(value); }
@@ -141,6 +158,14 @@ template <typename Self> struct shared_ptr : base<Self> {
     }
 
   private:
+    // End offsets are strictly positive for a complete tag.
+    std::size_t pending_shareable_end_{};
+
+    [[nodiscard]] status_code insert_untracked() {
+        auto inserted = current_decode_scope().insert_untracked();
+        return inserted ? status_code::success : inserted.error();
+    }
+
     template <smart_ptr::IsSharedPointer Pointer> void encode_shared_pointer(const Pointer &value) {
         using pointer_type = std::remove_cvref_t<Pointer>;
         static_assert(tags::detail::bound_payload_encodes_one_item<Self, decltype(*value)>(),
@@ -168,6 +193,7 @@ template <typename Self> struct shared_ptr : base<Self> {
         }
 
         // observe() already reserved this tag 28 index.
+        tags::detail::tag_observer_access::encoded<shared_ptr>(enc, smart_ptr::detail::shareable_tag);
         enc.encode_major_and_size(smart_ptr::detail::shareable_tag, static_cast<typename Self::byte_type>(0xC0));
         enc.encode(*value);
         scope.mark_complete(observation->index);
@@ -184,13 +210,26 @@ template <typename Self> struct shared_ptr : base<Self> {
             return status_code::no_match_for_tag_on_buffer;
         }
 
+        auto         &dec = static_cast<Self &>(*this);
         std::uint64_t tag{};
-        // Tag 28 is registered by decode_shareable() with the pointer entry itself.
-        // Observing it here would also insert an untracked entry and shift every reference index.
-        const auto status = tags::detail::decode_unsigned_argument(static_cast<Self &>(*this), additional_info, tag);
-        if (status != status_code::success) {
+        auto          status = tags::detail::decode_unsigned_argument(dec, additional_info, tag);
+        if (status != status_code::success)
             return status;
+
+        // A typed read of the pending tag owns that index. A nested pointer
+        // needs the outer index registered before it can use the table.
+        if (pending_shareable_end_ == tags::detail::tag_observer_access::offset(dec)) {
+            pending_shareable_end_ = 0;
+        } else {
+            status = finish_decoded_cbor_tag();
+            if (status != status_code::success)
+                return status;
         }
+
+        status = tags::detail::tag_observer_access::decoded<shared_ptr>(dec, tag);
+        if (status != status_code::success)
+            return status;
+
         if (tag == smart_ptr::detail::shareable_tag) {
             return decode_shareable(value);
         }

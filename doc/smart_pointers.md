@@ -107,6 +107,11 @@ decoding a view or skipping an unknown CWT field, the decoder reserves each
 index without creating a pointee. A typed reference to a skipped object fails
 with `status_code::error`. References to later objects retain their indices.
 
+When a codec hands a tag to `decode_after_tag`, the selected decoder can
+read the same header as a typed pointer. That pointer owns the original
+index, so a later tag 29 resolves to the same object. The same rule applies
+when a variant selects a codec that reads its own tag.
+
 When forwarding an encoded item, array, or map view or an
 `encoded_item_segments` object, the shared pointer encoder scans the item for
 tag 28 before copying or borrowing the bytes. Wrapping segments with `as_bstr`

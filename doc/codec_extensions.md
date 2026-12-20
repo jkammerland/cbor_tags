@@ -121,6 +121,25 @@ struct my_type_decoder : ct::codec::decoder_base<Self> {
 } // namespace app::codec
 ```
 
+## Tag and item observers
+
+Install observers in the order you want them called. For example,
+`make_decoder<audit, codec::shared_ptr>(bytes)` reports each tag to
+`audit` before the shared pointer codec. An error stops the remaining
+callbacks for that tag.
+
+- `void observe_encoded_cbor_tag(std::uint64_t tag)` runs before the
+  encoder writes a tag header.
+- `status_code observe_decoded_cbor_tag(std::uint64_t tag)` receives
+  the tag number after the decoder reads it. Return `status_code::success`
+  to continue. This includes tags inside a borrowed encoded item.
+- `void observe_encoded_cbor_item(Iterator first, Iterator last)` receives
+  the complete byte range before the encoder forwards a view or
+  `encoded_item_segments`. Each matching observer gets its own iterators.
+  Forwarding copies or borrows the bytes without encoding individual tags.
+
+See [resumable operations](resumable.md) for when an observer can be retried.
+
 ## Decoder entry points
 
 A decode mixin can take a value at three points:

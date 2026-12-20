@@ -100,7 +100,7 @@ constexpr status_code skip_sized_string_payload(Reader &reader, const InputBuffe
             return status_code::size_limit_exceeded;
         }
 
-        reader.position_ = std::next(reader.position_, static_cast<std::ptrdiff_t>(needed));
+        reader.position_ = std::ranges::next(reader.position_, static_cast<std::ptrdiff_t>(needed));
         reader.current_offset_ += needed;
     } else {
         const auto end = std::ranges::end(data);
@@ -1348,17 +1348,10 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         if constexpr (customization::template wants_first_byte<std::remove_cvref_t<T>, detail::payload_decode_context::tag>()) {
             const auto tag_bytes = static_cast<std::ptrdiff_t>(tag_number_bytes(additionalInfo));
 
-            if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
-                // This tag was already observed. Suppress only its repeated read,
-                // leaving nested payload tags and later items visible to observers.
-                const tag_observed_once guard{reread_tag_end_, std::exchange(reread_tag_end_, current_offset())};
-
-                reader_.seek(-1 - tag_bytes);
-                return this->decode_from_first_byte(value);
-            } else {
-                reader_.seek(-1 - tag_bytes);
-                return this->decode_from_first_byte(value);
-            }
+            // Suppress only this repeated read. Nested tags are independent.
+            [[maybe_unused]] const auto observed = observe_tag_once(current_offset());
+            reader_.seek(-1 - tag_bytes);
+            return this->decode_from_first_byte(value);
         } else {
             return this->decode(value, tag);
         }
@@ -1556,14 +1549,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     /** Reads a tag number after its initial byte. Returns the observer status or success. Throws on an invalid argument. */
     constexpr status_code decode_tag_argument(byte additionalInfo, std::uint64_t &tag) {
-        tag = decode_unsigned(additionalInfo);
-        if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
-            if (reread_tag_end_ == current_offset()) {
-                return status_code::success;
-            }
-            return notify_tag_observer(tag);
-        }
-        return status_code::success;
+        return read_tag_argument<true>(additionalInfo, tag);
     }
 
     constexpr int64_t decode_integer(byte additionalInfo) {
@@ -1934,6 +1920,15 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 dec_.decode(arg);
             } else {
                 result = dec_.decode(arg);
+
+                // Registration belongs to the header, so its failure takes
+                // precedence over a later payload mismatch.
+                if constexpr ((detail::DefersDecodedTag<Decoders<self_t>> || ...)) {
+                    const auto status = dec_.finish_decoded_tag();
+                    if (status != status_code::success)
+                        result = status;
+                }
+
                 index++;
                 return result == status_code::success;
             }
@@ -2027,25 +2022,67 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                           std::forward<Tuple>(fields));
     }
 
+    static constexpr bool has_tag_observer = (detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...);
+
     // Decoders without a tag observer need no replay state or storage.
     struct no_tag_observer {};
 
-    [[no_unique_address]] std::conditional_t<(detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...), std::optional<size_type>,
-                                             no_tag_observer> reread_tag_end_{};
+    [[no_unique_address]] std::conditional_t<has_tag_observer, std::optional<size_type>, no_tag_observer> reread_tag_end_{};
 
     struct no_tag_count {};
-    [[no_unique_address]] std::conditional_t<(detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...), std::size_t, no_tag_count>
-        observed_tags_{};
+    [[no_unique_address]] std::conditional_t<has_tag_observer, std::size_t, no_tag_count> observed_tags_{};
 
     friend struct detail::tag_observer_access;
 
-    constexpr status_code notify_tag_observer(std::uint64_t &tag) {
-        detail::tag_observer_access::record(*this);
-        return static_cast<self_t &>(*this).observe_decoded_cbor_tag(tag);
+    template <bool MayReplay> constexpr status_code read_tag_argument(byte info, std::uint64_t &tag) {
+        tag = decode_unsigned(info);
+        if constexpr (has_tag_observer) {
+            if (reread_tag_end_ != current_offset())
+                return notify_tag_observer<void, MayReplay>(tag);
+        }
+        return status_code::success;
+    }
+
+    template <typename Owner = void, bool MayReplay = false> constexpr status_code notify_tag_observer(std::uint64_t tag) {
+        // Count one notification per wire tag, regardless of the number of observers.
+        auto status = status_code::success;
+        if constexpr ((detail::HasDecodedCborTagObserver<Decoders<self_t>, Owner> || ...)) {
+            detail::tag_observer_access::record(*this);
+            auto notify = [&]<typename Codec>(Codec &codec) {
+                if constexpr (detail::HasDecodedCborTagObserver<Codec, Owner>) {
+                    if (status != status_code::success)
+                        return;
+
+                    auto number = tag;
+                    if constexpr (MayReplay && detail::DefersDecodedTag<Codec>)
+                        status = codec.defer_decoded_cbor_tag(number, current_offset());
+                    else
+                        status = codec.observe_decoded_cbor_tag(number);
+                }
+            };
+            (notify(static_cast<Decoders<self_t> &>(*this)), ...);
+        }
+        return status;
+    }
+
+    constexpr status_code finish_decoded_tag() {
+        // A nested call can still be choosing how to consume the outer tag.
+        if (reread_tag_end_)
+            return status_code::success;
+
+        auto status = status_code::success;
+        auto finish = [&]<typename Codec>(Codec &codec) {
+            if constexpr (detail::DefersDecodedTag<Codec>) {
+                if (status == status_code::success)
+                    status = codec.finish_decoded_cbor_tag();
+            }
+        };
+        (finish(static_cast<Decoders<self_t> &>(*this)), ...);
+        return status;
     }
 
     constexpr std::size_t tag_observation_count() const noexcept {
-        if constexpr (detail::HasDecodedCborTagObserver<self_t>)
+        if constexpr (has_tag_observer)
             return observed_tags_;
         else
             return 0;
@@ -2054,14 +2091,13 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     // A first-byte codec can borrow an entire item after variant dispatch
     // observed its outer tag. Nested tags still need their own notifications.
     constexpr auto raw_view_tag_observer() {
-        if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
+        if constexpr (has_tag_observer) {
             return [this](std::size_t depth, const detail::cbor_item_header &header) {
                 if (depth == 0 && reread_tag_end_ == current_offset() + 1U + detail::cbor_argument_payload_size(header.additional_info)) {
                     return status_code::success;
                 }
 
-                auto tag = header.argument;
-                return notify_tag_observer(tag);
+                return notify_tag_observer(header.argument);
             };
         } else {
             return nullptr;
@@ -2081,7 +2117,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     // A resumable decoder can peek at a variant tag and reread it after each wait.
     // When present, tag_end marks the end of the tag already reported to observers.
     constexpr auto observe_tag_once(std::optional<size_type> tag_end) noexcept {
-        if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
+        if constexpr (has_tag_observer) {
             const auto previous = reread_tag_end_;
             if (tag_end) {
                 reread_tag_end_ = tag_end;
@@ -2283,19 +2319,26 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     // The tag belongs to the whole variant, including alternatives inside an
     // optional. Keep the same argument when trying the next alternative.
+    template <bool FirstByteCodecs> constexpr status_code read_variant_tag(byte info, std::optional<std::uint64_t> &tag) {
+        if (tag)
+            return status_code::success;
+
+        std::uint64_t number{};
+        const auto    status = read_tag_argument<FirstByteCodecs>(info, number);
+        if (status == status_code::success)
+            tag = number;
+        return status;
+    }
+
     template <bool FirstByteCodecs, typename T>
     constexpr status_code decode_variant_alternative(T &value, major_type major, byte info, std::optional<std::uint64_t> &tag,
                                                      status_code &hard_error) {
         if constexpr (IsVariant<T>) {
             return decode_variant<FirstByteCodecs>(value, major, info, tag);
         } else if constexpr (IsTag<T>) {
-            if (!tag) {
-                std::uint64_t number{};
-                hard_error = decode_tag_argument(info, number);
-                if (hard_error != status_code::success)
-                    return hard_error;
-                tag = number;
-            }
+            hard_error = read_variant_tag<FirstByteCodecs>(info, tag);
+            if (!tag)
+                return hard_error;
 
             if constexpr (FirstByteCodecs)
                 return decode_after_tag(value, *tag, info);
@@ -2316,7 +2359,11 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                         if (status == status_code::success)
                             value = std::move(child);
                         return status;
-                    } else if (tag) {
+                    } else {
+                        hard_error = read_variant_tag<FirstByteCodecs>(info, tag);
+                        if (!tag)
+                            return hard_error;
+
                         // A codec can own the optional or its child. Give it
                         // the original header position and observe this tag only once.
                         [[maybe_unused]] const auto observed = observe_tag_once(current_offset());
@@ -2373,7 +2420,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 if (start.gave_up) {
                     // The variant retains its own tag. A rewind cannot undo
                     // notifications made while decoding a rejected payload.
-                    if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
+                    if constexpr (has_tag_observer) {
                         // A first-byte codec can enter a nested variant on
                         // the same tag, whose notification was suppressed.
                         const bool notified = !start.has_tag && tag && reread_tag_end_ != start.offset + tag_number_bytes(info);

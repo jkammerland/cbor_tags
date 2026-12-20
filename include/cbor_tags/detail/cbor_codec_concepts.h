@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -50,8 +51,9 @@ concept CodecStatusResult = requires(T result) {
     { result.error() } -> std::convertible_to<status_code>;
 };
 
-template <typename T>
-concept HasEncodedCborTagObserver = requires(T &observer, std::uint64_t tag) {
+// Exclude the codec registering a typed tag, including mixins derived from it.
+template <typename T, typename Owner = void>
+concept HasEncodedCborTagObserver = !std::derived_from<T, Owner> && requires(T &observer, std::uint64_t tag) {
     { observer.observe_encoded_cbor_tag(tag) } -> std::same_as<void>;
 };
 
@@ -60,15 +62,35 @@ concept HasEncodedCborItemObserver = requires(T &observer, Iterator cursor, Iter
     { observer.observe_encoded_cbor_item(static_cast<Iterator &&>(cursor), static_cast<Iterator &&>(end)) } -> std::same_as<void>;
 };
 
-template <typename T>
-concept HasDecodedCborTagObserver = requires(T &observer, std::uint64_t tag) {
+template <typename T, typename Owner = void>
+concept HasDecodedCborTagObserver = !std::derived_from<T, Owner> && requires(T &observer, std::uint64_t tag) {
     { observer.observe_decoded_cbor_tag(tag) } -> std::same_as<status_code>;
 };
 
-// A codec that registers the tag itself must still prevent a variant from
-// replaying the registration when a candidate declines its payload.
+// A graph codec can defer assigning an index until a first-byte codec
+// has had a chance to register a typed entry for the same tag.
+template <typename T>
+concept DefersDecodedTag = HasDecodedCborTagObserver<T> && requires(T &observer, std::uint64_t tag, std::size_t end) {
+    { observer.defer_decoded_cbor_tag(tag, end) } -> std::same_as<status_code>;
+    { observer.finish_decoded_cbor_tag() } -> std::same_as<status_code>;
+};
+
 struct tag_observer_access {
     template <typename Decoder> static constexpr void record(Decoder &decoder) { ++decoder.observed_tags_; }
+
+    // A codec that owns the registration still owes the other codecs a notification.
+    template <typename Codec, typename Encoder> static void encoded(Encoder &encoder, std::uint64_t tag) {
+        encoder.template notify_tag_observers<Codec>(tag);
+    }
+
+    template <typename Codec, typename Decoder> static status_code decoded(Decoder &decoder, std::uint64_t tag) {
+        if (decoder.reread_tag_end_ == decoder.current_offset())
+            return {};
+
+        return decoder.template notify_tag_observer<Codec>(tag);
+    }
+
+    template <typename Decoder> static auto offset(const Decoder &decoder) noexcept { return decoder.current_offset(); }
 };
 
 struct FalseType {};

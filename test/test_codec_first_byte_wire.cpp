@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -661,6 +662,37 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
 
     TEST_CASE("the other alternative of that variant is read as before") {
         check_reads<std::variant<reading<100>, int>, offset_readings>("05", std::variant<reading<100>, int>{std::in_place_index<1>, 5});
+    }
+
+    TEST_CASE("optional tag fallback rewinds a bidirectional view with a legacy input category") {
+        const auto bytes = to_bytes("d9000107");
+        // Returning bytes by value removes legacy random access but retains
+        // bidirectional traversal under the C++20 iterator concepts.
+        auto view = bytes | std::views::transform([](std::byte b) { return b; });
+        static_assert(std::ranges::bidirectional_range<const decltype(view)>);
+
+        std::variant<std::optional<tagged_marker>, reading<1>> choice;
+        auto                                                   decoder = make_decoder<count_tags, markers>(view);
+        REQUIRE(decoder(choice));
+        REQUIRE(choice.index() == 1);
+        CHECK_EQ(std::get<1>(choice).value, 7);
+        CHECK_EQ(decoder.seen, 1U);
+        CHECK(decoder.tell() == std::ranges::end(std::as_const(view)));
+    }
+
+    TEST_CASE("a rejecting tag observer stops variant dispatch in codec order") {
+        const auto                                             bytes = to_bytes("d9000107");
+        std::variant<std::optional<tagged_marker>, reading<1>> choice;
+
+        auto check = [&](auto decoder, unsigned expected) {
+            const auto result = decoder(choice);
+            REQUIRE_FALSE(result);
+            CHECK_EQ(result.error(), status_code::unsupported_operation);
+            CHECK_EQ(decoder.seen, expected);
+        };
+
+        check(make_decoder<reject_tags, count_tags, markers>(bytes), 0);
+        check(make_decoder<count_tags, reject_tags, markers>(bytes), 1);
     }
 
     TEST_CASE("a tagged alternative that fails partway leaves the next one the same bytes") {
