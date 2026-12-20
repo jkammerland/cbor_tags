@@ -2,6 +2,7 @@
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/codec/cwt.h>
+#include <cbor_tags/codec/shared_ptr.h>
 #include <doctest/doctest.h>
 #include <list>
 #include <map>
@@ -119,6 +120,47 @@ struct remainder_equal {
 } // namespace
 
 TEST_SUITE("roundtrip/cwt") {
+    TEST_CASE("skipping unknown fields preserves later shared pointer identities") {
+        const auto hidden = std::make_shared<int>(1);
+        const auto first  = std::make_shared<int>(2);
+        const auto second = std::make_shared<int>(3);
+
+        std::vector<std::byte> bytes;
+        auto                   send = [&](const auto &unknown) {
+            const auto sent = cwt::fields(cwt::field<1>(unknown), cwt::field<2>(first), cwt::field<3>(second), cwt::field<4>(first));
+            REQUIRE(make_encoder<codec::cwt, codec::shared_ptr>(bytes)(sent));
+        };
+        SUBCASE("one shareable") { send(hidden); }
+        SUBCASE("nested shareables") { send(std::vector{hidden, std::make_shared<int>(4)}); }
+
+        std::shared_ptr<int> x, y, ref;
+        auto                 received = cwt::fields(cwt::field<2>(x), cwt::field<3>(y), cwt::field<4>(ref));
+        REQUIRE(make_decoder<codec::cwt, codec::shared_ptr>(bytes)(received));
+        REQUIRE(x);
+        REQUIRE(y);
+        CHECK_EQ(*x, 2);
+        CHECK_EQ(*y, 3);
+        CHECK(ref == x);
+        CHECK(ref != y);
+    }
+
+    TEST_CASE("a reference to a skipped shareable cannot resolve to a later object") {
+        const auto             hidden = std::make_shared<int>(1);
+        const auto             kept   = std::make_shared<int>(2);
+        const auto             sent   = cwt::fields(cwt::field<1>(hidden), cwt::field<2>(kept), cwt::field<3>(hidden));
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt, codec::shared_ptr>(bytes)(sent));
+
+        std::shared_ptr<int> value, ref;
+        auto                 received = cwt::fields(cwt::field<2>(value), cwt::field<3>(ref));
+        const auto           result   = make_decoder<codec::cwt, codec::shared_ptr>(bytes)(received);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::error);
+        REQUIRE(value);
+        CHECK_EQ(*value, 2);
+        CHECK_FALSE(ref);
+    }
+
     TEST_CASE("custom fields allow an empty type with a single item codec") {
         using marker = custom_field_test::marker;
         const marker                required;

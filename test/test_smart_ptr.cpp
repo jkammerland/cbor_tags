@@ -1264,6 +1264,82 @@ TEST_CASE("shared_ptr codec uses IANA reference tags") {
     CHECK(decoded[0] == decoded[1]);
 }
 
+TEST_CASE("forwarding a raw shareable preserves following shared pointer identities") {
+    const auto             first  = std::make_shared<int>(1);
+    const auto             second = std::make_shared<int>(2);
+    std::vector<std::byte> source;
+    REQUIRE(make_encoder<codec::shared_ptr>(source)(first));
+
+    auto                               input = make_decoder(source);
+    decltype(input)::encoded_item_view view;
+    REQUIRE(input(view));
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::shared_ptr>(bytes)(view, second, second));
+
+    std::shared_ptr<int> x, y, ref;
+    REQUIRE(make_decoder<codec::shared_ptr>(bytes)(x, y, ref));
+    REQUIRE(x);
+    REQUIRE(y);
+    CHECK_EQ(*x, 1);
+    CHECK_EQ(*y, 2);
+    CHECK(ref == y);
+    CHECK(ref != x);
+}
+
+TEST_CASE("raw map views count nested shareables in both external scopes") {
+    const std::map<int, std::shared_ptr<int>> map{{1, std::make_shared<int>(1)}, {2, std::make_shared<int>(2)}};
+    std::vector<std::byte>                    bytes;
+    REQUIRE(make_encoder<codec::shared_ptr>(bytes)(map));
+
+    const std::list<std::byte>  storage(bytes.begin(), bytes.end());
+    const std::ranges::subrange input(storage.cbegin(), storage.cend());
+    static_assert(!std::ranges::sized_range<decltype(input)>);
+    auto                                decoder = make_decoder<codec::shared_ptr>(input);
+    decltype(decoder)::encoded_map_view view;
+
+    SUBCASE("both scopes reserve two indices") {
+        shared_ptr_decode_scope decoded;
+        decoder.set_shared_ptr_scope(decoded);
+        REQUIRE(decoder(view));
+        CHECK_EQ(decoded.size(), 2U);
+        CHECK(decoder.tell() == input.end());
+
+        std::vector<std::byte>  forwarded;
+        auto                    encoder = make_encoder<codec::shared_ptr>(forwarded);
+        shared_ptr_encode_scope encoded;
+        encoder.set_shared_ptr_scope(encoded);
+        REQUIRE(encoder(view));
+        CHECK_EQ(encoded.size(), 2U);
+
+        std::map<int, std::shared_ptr<int>> result;
+        REQUIRE(make_decoder<codec::shared_ptr>(forwarded)(result));
+        REQUIRE(result.at(1));
+        REQUIRE(result.at(2));
+        CHECK_EQ(*result.at(1), 1);
+        CHECK_EQ(*result.at(2), 2);
+    }
+
+    SUBCASE("a full decode table stops the scan") {
+        smart_ptr_test::decode_table table{1};
+        decoder.set_shared_ptr_scope(table);
+        const auto result = decoder(view);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::size_limit_exceeded);
+    }
+
+    SUBCASE("a full encode table stops forwarding") {
+        REQUIRE(decoder(view));
+        std::vector<std::byte>       forwarded;
+        auto                         encoder = make_encoder<codec::shared_ptr>(forwarded);
+        smart_ptr_test::encode_table table{1};
+        encoder.set_shared_ptr_scope(table);
+        const auto result = encoder(view);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::size_limit_exceeded);
+        CHECK(forwarded.empty());
+    }
+}
+
 TEST_CASE("sharedref indices count ordinary tag 28 items") {
     const auto pointer = std::make_shared<std::uint64_t>(2U);
 

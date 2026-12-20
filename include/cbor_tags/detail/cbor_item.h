@@ -493,7 +493,9 @@ template <std::size_t MaxDepth = 256> class cbor_item_skipper {
             break;
         case major_type::Tag:
             if constexpr (!std::is_same_v<TagObserver, std::nullptr_t>) {
-                observe_tag(depth_);
+                status = observe_tag(depth_, header_);
+                if (status != status_code::success)
+                    return false;
             }
             count = 1;
             break;

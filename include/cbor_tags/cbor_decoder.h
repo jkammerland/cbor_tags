@@ -1048,8 +1048,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         const auto                                             start = tell();
         detail::raw_encoded_item_bounds<iterator_t, size_type> bounds{};
-        const auto                                             status =
-            detail::read_raw_encoded_item_bounds<InputBuffer, size_type>(data_, start, expected_major, major_mismatch, bounds);
+        const auto status = detail::read_raw_encoded_item_bounds<InputBuffer, size_type>(data_, start, expected_major, major_mismatch,
+                                                                                         bounds, raw_view_tag_observer());
         if (status != status_code::success) {
             return status;
         }
@@ -2029,6 +2029,21 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     [[no_unique_address]] std::conditional_t<(detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...), std::optional<size_type>,
                                              no_tag_observer> reread_tag_end_{};
+
+    // A first-byte codec can borrow an entire item after variant dispatch
+    // observed its outer tag. Nested tags still need their own notifications.
+    constexpr auto raw_view_tag_observer() {
+        if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
+            return [this](std::size_t depth, const detail::cbor_item_header &header) {
+                if (depth == 0 && reread_tag_end_ == current_offset() + 1U + detail::cbor_argument_payload_size(header.additional_info)) {
+                    return status_code::success;
+                }
+                return static_cast<self_t &>(*this).observe_decoded_cbor_tag(header.argument);
+            };
+        } else {
+            return nullptr;
+        }
+    }
 
     // Restore the outer observer state when a codec finishes rereading a tag.
     struct [[nodiscard]] tag_observed_once {

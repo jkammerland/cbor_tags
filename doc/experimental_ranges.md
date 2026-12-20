@@ -354,9 +354,11 @@ The encoded view borrows from the decoder input. For contiguous input, `encoded.
 is available. For all supported input buffers, `encoded.bytes()` can be iterated.
 
 Constructing an encoded item, array, or map view directly from a byte range is
-unchecked. The caller must supply a complete item of the stated kind; neither
-construction nor forwarding through the encoder validates that claim. Keep the
-borrowed bytes alive and unchanged.
+unchecked. Supply a complete item of the stated kind and keep the borrowed
+bytes alive and unchanged. The default encoder forwards the bytes without
+validation. With [`codec::shared_ptr`](smart_pointers.md#shared-ownership), the
+encoder scans the item to maintain shared reference indices and restricts
+forwarding of raw references.
 
 ## Consumed Byte Views
 

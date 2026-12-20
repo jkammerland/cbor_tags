@@ -2,13 +2,96 @@
 
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/codec/shared_ptr.h>
+#include <cstdint>
 #include <doctest/doctest.h>
+#include <iterator>
 #include <list>
 #include <ranges>
+#include <span>
+#include <sstream>
+#include <variant>
+#include <vector>
 
 using namespace cbor::tags;
 
+namespace {
+struct shareable_view {
+    static constexpr std::uint64_t cbor_tag = 28;
+};
+
+template <typename Self> struct borrow_shareable : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    status_code decode(shareable_view &) {
+        typename Self::encoded_item_view item;
+        return static_cast<Self &>(*this).decode(item);
+    }
+};
+} // namespace
+
 TEST_SUITE("cbor_wire/encoded_item_views") {
+    TEST_CASE("a raw view rereading a variant tag observes each shareable once") {
+        // A wide outer tag, an inner tag, and a byte string containing tag-like bytes.
+        const auto                         input = to_bytes("d9001cd81c42d81c");
+        smart_ptr::shared_ptr_decode_scope table;
+        auto                               decoder = make_decoder<codec::shared_ptr, borrow_shareable>(input);
+        decoder.set_shared_ptr_scope(table);
+        std::variant<int, shareable_view> decoded;
+        REQUIRE(decoder(decoded));
+        CHECK(std::holds_alternative<shareable_view>(decoded));
+        CHECK_EQ(table.size(), 2U);
+        CHECK(decoder.tell() == input.end());
+    }
+
+    TEST_CASE("raw references cannot be rebound to a different shared pointer scope") {
+        const auto         bytes = to_bytes("82d81c01d81d00");
+        encoded_array_view view{std::span<const std::byte>{bytes}};
+
+        std::vector<std::byte> output;
+        const auto             result = make_encoder<codec::shared_ptr>(output)(view);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::unsupported_operation);
+        CHECK(output.empty());
+
+        REQUIRE(make_encoder(output)(view));
+        CHECK(output == bytes);
+    }
+
+    TEST_CASE("shared pointer forwarding needs a complete item on a multipass range") {
+        std::vector<std::byte> output;
+        auto                   encoder = make_encoder<codec::shared_ptr>(output);
+
+        SUBCASE("single-pass input is left untouched") {
+            using iterator = std::istreambuf_iterator<char>;
+            using range    = std::ranges::subrange<iterator, iterator, std::ranges::subrange_kind::sized>;
+            std::istringstream             input{"a!"};
+            basic_encoded_item_view<range> view{range{iterator{input}, iterator{}, 2U}};
+            const auto                     result = encoder(view);
+            REQUIRE_FALSE(result);
+            CHECK_EQ(result.error(), status_code::unsupported_operation);
+            CHECK_EQ(input.peek(), 'a');
+        }
+
+        SUBCASE("a missing payload fails after recording the header") {
+            const auto                         bytes = to_bytes("d81c");
+            smart_ptr::shared_ptr_encode_scope table;
+            encoder.set_shared_ptr_scope(table);
+            const auto result = encoder(encoded_item_view{std::span<const std::byte>{bytes}});
+            REQUIRE_FALSE(result);
+            CHECK_EQ(result.error(), status_code::incomplete);
+            CHECK_EQ(table.size(), 1U);
+        }
+
+        SUBCASE("trailing bytes cannot hide an extra shareable") {
+            const auto bytes  = to_bytes("01d81c02");
+            const auto result = encoder(encoded_item_view{std::span<const std::byte>{bytes}});
+            REQUIRE_FALSE(result);
+            CHECK_EQ(result.error(), status_code::trailing_input);
+        }
+        CHECK(output.empty());
+    }
+
     TEST_CASE("consumed header bytes do not claim a complete item for forwarding") {
         const auto input   = to_bytes("c101");
         auto       decoder = make_decoder_with_options<consumed_bytes_decoder_options>(input);

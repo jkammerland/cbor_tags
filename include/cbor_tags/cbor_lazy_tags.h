@@ -177,12 +177,13 @@ template <CborInputBuffer Buffer, typename Predicate> class tag_view : public st
             // Only a leading chain of tag headers shares this payload end.
             // Any other tag has an array or map between it and the chain.
             has_tags_in_containers_ = false;
-            auto observe_tag        = [this](std::size_t depth) {
+            auto observe_tag        = [this](std::size_t depth, const detail::cbor_item_header &) {
                 if (depth == remaining_chain_tags_) {
                     ++remaining_chain_tags_;
                 } else {
                     has_tags_in_containers_ = true;
                 }
+                return status_code::success;
             };
 
             detail::cbor_item_skipper<max_stack_depth> scan;

@@ -99,10 +99,20 @@ The first non-null pointer is written with tag 28. Later occurrences are tag
 ]
 ```
 
-Every tag 28 in the active reference scope consumes an index, including tags not
-produced by `cbor::tags::codec::shared_ptr`.
-
 An empty pointer is ordinary CBOR `null`.
+
+Every tag 28 in the active reference scope consumes an index, including tags
+inside [encoded item views](experimental_ranges.md#encoded-item-views). When
+decoding a view or skipping an unknown CWT field, the decoder reserves each
+index without creating a pointee. A typed reference to a skipped object fails
+with `status_code::error`. References to later objects retain their indices.
+
+When forwarding an encoded item, array, or map view, the shared pointer encoder
+scans the item for tag 28 before copying or borrowing the bytes. It returns
+`status_code::unsupported_operation` for single-pass ranges and for views
+containing tag 29. A raw reference carries no source table, so its index could
+identify a different object in the destination. To transfer shared references
+between scopes, decode the pointers and encode them in the destination scope.
 
 ### Polymorphic base pointers
 

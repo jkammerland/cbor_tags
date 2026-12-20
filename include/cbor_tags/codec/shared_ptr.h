@@ -1,7 +1,10 @@
 #pragma once
 
+#include "cbor_tags/detail/cbor_item.h"
 #include "cbor_tags/detail/smart_ptr_decode.h"
 #include "cbor_tags/smart_ptr/types.h"
+
+#include <ranges>
 
 namespace cbor::tags::codec {
 
@@ -66,6 +69,35 @@ template <typename Self> struct shared_ptr : base<Self> {
         auto observed = current_encode_scope().observe_untracked();
         if (!observed) {
             throw tags::detail::encode_status_exception{observed.error()};
+        }
+    }
+
+    template <IsEncodedItemView RawView, typename S = Self>
+        requires smart_ptr::detail::EncoderSelf<S>
+    void observe_encoded_cbor_item(const RawView &value) {
+        // Forwarding still needs the bytes after this structural scan.
+        if constexpr (!std::ranges::forward_range<const typename RawView::range_type>) {
+            throw tags::detail::encode_status_exception{status_code::unsupported_operation};
+        } else {
+            const auto                        bytes  = value.bytes();
+            auto                              cursor = bytes.begin();
+            auto                              status = status_code::success;
+            tags::detail::cbor_item_skipper<> scan;
+
+            auto observe_tag = [this](std::size_t, const tags::detail::cbor_item_header &header) {
+                // A raw view has no source table for rebasing a reference.
+                if (header.argument == smart_ptr::detail::sharedref_tag) {
+                    return status_code::unsupported_operation;
+                }
+                observe_encoded_cbor_tag(header.argument);
+                return status_code::success;
+            };
+            if (!scan.resume(cursor, bytes.end(), status, 0, observe_tag)) {
+                throw tags::detail::encode_status_exception{status};
+            }
+            if (cursor != bytes.end()) {
+                throw tags::detail::encode_status_exception{status_code::trailing_input};
+            }
         }
     }
 
