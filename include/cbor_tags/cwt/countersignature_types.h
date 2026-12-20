@@ -2,6 +2,7 @@
 
 #include "cbor_tags/cwt/fields.h"
 #include "cbor_tags/cwt/types.h"
+#include "cbor_tags/detail/cbor_attributes.h"
 
 namespace cbor::tags::cwt {
 
@@ -17,7 +18,7 @@ template <bool Borrowed = false, typename Extra = std::monostate> struct counter
     std::optional<countersignature_collection<signature_type>>       full;
     std::optional<detail::byte_storage<Borrowed>>                    abbreviated;
     std::optional<countersignature_collection<signature_type, true>> legacy;
-    [[no_unique_address]] Extra                                      extra{};
+    CBOR_TAGS_DETAIL_NO_UNIQUE_ADDRESS Extra                         extra{};
 };
 
 using countersignature_headers_view = countersignature_headers<true>;

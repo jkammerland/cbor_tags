@@ -2,6 +2,7 @@
 
 #include "cbor_tags/cbor.h"
 #include "cbor_tags/cbor_integer.h"
+#include "cbor_tags/detail/cbor_attributes.h"
 
 #include <optional>
 #include <span>
@@ -62,7 +63,7 @@ template <bool Borrowed, class Extra = std::monostate> struct basic_header_map {
     std::vector<detail::label_storage<Borrowed>>  crit{};
 
     std::optional<std::variant<std::uint64_t, detail::text_storage<Borrowed>>> typ{};
-    [[no_unique_address]] Extra                                                extra{};
+    CBOR_TAGS_DETAIL_NO_UNIQUE_ADDRESS Extra                                   extra{};
 
     // Receive-side labels include skipped entries; encoding uses the selected fields.
     std::vector<header_label> observed_labels{};
