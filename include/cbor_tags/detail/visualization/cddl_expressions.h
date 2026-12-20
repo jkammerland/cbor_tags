@@ -314,10 +314,7 @@ concept HasCDDLWireType = requires { typename cddl::wire_type_t<T>; };
 
 template <typename T> consteval bool cddl_external_tag_has_payload() {
     using fields         = aggregate_tuple_t<T>;
-    constexpr auto check = []<typename Field>() {
-        return HasCDDLWireType<Field> ||
-               !(IsAnyHeader<Field> || is_static_tag_t<Field>::value || is_dynamic_tag_t<Field> || IsTagOnlyTuple<Field>);
-    };
+    constexpr auto check = []<typename Field>() { return HasCDDLWireType<Field> || !(IsHeaderOrBreak<Field> || IsTagOnlyTuple<Field>); };
 
     return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
         return sizeof...(Is) != 0 && (check.template operator()<std::remove_cvref_t<std::tuple_element_t<Is, fields>>>() && ...);

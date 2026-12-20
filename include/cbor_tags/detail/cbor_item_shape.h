@@ -423,8 +423,7 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
         // Only a revisit through the same dispatch route is already checked.
         // Runtime recursion and resource policy remain caller-owned.
         return true;
-    } else if constexpr (IsAnyHeader<type> || std::same_as<type, as_array> || std::same_as<type, as_map> || IsIndefiniteBreak<type> ||
-                         is_static_tag_t<type>::value || is_dynamic_tag_t<type>) {
+    } else if constexpr (IsHeaderOrBreak<type>) {
         return false;
     } else if constexpr (!CoreOnly && payload_has_hook<T, Parents...>) {
         return true;

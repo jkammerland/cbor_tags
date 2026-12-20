@@ -1112,11 +1112,14 @@ set_tests_properties(message_roundtrip PROPERTIES LABELS "roundtrip")
 add_test(NAME transcoder_byte_counts_wire COMMAND tests "--test-suite=cbor_wire/transcoder_byte_counts")
 set_tests_properties(transcoder_byte_counts_wire PROPERTIES LABELS "cbor-wire")
 
-foreach(OPERATION IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE CDDL CDDL_HEADER)
+foreach(OPERATION IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE CDDL CDDL_HEADER CDDL_ARRAY CDDL_MAP CDDL_BREAK)
   string(TOLOWER "external_tag_empty_${OPERATION}_compile_fails" TEST_NAME)
   add_executable(${TEST_NAME} EXCLUDE_FROM_ALL external_tag_empty_compile_fail.cc)
   target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
   target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_${OPERATION})
+  if(OPERATION MATCHES "^CDDL")
+    target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_SCHEMA_TEST)
+  endif()
   add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
     "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
     "-DPASS_REGEX=external tag metadata requires a complete CBOR payload"

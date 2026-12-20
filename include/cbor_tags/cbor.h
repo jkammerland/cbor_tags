@@ -522,6 +522,15 @@ struct as_map {
 struct as_indefinite_map {};
 struct end_map {};
 
+namespace detail {
+
+// These tokens can appear in sequences but need a payload or enclosing container.
+template <typename T>
+concept IsHeaderOrBreak = IsAnyHeader<T> || std::same_as<T, as_array> || std::same_as<T, as_map> || IsIndefiniteBreak<T> ||
+                          is_static_tag_t<T>::value || is_dynamic_tag_t<T>;
+
+} // namespace detail
+
 template <typename T> struct as_indefinite {
     T &value_;
     constexpr explicit as_indefinite(T &value) : value_(value) {}
