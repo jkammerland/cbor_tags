@@ -45,6 +45,12 @@
 
 namespace cbor::tags {
 
+/** A one-shot decode failure and the next unread byte offset when it was reported. */
+struct decode_error {
+    status_code code;
+    std::size_t byte_offset;
+};
+
 namespace detail {
 struct walk_token_access;
 struct observed_tag_access;
@@ -1723,7 +1729,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             // Reuse a bounded scratch buffer across callbacks for non-contiguous input.
             std::array<byte, 256> piece{};
             for (auto remaining = payload_size; remaining != 0;) {
-                const auto count = static_cast<std::size_t>(std::min<size_type>(remaining, piece.size()));
+                // A short range may use an 8-bit extent. Keep the full scratch capacity.
+                using count_type = std::common_type_t<size_type, std::size_t>;
+                const auto count = static_cast<std::size_t>(std::min<count_type>(remaining, piece.size()));
                 for (std::size_t index = 0; index != count; ++index) {
                     if constexpr (!std::ranges::sized_range<const InputBuffer>) {
                         if (reader_.empty(data_)) {
@@ -2001,6 +2009,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         using byte_range  = typename encoded_byte_view::range_type;
         return expected_type{encoded_byte_view{byte_range{start, cursor, size}}};
     }
+
+    /** Returns the next unread byte's offset from the input start in constant time, including after failure. */
+    [[nodiscard]] constexpr std::size_t byte_offset() const noexcept { return current_offset(); }
 
     /** Returns an iterator to the next unread byte or the end of the input. */
     constexpr auto tell() const noexcept {
