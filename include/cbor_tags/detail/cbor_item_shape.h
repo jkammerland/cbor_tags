@@ -15,7 +15,7 @@
 
 namespace cbor::tags::detail {
 
-enum class payload_decode_context { direct, temporary, header, const_header, tag, indefinite };
+enum class payload_decode_context { direct, temporary, header, const_header, tag, indefinite, forwarded_range };
 template <payload_decode_context Context> using payload_context = std::integral_constant<payload_decode_context, Context>;
 template <typename T, payload_decode_context Context, bool CoreOnly> struct payload_visit {};
 template <typename Self> inline constexpr bool payload_is_decoder = requires { typename Self::input_buffer_type; };
@@ -355,11 +355,13 @@ template <typename T, typename... Parents> inline constexpr bool payload_has_hoo
 template <typename T, template <typename> typename HasHook, typename... Parents>
 inline constexpr bool payload_has_hook<T, payload_hooks<HasHook>, Parents...> = HasHook<T>::value;
 
-// A resumable array materializes proxies before suspension. Ordinary arrays
-// always bind the dereferenced iterator directly.
-template <typename Range, typename... Parents> inline constexpr bool materializes_array_proxy = false;
-template <typename Range, template <typename> typename HasHook, typename... Parents>
-inline constexpr bool materializes_array_proxy<Range, payload_hooks<HasHook>, Parents...> =
+template <typename... Parents> inline constexpr bool resumable_payload = false;
+template <template <typename> typename HasHook, typename... Parents>
+inline constexpr bool resumable_payload<payload_hooks<HasHook>, Parents...> = true;
+
+// A resumable array materializes proxies before suspension.
+template <typename Range>
+concept MaterializedArrayProxy =
     !std::same_as<std::remove_cvref_t<std::ranges::range_reference_t<Range>>, std::ranges::range_value_t<Range>> &&
     !CborRangeComponent<std::ranges::range_reference_t<Range>>;
 
@@ -367,8 +369,13 @@ template <typename Self, typename Argument, typename... Parents> consteval bool 
     // An ordinary overload may require a different sink. Probe it only
     // when there is no resumable hook for this argument.
     if constexpr (!payload_has_hook<Argument, Parents...>) {
-        if constexpr (!EncoderArgumentOverride<Self, Argument>)
-            return codec_payload_encodes_one_item<Self, Argument, Parents...>();
+        if constexpr (!EncoderArgumentOverride<Self, Argument>) {
+            // The resumable encoder traverses the named argument directly, including
+            // a mutable temporary materialized from an iterator proxy.
+            constexpr auto context = !payload_is_decoder<Self> && resumable_payload<Parents...> ? payload_decode_context::forwarded_range
+                                                                                                : payload_decode_context::direct;
+            return codec_payload_encodes_one_item<Self, Argument, Parents...>(payload_context<context>{});
+        }
     }
     return true;
 }
@@ -500,10 +507,11 @@ consteval bool codec_payload_encodes_one_item(payload_context<Context>, std::boo
             return codec_range_child_encodes_one_item<Self, typename type::value_type, IsFixedArray<type>, Parents..., visit>(
                 payload_context<Context>{});
         } else {
-            constexpr bool use_const = Context != payload_decode_context::indefinite && std::ranges::range<const type>;
+            constexpr bool use_const = Context != payload_decode_context::indefinite &&
+                                       Context != payload_decode_context::forwarded_range && std::ranges::range<const type>;
             using range              = std::conditional_t<use_const, const type, std::remove_reference_t<T>>;
 
-            if constexpr (!payload_is_decoder<Self> && materializes_array_proxy<range, Parents...>) {
+            if constexpr (!payload_is_decoder<Self> && resumable_payload<Parents...> && MaterializedArrayProxy<range>) {
                 return codec_range_argument_encodes_one_item<Self, std::ranges::range_value_t<range> &&, Parents..., visit>();
             } else {
                 using element = std::remove_reference_t<std::ranges::range_reference_t<range>>;

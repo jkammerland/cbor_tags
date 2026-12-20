@@ -1,8 +1,9 @@
+#include "range_payload_fixtures.h"
+
 #include <array>
 #include <cbor_tags/cbor_resumable.h>
 #include <cbor_tags/codec/shared_ptr.h>
 #include <cstddef>
-#include <iterator>
 #include <memory>
 #include <ranges>
 #include <vector>
@@ -17,45 +18,18 @@ template <typename Child> struct record {
 template <typename Child> constexpr auto cbor_tag(const record<Child> &) { return static_tag<8>{}; }
 #endif
 
-#if defined(CBOR_TAGS_CONST_PROJECTION)
-// Borrowing the const view selects the projection that yields a bare tag.
-struct projection {
-    constexpr unsigned      operator()(int &) const { return 7; }
-    constexpr static_tag<7> operator()(const int &) const { return {}; }
-};
-#elif defined(CBOR_TAGS_MARKER_PROXY)
-// Resumable encoding materializes the marker before it can suspend.
-struct marker_proxy {
-    marker_proxy() = default;
-    operator static_tag<7>() const { return {}; }
-};
-
-struct marker_iterator {
-    using value_type      = static_tag<7>;
-    using difference_type = std::ptrdiff_t;
-
-    int position{};
-
-    marker_proxy     operator*() const { return {}; }
-    marker_iterator &operator++() {
-        ++position;
-        return *this;
-    }
-    void operator++(int) { ++*this; }
-    bool operator==(const marker_iterator &) const = default;
-};
-
-static_assert(std::input_iterator<marker_iterator>);
-#endif
-
 int main() {
     std::vector<std::byte> bytes;
 
 #if defined(CBOR_TAGS_CONST_PROJECTION)
-    const auto items = std::array{1} | std::views::transform(projection{});
+    const auto items = std::array{1} | std::views::transform(range_payload::project_integer<false>{});
     record     value{as_indefinite{items}};
 #elif defined(CBOR_TAGS_MARKER_PROXY)
-    record value{std::ranges::subrange{marker_iterator{}, marker_iterator{1}, std::size_t{1}}};
+    static_tag<7> marker;
+    record        value{range_payload::one_proxy(marker)};
+#elif defined(CBOR_TAGS_PROJECTED_PROXY)
+    auto   items = std::views::single(7) | std::views::transform(range_payload::project_integer<true>{});
+    record value{range_payload::one_proxy(items)};
 #else
     // A ref_view exposes its element type through range traits.
     using markers = std::array<static_tag<7>, 1>;

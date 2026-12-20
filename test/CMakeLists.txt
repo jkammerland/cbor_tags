@@ -1150,6 +1150,9 @@ add_codec_customization_compile_fail_test(ref_view_shared_ptr_compile_fails
 add_codec_customization_compile_fail_test(marker_proxy_resumable_encode_compile_fails
   ref_view_payload_compile_fail.cc CBOR_TAGS_MARKER_PROXY "external tag metadata requires a complete CBOR payload")
 target_compile_definitions(marker_proxy_resumable_encode_compile_fails PRIVATE CBOR_TAGS_RESUMABLE_ENCODE)
+add_codec_customization_compile_fail_test(projected_proxy_resumable_encode_compile_fails
+  ref_view_payload_compile_fail.cc CBOR_TAGS_PROJECTED_PROXY "external tag metadata requires a complete CBOR payload")
+target_compile_definitions(projected_proxy_resumable_encode_compile_fails PRIVATE CBOR_TAGS_RESUMABLE_ENCODE)
 
 foreach(OPERATION IN ITEMS ENCODE RESUMABLE_ENCODE)
   string(TOLOWER "ref_view_external_tag_${OPERATION}_compile_fails" TEST_NAME)

@@ -1,3 +1,4 @@
+#include "range_payload_fixtures.h"
 #include "test_util.h"
 
 #include <array>
@@ -103,16 +104,6 @@ template <typename Child> constexpr auto cbor_tag(const range_record<Child> &) {
 
 template <typename T> using viewed_record = range_record<std::ranges::ref_view<std::array<T, 1>>>;
 using marker_array                        = range_record<std::vector<static_tag<7>>>;
-
-// Only the projection selected by the borrowed range produces a complete item.
-template <bool Const> struct project_integer {
-    template <typename Int> constexpr auto operator()(Int &value) const {
-        if constexpr (std::is_const_v<Int> == Const)
-            return static_cast<unsigned>(value);
-        else
-            return static_tag<7>{};
-    }
-};
 
 template <typename Self> struct complete_marker : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
@@ -311,8 +302,8 @@ TEST_SUITE("cbor_wire/custom_class_tags") {
     }
 
     TEST_CASE("an indefinite array validates the projection selected by its borrowed range") {
-        const auto immutable = std::array{42} | std::views::transform(project_integer<true>{});
-        auto       writable  = std::array{7} | std::views::transform(project_integer<false>{});
+        const auto immutable = std::array{42} | std::views::transform(range_payload::project_integer<true>{});
+        auto       writable  = std::array{7} | std::views::transform(range_payload::project_integer<false>{});
 
         const range_record     first{as_indefinite{immutable}};
         const range_record     second{as_indefinite{writable}};
@@ -339,6 +330,18 @@ TEST_SUITE("cbor_wire/custom_class_tags") {
         REQUIRE(result.done());
         REQUIRE(result.result());
         CHECK_EQ(to_hex(bytes), "c882f5f4");
+    }
+
+    TEST_CASE("a resumable array traverses a materialized view as mutable") {
+        auto                   items = std::views::single(7) | std::views::transform(range_payload::project_integer<false>{});
+        const range_record     source{range_payload::one_proxy(items)};
+        std::vector<std::byte> bytes;
+
+        auto enc    = make_resumable_encoder(bytes);
+        auto result = enc(source);
+        REQUIRE(result.done());
+        REQUIRE(result.result());
+        CHECK_EQ(to_hex(bytes), "c8818107");
     }
 
     TEST_CASE("array payload validation follows the element binding used by each codec") {
