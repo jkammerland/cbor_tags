@@ -1,7 +1,6 @@
 #pragma once
 
 #include <concepts>
-#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -70,8 +69,7 @@ concept HasDecodedCborTagObserver = !std::derived_from<T, Owner> && requires(T &
 // A graph codec can defer assigning an index until a first-byte codec
 // has had a chance to register a typed entry for the same tag.
 template <typename T>
-concept DefersDecodedTag = HasDecodedCborTagObserver<T> && requires(T &observer, std::uint64_t tag, std::size_t end) {
-    { observer.defer_decoded_cbor_tag(tag, end) } -> std::same_as<status_code>;
+concept DefersDecodedTag = HasDecodedCborTagObserver<T> && requires(T &observer) {
     { observer.finish_decoded_cbor_tag() } -> std::same_as<status_code>;
 };
 

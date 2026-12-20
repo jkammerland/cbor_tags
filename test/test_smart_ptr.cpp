@@ -179,6 +179,15 @@ template <typename Self> struct count_raw_observations : codec::base<Self> {
 
 template <typename Self> struct application_graph : codec::shared_ptr<Self> {};
 
+template <typename Self> struct audit_graph : codec::shared_ptr<Self> {
+    status_code observe_decoded_cbor_tag(std::uint64_t tag) {
+        if (tag == 100)
+            return status_code::unsupported_operation;
+
+        return codec::shared_ptr<Self>::observe_decoded_cbor_tag(tag);
+    }
+};
+
 template <typename Self> struct record_tags : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -200,6 +209,11 @@ struct shared_envelope {
     ordinary_shareable value;
 };
 
+struct nested_envelope {
+    bool                           tuple_header;
+    std::shared_ptr<std::uint64_t> pointer;
+};
+
 template <typename Self> struct read_shared_value : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
     unsigned calls{};
@@ -216,6 +230,27 @@ template <typename Self> struct read_shared_value : codec::decoder_base<Self> {
             return status;
 
         return dec.decode_after_tag(out.value, tag, info);
+    }
+
+    status_code decode(nested_envelope &out) {
+        auto      &dec   = static_cast<Self &>(*this);
+        const auto start = dec.byte_offset();
+        as_tag_any tag;
+        if (out.tuple_header) {
+            auto       fields = std::tie(tag);
+            const auto status = dec.decode(fields);
+            if (status != status_code::success)
+                return status;
+        } else {
+            const auto result = dec(tag);
+            if (!result)
+                return result.error();
+        }
+
+        // This fixture accepts the two-byte encoding of tag 28.
+        if (tag.tag != 28 || dec.byte_offset() - start != 2)
+            return status_code::no_match_for_tag;
+        return dec.decode_after_tag(out.pointer, tag.tag, std::byte{24});
     }
 
     status_code decode(ordinary_shareable &out) {
@@ -1484,6 +1519,53 @@ TEST_CASE("a full table reports a shareable registration failure before a payloa
     CHECK_EQ(result.error(), status_code::size_limit_exceeded);
 }
 
+TEST_CASE("a full table rejects a shareable before its payload is read") {
+    const auto             pointer = std::make_shared<std::uint64_t>(300);
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::shared_ptr>(bytes)(pointer));
+
+    auto check = [&](auto &value) {
+        smart_ptr_test::decode_table table{0};
+        auto                         dec = make_decoder<codec::shared_ptr>(bytes);
+        dec.set_shared_ptr_scope(table);
+
+        const auto result = dec(value);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::size_limit_exceeded);
+
+        auto       header = make_decoder(bytes);
+        as_tag_any tag;
+        REQUIRE(header(tag));
+        CHECK(dec.tell() == header.tell());
+    };
+
+    for (bool truncated : {false, true}) {
+        CAPTURE(truncated);
+        if (truncated)
+            bytes.pop_back();
+
+        smart_ptr_test::ordinary_shareable typed{{}, 9};
+        check(typed);
+        CHECK_EQ(typed.value, 9);
+
+        std::tuple<static_tag<28>, encoded_item_view> borrowed;
+        check(borrowed);
+        CHECK_EQ(std::get<1>(borrowed).size(), 0U);
+    }
+}
+
+TEST_CASE("a derived graph observer can reject a typed tag") {
+    const std::tuple<static_tag<100>, int> tagged{{}, 7};
+    std::vector<std::byte>                 bytes;
+    REQUIRE(make_encoder(bytes)(tagged));
+
+    std::tuple<static_tag<100>, int> decoded;
+    auto                             dec    = make_decoder<smart_ptr_test::audit_graph>(bytes);
+    const auto                       result = dec(decoded);
+    REQUIRE_FALSE(result);
+    CHECK_EQ(result.error(), status_code::unsupported_operation);
+}
+
 TEST_CASE("a derived shared pointer codec owns the same registration as its base") {
     const auto             first   = std::make_shared<int>(7);
     const auto             pointer = std::make_shared<int>(42);
@@ -1529,6 +1611,15 @@ TEST_CASE("a bounded table resolves both references when a codec rereads the fir
         smart_ptr_test::shared_envelope envelope;
         REQUIRE(dec(envelope));
         CHECK_EQ(envelope.value.value, 1U);
+    }
+
+    SUBCASE("nested header read") {
+        smart_ptr_test::nested_envelope envelope{};
+        SUBCASE("public call") { envelope.tuple_header = false; }
+        SUBCASE("tuple member") { envelope.tuple_header = true; }
+        REQUIRE(dec(envelope));
+        REQUIRE(envelope.pointer);
+        CHECK_EQ(*envelope.pointer, 1U);
     }
 
     std::shared_ptr<std::uint64_t> first_ref, decoded, second_ref;

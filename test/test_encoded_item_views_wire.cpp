@@ -169,6 +169,24 @@ TEST_SUITE("cbor_wire/encoded_item_views") {
         CHECK(decoder.tell() == input.end());
     }
 
+    TEST_CASE("a full table rejects a replayed raw shareable before borrowing its bytes") {
+        struct full_table : smart_ptr::shared_ptr_decode_scope {
+            expected<void, status_code> insert_untracked() { return unexpected<status_code>{status_code::size_limit_exceeded}; }
+        } table;
+
+        const auto input   = to_bytes("d81c19012c");
+        auto       decoder = make_decoder<codec::shared_ptr, record_tags, borrow_shareable>(input);
+        decoder.set_shared_ptr_scope(table);
+        std::variant<int, shareable_view> decoded;
+        const auto                        result = decoder(decoded);
+
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::size_limit_exceeded);
+        CHECK_EQ(decoded.index(), 0U);
+        CHECK(decoder.tell() == input.begin());
+        CHECK(decoder.seen == std::vector<std::uint64_t>{28});
+    }
+
     TEST_CASE("raw references cannot be rebound to a different shared pointer scope") {
         const auto         bytes = to_bytes("82d81c01d81d00");
         encoded_array_view view{std::span<const std::byte>{bytes}};

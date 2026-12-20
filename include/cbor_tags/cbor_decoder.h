@@ -1045,6 +1045,14 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     template <typename RawView>
         requires IsEncodedItemView<RawView>
     constexpr status_code decode_encoded_view(RawView &value, std::optional<major_type> expected_major, status_code major_mismatch) {
+        // A raw scan owns the complete item even when replaying a tag.
+        // Settle its index before publishing any borrowed bytes.
+        if constexpr (has_deferred_tag) {
+            const auto status = finish_decoded_tag();
+            if (status != status_code::success)
+                return status;
+        }
+
         if (reader_.empty(data_)) {
             return status_code::incomplete;
         }
@@ -1899,6 +1907,16 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     [[gnu::always_inline]]
 #endif
     constexpr auto read_initial_byte() {
+        // Reading the payload commits the previous header. A codec stepping
+        // back across the header can still claim its typed registration.
+        if constexpr (has_deferred_tag) {
+            if (!reread_tag_end_ || current_offset() >= *reread_tag_end_) {
+                const auto status = finish_decoded_tag();
+                if (status != status_code::success)
+                    throw detail::decode_status_exception{status};
+            }
+        }
+
         if (reader_.empty(data_)) {
             throw parse_incomplete_exception("Unexpected end of input");
         }
@@ -1915,18 +1933,32 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         [[maybe_unused]] size_t      index{0};
         [[maybe_unused]] status_code result{status_code::success};
 
+        // An inner call can read just the header for decode_after_tag().
+        // Only the outer call finalizes a header left at the end of an argument.
+        bool nested{};
+
+        constexpr explicit status_collector(Dec &dec) : dec_(dec) {
+            if constexpr (has_deferred_tag)
+                nested = std::exchange(dec_.collecting_, true);
+        }
+
+        constexpr ~status_collector() {
+            if constexpr (has_deferred_tag)
+                dec_.collecting_ = nested;
+        }
+
         template <typename U> constexpr bool operator()(U &&arg) {
             if constexpr (std::is_same_v<void, decltype(dec_.decode(arg))>) {
                 dec_.decode(arg);
             } else {
                 result = dec_.decode(arg);
 
-                // Registration belongs to the header, so its failure takes
-                // precedence over a later payload mismatch.
-                if constexpr ((detail::DefersDecodedTag<Decoders<self_t>> || ...)) {
-                    const auto status = dec_.finish_decoded_tag();
-                    if (status != status_code::success)
-                        result = status;
+                if constexpr (has_deferred_tag) {
+                    if (!nested) {
+                        const auto status = dec_.finish_decoded_tag();
+                        if (status != status_code::success)
+                            result = status;
+                    }
                 }
 
                 index++;
@@ -2023,6 +2055,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     static constexpr bool has_tag_observer = (detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...);
+    static constexpr bool has_deferred_tag = (detail::DefersDecodedTag<Decoders<self_t>> || ...);
 
     // Decoders without a tag observer need no replay state or storage.
     struct no_tag_observer {};
@@ -2031,6 +2064,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     struct no_tag_count {};
     [[no_unique_address]] std::conditional_t<has_tag_observer, std::size_t, no_tag_count> observed_tags_{};
+
+    struct no_deferred_tag {};
+    [[no_unique_address]] std::conditional_t<has_deferred_tag, bool, no_deferred_tag> collecting_{};
 
     friend struct detail::tag_observer_access;
 
@@ -2054,10 +2090,13 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                         return;
 
                     auto number = tag;
-                    if constexpr (MayReplay && detail::DefersDecodedTag<Codec>)
-                        status = codec.defer_decoded_cbor_tag(number, current_offset());
-                    else
-                        status = codec.observe_decoded_cbor_tag(number);
+                    status      = codec.observe_decoded_cbor_tag(number);
+
+                    // A scan or a wire token cannot hand the header to a typed codec.
+                    if constexpr (!MayReplay && detail::DefersDecodedTag<Codec>) {
+                        if (status == status_code::success)
+                            status = codec.finish_decoded_cbor_tag();
+                    }
                 }
             };
             (notify(static_cast<Decoders<self_t> &>(*this)), ...);
@@ -2066,10 +2105,6 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     constexpr status_code finish_decoded_tag() {
-        // A nested call can still be choosing how to consume the outer tag.
-        if (reread_tag_end_)
-            return status_code::success;
-
         auto status = status_code::success;
         auto finish = [&]<typename Codec>(Codec &codec) {
             if constexpr (detail::DefersDecodedTag<Codec>) {
