@@ -87,6 +87,31 @@ TEST_CASE("to_tuple owns value members of rvalue aggregates") {
     CHECK_EQ(std::get<0>(copy), source.value);
 }
 
+TEST_CASE("to_tuple borrows a field or moves it exactly once") {
+    struct Field {
+        int &moves;
+
+        explicit Field(int &count) : moves(count) {}
+        Field(const Field &) = delete;
+        Field(Field &&other) noexcept : moves(other.moves) { ++moves; }
+    };
+    struct Record {
+        Field field;
+    };
+
+    int    moves = 0;
+    Record record{Field{moves}};
+
+    auto borrowed = to_tuple(record);
+    CHECK_EQ(&std::get<0>(borrowed), &record.field);
+    CHECK_EQ(moves, 0);
+
+    auto owned = to_tuple(std::move(record));
+    static_assert(std::same_as<decltype(owned), std::tuple<Field>>);
+    CHECK_EQ(&std::get<0>(owned).moves, &moves);
+    CHECK_EQ(moves, 1);
+}
+
 TEST_CASE("to_tuple owns rvalue reference members of temporary aggregates") {
     struct Record {
         int &&value;
@@ -123,6 +148,7 @@ TEST_CASE("to_tuple propagates exceptions from moving rvalue members") {
         ThrowingMove value;
     };
 
+    static_assert(noexcept(to_tuple(std::declval<ThrowingMoveAggregate &>())));
     static_assert(!noexcept(to_tuple(ThrowingMoveAggregate{})));
     CHECK_THROWS_AS(to_tuple(ThrowingMoveAggregate{}), std::runtime_error);
 }

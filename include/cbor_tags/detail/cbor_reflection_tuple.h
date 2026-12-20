@@ -8,40 +8,43 @@ namespace cbor::tags {
 
 namespace detail {
 
-template <typename T> constexpr auto aggregate_fields(T &&object) noexcept;
+template <bool CheckNoexcept, typename T> constexpr auto aggregate_fields(T &&object);
 
-// The member expression supplies the object's cv-qualification. Its declared
-// type distinguishes a borrowed lvalue reference from a named rvalue reference.
-template <typename T, typename... Declared, typename... Fields> constexpr auto forward_fields(Fields &...fields) noexcept {
-    if constexpr (std::is_lvalue_reference_v<T>) {
-        return std::tie(fields...);
+// Query the same construction used for rvalues without building an intermediate tuple.
+template <bool CheckNoexcept, typename... Fields> constexpr auto materialize_fields(Fields &&...fields) {
+    using result = std::tuple<std::conditional_t<std::is_lvalue_reference_v<Fields>, Fields, std::remove_cv_t<Fields>>...>;
+
+    if constexpr (CheckNoexcept) {
+        return std::bool_constant<noexcept(result{std::forward<Fields>(fields)...})>{};
     } else {
-        return std::forward_as_tuple(std::forward<std::conditional_t<std::is_lvalue_reference_v<Declared>, Fields &, Fields>>(fields)...);
+        return result{std::forward<Fields>(fields)...};
     }
 }
 
-// The backends forward value members of rvalues as xvalues. Only lvalue
-// references can pass through to the public tuple without materialization.
-template <typename... Fields>
-using reflected_tuple = std::tuple<std::conditional_t<std::is_lvalue_reference_v<Fields>, Fields, std::remove_cvref_t<Fields>>...>;
+// The member expression supplies the object's cv-qualification. Its declared
+// type distinguishes a borrowed lvalue reference from a named rvalue reference.
+template <bool CheckNoexcept, typename T, typename... Declared, typename... Fields> constexpr auto forward_fields(Fields &...fields) {
+    if constexpr (std::is_lvalue_reference_v<T>) {
+        return std::tie(fields...);
+    } else {
+        return detail::materialize_fields<CheckNoexcept>(
+            std::forward<std::conditional_t<std::is_lvalue_reference_v<Declared>, Fields &, Fields>>(fields)...);
+    }
+}
 
-template <typename... Fields>
-constexpr auto
-materialize_fields(std::tuple<Fields...> &&fields) noexcept(std::is_nothrow_constructible_v<reflected_tuple<Fields...>, Fields...>)
-    -> reflected_tuple<Fields...> {
-    return std::apply([](Fields... members) { return reflected_tuple<Fields...>{std::forward<Fields>(members)...}; }, std::move(fields));
+// Borrowing fields never needs to instantiate their owning tuple constructors.
+template <typename T> consteval bool tuple_nothrow() {
+    if constexpr (std::is_lvalue_reference_v<T>) {
+        return true;
+    } else {
+        return decltype(detail::aggregate_fields<true>(std::declval<T>()))::value;
+    }
 }
 
 } // namespace detail
 
-template <typename T>
-constexpr auto to_tuple(T &&object) noexcept(std::is_lvalue_reference_v<T> ||
-                                             noexcept(detail::materialize_fields(detail::aggregate_fields(std::forward<T>(object))))) {
-    if constexpr (std::is_lvalue_reference_v<T>) {
-        return detail::aggregate_fields(object);
-    } else {
-        return detail::materialize_fields(detail::aggregate_fields(std::forward<T>(object)));
-    }
+template <typename T> constexpr auto to_tuple(T &&object) noexcept(detail::tuple_nothrow<T>()) {
+    return detail::aggregate_fields<false>(std::forward<T>(object));
 }
 
 } // namespace cbor::tags
