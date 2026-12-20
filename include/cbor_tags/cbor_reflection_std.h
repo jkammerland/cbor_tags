@@ -13,9 +13,7 @@
 
 #if CBOR_TAGS_HAS_STD_REFLECTION
 
-namespace cbor::tags {
-
-namespace detail {
+namespace cbor::tags::detail {
 constexpr std::size_t MAX_REFLECTION_MEMBERS = std::numeric_limits<std::size_t>::max() - 1;
 
 template <typename T> consteval auto aggregate_member_count() {
@@ -40,9 +38,7 @@ template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {
     return aggregate_fields_impl(std::forward<T>(object), std::make_index_sequence<member_count>{});
 }
 
-} // namespace detail
-
-} // namespace cbor::tags
+} // namespace cbor::tags::detail
 
 #include "cbor_tags/cbor_reflection_named.h"
 

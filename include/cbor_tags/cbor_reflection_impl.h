@@ -11,9 +11,7 @@
 
 #if !CBOR_TAGS_HAS_STD_REFLECTION && !CBOR_TAGS_HAS_BOOST_PFR_NAMES
 
-namespace cbor::tags {
-
-namespace detail {
+namespace cbor::tags::detail {
 constexpr size_t MAX_REFLECTION_MEMBERS = 24;
 
 template <typename T, typename... Fields>
@@ -124,8 +122,6 @@ constexpr auto aggregate_binding_count = []() consteval {
         return std::tuple_size_v<decltype(to_tuple(std::declval<type &>()))>;
     }
 }();
-} // namespace detail
-
-} // namespace cbor::tags
+} // namespace cbor::tags::detail
 
 #endif

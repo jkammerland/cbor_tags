@@ -13,9 +13,7 @@
 
 #if CBOR_TAGS_HAS_BOOST_PFR_NAMES
 
-namespace cbor::tags {
-
-namespace detail {
+namespace cbor::tags::detail {
 constexpr std::size_t MAX_REFLECTION_MEMBERS = std::numeric_limits<std::size_t>::max() - 1;
 
 template <typename T> consteval auto aggregate_member_count() { return boost::pfr::tuple_size_v<std::remove_cvref_t<T>>; }
@@ -38,9 +36,7 @@ template <typename T> constexpr auto aggregate_fields(T &&object) noexcept {
     }
 }
 
-} // namespace detail
-
-} // namespace cbor::tags
+} // namespace cbor::tags::detail
 
 #include "cbor_tags/cbor_reflection_named.h"
 
