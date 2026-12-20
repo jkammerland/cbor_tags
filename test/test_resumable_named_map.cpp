@@ -58,6 +58,11 @@ bool same_extended(const named_extended &lhs, const named_extended &rhs) {
     return lhs.id == rhs.id && lhs.extra.value_ == rhs.extra.value_;
 }
 
+struct named_multimap {
+    int                                                 id{};
+    as_named_extension<std::multimap<std::string, int>> extra;
+};
+
 struct named_sensor {
     int id{};
 };
@@ -312,6 +317,43 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(operation.resume() == resume_state::need_output);
         CHECK(operation.committed_bytes() > 0);
         CHECK(operation.committed_bytes() <= 16);
+    }
+
+    TEST_CASE("named map encoders reject duplicate and shadowing multimap keys") {
+        named_multimap sent{};
+        SUBCASE("duplicate extension key") { sent.extra.value_ = {{"foo", 1}, {"bar", 2}, {"foo", 3}}; }
+        SUBCASE("extension key shadows a fixed field") { sent.extra.value_ = {{"id", 1}}; }
+
+        std::vector<std::byte> ordinary;
+        const auto             result = make_encoder(ordinary)(as_named_map{sent});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == status_code::error);
+
+        std::vector<std::byte> output;
+        auto                   encoder   = make_resumable_encoder(output);
+        auto                   operation = encoder(as_named_map{sent});
+        REQUIRE(operation.done());
+        REQUIRE_FALSE(operation.result());
+        CHECK(operation.result().error() == status_code::error);
+        CHECK(output.empty());
+    }
+
+    TEST_CASE("named map encoders preserve distinct multimap extension keys") {
+        named_multimap sent{};
+        sent.id             = 7;
+        sent.extra.value_   = {{"foo", 1}, {"bar", 2}};
+        const auto ordinary = encode_named(sent);
+
+        std::vector<std::byte> output;
+        auto                   encoder   = make_resumable_encoder(output);
+        auto                   operation = encoder(as_named_map{sent});
+        REQUIRE(operation.done());
+        REQUIRE(operation.result());
+        CHECK(output == ordinary);
+
+        check_named_map_value(output, sent, [](const auto &actual, const auto &expected) {
+            return actual.id == expected.id && actual.extra.value_ == expected.extra.value_;
+        });
     }
 
     TEST_CASE("named map encoding rejects a shadowing extension key before writing") {
