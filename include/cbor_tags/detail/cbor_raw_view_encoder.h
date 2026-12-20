@@ -21,7 +21,7 @@ template <typename T> struct cbor_raw_view_encoder {
     template <typename RawView>
         requires IsEncodedItemView<RawView>
     constexpr void encode_encoded_view(const RawView &value) {
-        auto &enc = underlying<T>(this);
+        auto &enc        = underlying<T>(this);
         using range_type = typename std::remove_cvref_t<RawView>::range_type;
         if constexpr (HasEncodedCborItemObserver<T, std::ranges::iterator_t<const range_type>>) {
             // The encoder must still be able to forward the original bytes after observation.

@@ -2353,8 +2353,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         constexpr bool steps_back = FirstByteCodecs && variant_alternatives_step_back;
         variant_start  start{steps_back ? current_offset() : size_type{0}, steps_back && tag.has_value(), false};
         const auto     initial_observations = tag_observation_count();
-        bool           saw_incomplete = false;
-        status_code    hard_error     = status_code::success;
+        bool           saw_incomplete       = false;
+        status_code    hard_error           = status_code::success;
 
         auto try_decode = [&]<bool CatchAllPass, typename T, std::size_t Index = 0>() {
             if (hard_error != status_code::success || !detail::matches_major_dispatch<T>(major))
