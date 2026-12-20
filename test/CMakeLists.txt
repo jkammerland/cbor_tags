@@ -1401,14 +1401,16 @@ endfunction()
 add_executable(resumable_conversion_retry resumable_conversion_retry.cc)
 target_link_libraries(resumable_conversion_retry PRIVATE cbor::tags)
 add_test(NAME resumable_conversion_retry COMMAND resumable_conversion_retry)
-foreach(CASE WEAK_ENCODE WEAK_TEMPORARY CORE_CONVERSION)
+# A static conversion still needs declarations for all viable codecs, even
+# when the closer overload carries its own declaration.
+foreach(CASE WEAK_ENCODE WEAK_TEMPORARY CORE_CONVERSION STATIC_WINNER_ENCODE)
   add_resumable_retry_failure_from(resumable_conversion_retry.cc ${CASE}
     "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in" CBOR_RETRY_${CASE})
 endforeach()
 add_resumable_retry_failure_from(resumable_conversion_retry.cc STATIC_ENCODE
   "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in"
   CBOR_RETRY_STATIC_ENCODE CBOR_RETRY_CORE_CONVERSION)
-foreach(CASE WEAK_DECODE STATIC_DIRECT RVALUE_INFO)
+foreach(CASE WEAK_DECODE STATIC_DIRECT RVALUE_INFO STATIC_WINNER_DECODE)
   add_resumable_retry_failure_from(resumable_conversion_retry.cc ${CASE}
     "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in" CBOR_RETRY_${CASE})
 endforeach()

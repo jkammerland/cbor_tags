@@ -5,17 +5,55 @@
 
 namespace cbor::tags::detail {
 
-// Keep the ordinary overload set intact. A second path to one mixin makes
-// the implicit object conversion ambiguous only when its member is selected.
-// These types are used in unevaluated calls, never constructed.
-template <typename Codec> struct additional_codec_base : Codec {};
-
-template <typename Encoder, typename Codec> struct encode_owner_probe : Encoder, additional_codec_base<Codec> {
-    using Encoder::encode;
+// Keep every mixin bound to the original transcoder, including its helper
+// methods. Hide only the candidate's overloads until we choose their access.
+template <typename Codec> struct masked_codec : Codec {
+    void encode() = delete;
+    void decode() = delete;
 };
 
-template <typename Decoder, typename Codec> struct decode_owner_probe : Decoder, additional_codec_base<Codec> {
-    using Decoder::decode;
+template <typename Transcoder, typename Codec> struct other_overloads;
+
+template <template <typename, typename, template <typename> typename...> typename Transcoder, typename Buffer, typename Options,
+          template <typename> typename... Mixins, typename Codec>
+struct other_overloads<Transcoder<Buffer, Options, Mixins...>, Codec> {
+    using self = Transcoder<Buffer, Options, Mixins...>;
+
+    template <typename Mixin> struct bind {
+        template <typename> using type = std::conditional_t<std::same_as<Mixin, Codec>, masked_codec<Codec>, Mixin>;
+    };
+
+    using type = Transcoder<Buffer, Options, bind<Mixins<self>>::template type...>;
+};
+
+template <typename Transcoder, typename Codec> using other_overloads_t = typename other_overloads<Transcoder, Codec>::type;
+
+// A core declaration can hide an identical mixin overload. Check that the
+// recombined overload set is unambiguous before testing its access.
+template <typename Encoder, typename Codec> struct public_encode_probe : other_overloads_t<Encoder, Codec> {
+    using other_overloads_t<Encoder, Codec>::encode;
+    using Codec::encode;
+};
+
+template <typename Decoder, typename Codec> struct public_decode_probe : other_overloads_t<Decoder, Codec> {
+    using other_overloads_t<Decoder, Codec>::decode;
+    using Codec::decode;
+};
+
+// Overload resolution precedes access checking. A call that becomes inaccessible
+// when we make one mixin private selected that mixin.
+template <typename Encoder, typename Codec> struct encode_owner_probe : other_overloads_t<Encoder, Codec> {
+    using other_overloads_t<Encoder, Codec>::encode;
+
+  private:
+    using Codec::encode;
+};
+
+template <typename Decoder, typename Codec> struct decode_owner_probe : other_overloads_t<Decoder, Codec> {
+    using other_overloads_t<Decoder, Codec>::decode;
+
+  private:
+    using Codec::decode;
 };
 
 struct core_payload_overload {};

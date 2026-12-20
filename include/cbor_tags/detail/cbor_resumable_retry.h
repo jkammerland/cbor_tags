@@ -91,9 +91,20 @@ template <typename Transcoder, typename T, payload_decode_context Context> const
     return CanDecodeInContext<Transcoder, T, form> && !CanDecodeInContext<core, T, form>;
 }
 
+// Test the same argument categories without an implicit object.
+template <typename Decoder, typename... Args>
+concept CanStaticDecode = requires { Decoder::decode(std::declval<Args>()...); };
+
+template <typename Decoder> struct static_decode_probe {
+    template <typename... Args>
+        requires CanStaticDecode<Decoder, Args &&...>
+    status_code decode(Args &&...);
+};
+
 template <typename Transcoder, typename T, payload_decode_context Context, typename Codec>
 concept OwnsDecodeCall =
-    CanDecodeInContext<Transcoder, T, Context> && !CanDecodeInContext<decode_owner_probe<Transcoder, Codec>, T, Context>;
+    CanDecodeInContext<Transcoder, T, Context> && !CanDecodeInContext<decode_owner_probe<Transcoder, Codec>, T, Context> &&
+    CanDecodeInContext<public_decode_probe<Transcoder, Codec>, T, Context>;
 
 template <typename Transcoder, typename T, payload_decode_context Context, typename... Codecs>
 consteval bool conversion_decode_retry_allowed() {
@@ -109,7 +120,8 @@ consteval bool conversion_decode_retry_allowed() {
     }();
 
     // If the winner is static, require all viable candidates to opt in.
-    constexpr bool identified        = (OwnsDecodeCall<Transcoder, T, form, Codecs> || ...);
+    constexpr bool identified =
+        !CanDecodeInContext<static_decode_probe<Transcoder>, T, form> && (OwnsDecodeCall<Transcoder, T, form, Codecs> || ...);
     constexpr auto needs_declaration = []<typename Codec> {
         if constexpr (identified)
             return RetryDecodeObserver<Codec> || OwnsDecodeCall<Transcoder, T, form, Codec>;
@@ -292,12 +304,10 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
             return group<payload, Parents..., visit>();
         } else if constexpr (CoreOnly) {
             return true;
-        } else if constexpr (CanEncodeArgument<Transcoder, argument_type> &&
-                             (!CanEncodeArgument<encode_owner_probe<Transcoder, Codecs>, argument_type> || ...)) {
+        } else if constexpr (!SelectsStaticEncode<Transcoder, argument_type> &&
+                             (OwnsEncodeCall<Transcoder, argument_type, Codecs> || ...)) {
             // A weaker conversion, even to a built-in type, cannot authorize the winner.
-            return (
-                (CanEncodeArgument<encode_owner_probe<Transcoder, Codecs>, argument_type> || resumable_retry_declared<T, Codecs, true>()) &&
-                ...);
+            return ((!OwnsEncodeCall<Transcoder, argument_type, Codecs> || resumable_retry_declared<T, Codecs, true>()) && ...);
         } else if constexpr (written_without_codecs<argument_type>() && !SelectsStaticEncode<Transcoder, argument_type>) {
             return true;
         } else {

@@ -27,6 +27,10 @@ template <typename Self> struct codec_payload_mixin_customization;
 template <typename Encoder, typename Argument>
 concept CanEncodeArgument = requires(Encoder &encoder) { encoder.encode(std::declval<Argument>()); };
 
+template <typename Encoder, typename Argument, typename Codec>
+concept OwnsEncodeCall = CanEncodeArgument<Encoder, Argument> && !CanEncodeArgument<encode_owner_probe<Encoder, Codec>, Argument> &&
+                         CanEncodeArgument<public_encode_probe<Encoder, Codec>, Argument>;
+
 // A static winner needs no implicit object, even if a core conversion is viable.
 template <typename Encoder, typename Argument>
 concept SelectsStaticEncode = requires { Encoder::encode(std::declval<Argument>()); };
@@ -82,7 +86,7 @@ struct codec_payload_mixin_customization<encoder<Buffer, Options, Codecs...>> {
                               std::same_as<Codec, cbor_optional_encoder<self_type>> || std::same_as<Codec, cbor_variant_encoder<self_type>>)
                     return false;
                 else
-                    return !CanEncodeArgument<encode_owner_probe<self_type, Codec>, Argument>;
+                    return OwnsEncodeCall<self_type, Argument, Codec>;
             };
             return (selected.template operator()<Codecs<self_type>>() || ...);
         }

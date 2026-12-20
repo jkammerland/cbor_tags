@@ -51,6 +51,31 @@ template <typename Self> struct empty_item_codec : codec::base<Self> {
     }
 };
 
+// Preserve the installed mixin's original Self, including its constraints.
+template <typename Self, unsigned Value> struct configured_encoder {
+    auto encode(const empty_item &)
+        requires std::derived_from<Self, configured_encoder>
+    {
+        return static_cast<Self &>(*this).encode(Value);
+    }
+
+    auto write_value() { return static_cast<Self &>(*this)(Value); }
+
+    // The core array overload hides this identical signature.
+    template <IsArray T> void encode(const T &) { static_cast<Self &>(*this).encode(Value); }
+};
+
+// Looking up a member customization can instantiate its deduced return type.
+struct uses_codec_helper {
+    template <typename Encoder> auto encode(Encoder &enc) const { return enc.write_value(); }
+};
+
+template <typename Self> using configured = configured_encoder<Self, 7>;
+using configured_output                   = decltype(make_encoder<configured>(std::declval<std::vector<std::byte> &>()));
+static_assert(detail::BoundEncoderOverride<configured_output, const empty_item &>);
+static_assert(!detail::BoundEncoderOverride<configured_output, const std::vector<empty_item> &>);
+static_assert(!detail::BoundEncoderOverride<configured_output, const uses_codec_helper &>);
+
 template <typename T> void check_empty_wire(T &value, const std::vector<std::byte> &wire) {
     std::vector<std::byte> bytes;
     auto                   enc = make_encoder(bytes);
