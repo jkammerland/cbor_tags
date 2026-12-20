@@ -58,9 +58,13 @@ bool same_extended(const named_extended &lhs, const named_extended &rhs) {
     return lhs.id == rhs.id && lhs.extra.value_ == rhs.extra.value_;
 }
 
-struct named_multimap {
-    int                                                 id{};
-    as_named_extension<std::multimap<std::string, int>> extra;
+struct by_length {
+    bool operator()(std::string_view left, std::string_view right) const { return left.size() < right.size(); }
+};
+
+template <typename Compare = std::less<std::string>> struct named_multimap {
+    int                                                          id{};
+    as_named_extension<std::multimap<std::string, int, Compare>> extra;
 };
 
 struct named_sensor {
@@ -320,26 +324,42 @@ TEST_SUITE("cbor_wire/resumable") {
     }
 
     TEST_CASE("named map encoders reject duplicate and shadowing multimap keys") {
-        named_multimap sent{};
-        SUBCASE("duplicate extension key") { sent.extra.value_ = {{"foo", 1}, {"bar", 2}, {"foo", 3}}; }
-        SUBCASE("extension key shadows a fixed field") { sent.extra.value_ = {{"id", 1}}; }
+        const auto check_rejection = [](const auto &sent) {
+            std::vector<std::byte> ordinary;
+            const auto             result = make_encoder(ordinary)(as_named_map{sent});
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == status_code::error);
 
-        std::vector<std::byte> ordinary;
-        const auto             result = make_encoder(ordinary)(as_named_map{sent});
-        REQUIRE_FALSE(result);
-        CHECK(result.error() == status_code::error);
+            std::vector<std::byte> output;
+            auto                   encoder   = make_resumable_encoder(output);
+            auto                   operation = encoder(as_named_map{sent});
+            REQUIRE(operation.done());
+            REQUIRE_FALSE(operation.result());
+            CHECK(operation.result().error() == status_code::error);
+            CHECK(output.empty());
+        };
 
-        std::vector<std::byte> output;
-        auto                   encoder   = make_resumable_encoder(output);
-        auto                   operation = encoder(as_named_map{sent});
-        REQUIRE(operation.done());
-        REQUIRE_FALSE(operation.result());
-        CHECK(operation.result().error() == status_code::error);
-        CHECK(output.empty());
+        SUBCASE("duplicate extension key") {
+            named_multimap<> sent{};
+            sent.extra.value_ = {{"foo", 1}, {"bar", 2}, {"foo", 3}};
+            check_rejection(sent);
+        }
+
+        SUBCASE("distinct keys equivalent under the extension map comparator") {
+            named_multimap<by_length> sent{};
+            sent.extra.value_ = {{"foo", 1}, {"bar", 2}};
+            check_rejection(sent);
+        }
+
+        SUBCASE("extension key shadows a fixed field") {
+            named_multimap<> sent{};
+            sent.extra.value_ = {{"id", 1}};
+            check_rejection(sent);
+        }
     }
 
     TEST_CASE("named map encoders preserve distinct multimap extension keys") {
-        named_multimap sent{};
+        named_multimap<> sent{};
         sent.id             = 7;
         sent.extra.value_   = {{"foo", 1}, {"bar", 2}};
         const auto ordinary = encode_named(sent);
