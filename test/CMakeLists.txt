@@ -626,6 +626,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     "bounded_size typed-array maximum byte size overflows uint64_t")
 endif()
 
+add_executable(cddl_empty_tuple_compile_fails EXCLUDE_FROM_ALL cddl_empty_tuple_compile_fail.cc)
+target_link_libraries(cddl_empty_tuple_compile_fails PRIVATE cbor::tags)
+add_test(NAME cddl_empty_tuple_compile_fails COMMAND ${CMAKE_COMMAND}
+  "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=cddl_empty_tuple_compile_fails" "-DCONFIG=$<CONFIG>"
+  "-DPASS_REGEX=empty tuple has no CBOR data item shape"
+  -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+set_tests_properties(cddl_empty_tuple_compile_fails PROPERTIES LABELS "compile-fail")
+
 add_executable(cddl_shared_ptr_variant_tag_compile_fails EXCLUDE_FROM_ALL cddl_shared_ptr_variant_tag_compile_fail.cc)
 target_link_libraries(cddl_shared_ptr_variant_tag_compile_fails PRIVATE cbor::tags fmt::fmt nameof::nameof)
 add_test(

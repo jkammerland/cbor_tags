@@ -45,8 +45,10 @@ consumption by the selected type. A header descriptor can consume an entire
 header even when its payload is missing. Use [validation](traversal.md)
 separately for CBOR structure and text, and apply your own protocol checks.
 
-An empty group can succeed with `bytes_consumed == 0`. When reading prefixes
-in a loop, check that each iteration advances before continuing.
+An empty aggregate or `std::tuple<>` encodes as a zero-byte group.
+Decoding its prefix succeeds with `bytes_consumed == 0`, so check that each
+iteration advances when reading prefixes in a loop. Use `wrap_as_array{}`
+to encode one empty CBOR array.
 
 Pass codecs as template arguments. To select encoder or decoder options,
 pass an object of the desired options type as the last argument.
