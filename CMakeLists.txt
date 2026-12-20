@@ -44,8 +44,7 @@ configure_file("${PROJECT_SOURCE_DIR}/cbor_tags_config.h.in" "${PROJECT_BINARY_D
 # Check minimum compiler version
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/minimum_compiler.cmake)
 
-set(CPM_SOURCE_CACHE ${CMAKE_BINARY_DIR}/cpm_cache)
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/get_cpm.cmake)
+option(CBOR_TAGS_OFFLINE "Use installed packages only and disable dependency downloads" OFF)
 
 option(CBOR_TAGS_USE_DEV_SETTINGS "Use dev settings" OFF)
 if(CBOR_TAGS_USE_DEV_SETTINGS)
@@ -216,6 +215,7 @@ option(CBOR_TAGS_BUILD_CLI "Build cborctl" ${CBOR_TAGS_BUILD_TESTS})
 option(CBOR_TAGS_BUILD_BENCHMARKS "Build benchmarks" OFF)
 option(CBOR_TAGS_BUILD_EXAMPLES "Build examples" OFF)
 option(CBOR_TAGS_INSTALL "Install the library" OFF)
+option(CBOR_TAGS_TIDY_TARGET "Enable clang-tidy target" OFF)
 option(CBOR_TAGS_ENABLE_CPACK "Configure TGZ and ZIP release packages" OFF)
 option(CBOR_TAGS_ENABLE_SBOM "Install SPDX SBOM metadata" OFF)
 if(CBOR_TAGS_BUILD_INTEROP_TESTS AND NOT CBOR_TAGS_BUILD_TESTS)
@@ -224,8 +224,11 @@ endif()
 if(CBOR_TAGS_STL_ONLY AND CBOR_TAGS_BUILD_TOOLS)
   message(FATAL_ERROR "CBOR_TAGS_STL_ONLY uses C++26 std::meta and does not support the legacy fmt-based reflection generator.")
 endif()
+if(CBOR_TAGS_OFFLINE AND (CBOR_TAGS_BUILD_TESTS OR CBOR_TAGS_BUILD_BENCHMARKS OR CBOR_TAGS_TIDY_TARGET))
+  message(FATAL_ERROR "CBOR_TAGS_OFFLINE cannot download the development dependencies for tests, benchmarks or clang-tidy.")
+endif()
 if(CBOR_TAGS_INSTALL AND CMAKE_VERSION VERSION_LESS 3.25)
-  message(FATAL_ERROR "CBOR_TAGS_INSTALL requires CMake 3.25 or newer because target_install_package.cmake v7 requires it.")
+  message(FATAL_ERROR "CBOR_TAGS_INSTALL requires CMake 3.25 or newer.")
 endif()
 if((CBOR_TAGS_ENABLE_CPACK OR CBOR_TAGS_ENABLE_SBOM) AND NOT CBOR_TAGS_INSTALL)
   message(FATAL_ERROR "Release packaging options require CBOR_TAGS_INSTALL=ON.")
@@ -264,29 +267,30 @@ int main() {
   target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_23)
 endif()
 
+# Resolve both consumer dependencies before considering a network fallback.
 if(NOT CBOR_TAGS_STL_ONLY)
-  if(CBOR_TAGS_INSTALL)
-    find_package(fmt REQUIRED CONFIG)
+  if(CBOR_TAGS_INSTALL OR CBOR_TAGS_OFFLINE)
+    find_package(fmt CONFIG REQUIRED)
+    find_package(nameof CONFIG REQUIRED)
   else()
     find_package(fmt CONFIG QUIET)
+    find_package(nameof CONFIG QUIET)
+    if(NOT TARGET fmt::fmt OR NOT TARGET nameof::nameof)
+      include(cmake/get_cpm.cmake)
+    endif()
     if(NOT TARGET fmt::fmt)
       cpmaddpackage("gh:fmtlib/fmt#11.1.2")
     endif()
+    if(NOT TARGET nameof::nameof)
+      cpmaddpackage("gh:Neargye/nameof@0.10.4")
+    endif()
   endif()
+
   if(NOT TARGET fmt::fmt)
     message(FATAL_ERROR "cbor_tags requires a fmt CMake config that exports fmt::fmt.")
   endif()
   if(DEFINED fmt_VERSION AND fmt_VERSION VERSION_LESS 11.0.2)
     message(FATAL_ERROR "cbor_tags requires fmt 11.0.2 or newer.")
-  endif()
-
-  if(CBOR_TAGS_INSTALL)
-    find_package(nameof REQUIRED CONFIG)
-  else()
-    find_package(nameof CONFIG QUIET)
-    if(NOT TARGET nameof::nameof)
-      cpmaddpackage("gh:Neargye/nameof@0.10.4")
-    endif()
   endif()
   if(NOT TARGET nameof::nameof)
     message(FATAL_ERROR "cbor_tags requires a nameof CMake config that exports nameof::nameof.")
@@ -294,28 +298,13 @@ if(NOT CBOR_TAGS_STL_ONLY)
   if(DEFINED nameof_VERSION AND nameof_VERSION VERSION_LESS 0.10.4)
     message(FATAL_ERROR "cbor_tags requires nameof 0.10.4 or newer.")
   endif()
-endif()
 
-# Define public dependencies (if any)
-set(CBOR_TAGS_PUBLIC_DEPENDENCIES "")
-# If you had dependencies, you would add them like this: list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "find_dependency(SomePackage)")
-if(NOT CBOR_TAGS_STL_ONLY)
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "fmt REQUIRED CONFIG")
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "nameof REQUIRED CONFIG")
-endif()
-if(CBOR_TAGS_USE_BOOST_PFR_NAMES)
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "Boost 1.84 REQUIRED CONFIG")
-endif()
-if(CBOR_TAGS_USE_MAGIC_ENUM_NAMES)
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "magic_enum 0.9.7 REQUIRED CONFIG")
-endif()
-if(TARGET cbor_tags_cwt_openssl)
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "OpenSSL REQUIRED COMPONENTS Crypto")
-endif()
-
-# Link dependencies
-if(NOT CBOR_TAGS_STL_ONLY)
   target_link_libraries(${PROJECT_NAME} INTERFACE fmt::fmt nameof::nameof)
+endif()
+
+# Development builds use pinned dependencies, including the project's doctest fork.
+if(CBOR_TAGS_BUILD_TESTS OR CBOR_TAGS_BUILD_BENCHMARKS OR CBOR_TAGS_TIDY_TARGET)
+  include(cmake/get_cpm.cmake)
 endif()
 
 if(CBOR_TAGS_BUILD_CLI OR CBOR_TAGS_BUILD_TOOLS)
@@ -334,7 +323,6 @@ if(CBOR_TAGS_BUILD_TESTS OR CBOR_TAGS_BUILD_BENCHMARKS OR CBOR_TAGS_BUILD_EXAMPL
   target_include_directories(test_util INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/test_util)
 endif()
 
-option(CBOR_TAGS_TIDY_TARGET "Enable clang-tidy target" OFF)
 option(CBOR_TAGS_TIDY_TESTS "Run clang-tidy on test sources" OFF)
 option(CBOR_TAGS_TIDY_BENCHMARKS "Deprecated/no-op: benchmark sources are excluded from clang-tidy" OFF)
 if(CBOR_TAGS_TIDY_TARGET)
@@ -410,36 +398,7 @@ if(CBOR_TAGS_BUILD_EXAMPLES)
 endif()
 
 if(CBOR_TAGS_INSTALL)
-  # This exact archive is an asset of the signed immutable v7.1.0 release.
-  cpmaddpackage(
-    NAME
-    target_install_package_release
-    URL
-    https://github.com/jkammerland/target_install_package.cmake/releases/download/v7.1.0/target_install_package-7.1.0-cmake.tar.gz
-    URL_HASH
-    SHA256=e248e05d4b0c1ce8e9649fc83331a548487fa0be86aab2e331f27a2cd6609e31
-    DOWNLOAD_ONLY
-    YES)
-  find_package(
-    target_install_package 7.1.0 EXACT CONFIG REQUIRED
-    PATHS "${target_install_package_release_SOURCE_DIR}/usr/share/cmake/target_install_package"
-    NO_DEFAULT_PATH)
-  set(CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS cbor_tags_cwt)
-  if(TARGET cbor_tags_cwt_openssl)
-    list(APPEND CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS cbor_tags_cwt_openssl)
-  endif()
-  set(CBOR_TAGS_INSTALL_PACKAGE_ARGS
-      ${PROJECT_NAME}
-      NAMESPACE
-      cbor::
-      ALIAS_NAME
-      tags
-      ADDITIONAL_TARGETS
-      ${CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS})
-  if(CBOR_TAGS_PUBLIC_DEPENDENCIES)
-    list(APPEND CBOR_TAGS_INSTALL_PACKAGE_ARGS PUBLIC_DEPENDENCIES ${CBOR_TAGS_PUBLIC_DEPENDENCIES})
-  endif()
-  target_install_package(${CBOR_TAGS_INSTALL_PACKAGE_ARGS})
+  include(cmake/install.cmake)
 
   if(CBOR_TAGS_ENABLE_SBOM)
     install(
