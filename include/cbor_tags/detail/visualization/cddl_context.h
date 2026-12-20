@@ -205,19 +205,21 @@ template <typename T, std::size_t I> std::string cddl_array_field_alias_key() {
 }
 
 inline std::string unique_cddl_name(CDDLContext &context, std::string_view key, std::string_view preferred_name) {
+    const auto available = [&](std::string_view name) { return !is_cddl_prelude_rule_name(name) && !context.contains_name(name); };
+
     auto preferred = sanitize_cddl_id(preferred_name.empty() ? key : preferred_name);
-    if (!context.contains_name(preferred)) {
+    if (available(preferred)) {
         return preferred;
     }
 
     auto fallback = sanitize_cddl_id(key);
-    if (!context.contains_name(fallback)) {
+    if (available(fallback)) {
         return fallback;
     }
 
     for (std::size_t suffix = 2;; ++suffix) {
         auto candidate = text::format("{}_{}", fallback, suffix);
-        if (!context.contains_name(candidate)) {
+        if (available(candidate)) {
             return candidate;
         }
     }

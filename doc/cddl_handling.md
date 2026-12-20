@@ -137,7 +137,9 @@ Generates CDDL schema for the given type into output buffer
 **Options**:
 - `row_options.format_by_rows`: Format multi-field aggregate payload arrays across multiple lines
 - `always_inline`: Inline nested aggregate definitions when possible; recursive references stay named
-- `root_name`: Override the generated root rule name; non-aggregate roots default to `root`
+- `root_name` overrides the generated root rule name. Non-aggregate roots default to `root`.
+  Generated rule names avoid CDDL prelude names such as `tstr`.
+  An explicit root name that collides with the prelude raises `std::invalid_argument`.
 - `enum_mode` selects the underlying `bool`, `uint` or `int` type by default. See [Enum Names](#enum-names) for named choices.
 - `label_array_fields`: Label aggregate array fields when named reflection is available; single-field aggregates use the field name as a rule alias and reject alias collisions, including CDDL prelude names
 
