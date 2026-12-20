@@ -5,6 +5,7 @@
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/cbor_reflection.h>
 #include <cbor_tags/cbor_reflection_config.h>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <doctest/doctest.h>
@@ -93,6 +94,24 @@ TEST_CASE("reflection detects arity of aggregates with reference members") {
     CHECK_EQ(std::tuple_size_v<decltype(to_tuple(const_ref_nontrivial_value{"value", value}))>, 2);
     CHECK_EQ(std::tuple_size_v<decltype(to_tuple(only_ref{value}))>, 1);
     CHECK_EQ(std::tuple_size_v<decltype(to_tuple(mixed_refs{1, value, text}))>, 3);
+}
+
+TEST_CASE("temporary records preserve the reflection backend's reference member semantics") {
+    int               value  = 2;
+    const std::string text   = "three";
+    auto              fields = to_tuple(mixed_refs{1, value, text});
+
+    CHECK_EQ(std::get<0>(fields), 1);
+#if CBOR_TAGS_HAS_BOOST_PFR_NAMES && !CBOR_TAGS_HAS_STD_REFLECTION
+    // PFR exposes every member through the same accessor.
+    static_assert(std::same_as<decltype(fields), std::tuple<int, int, std::string>>);
+    CHECK_EQ(std::get<1>(fields), value);
+    CHECK_EQ(std::get<2>(fields), text);
+#else
+    static_assert(std::same_as<decltype(fields), std::tuple<int, int &, const std::string &>>);
+    CHECK_EQ(&std::get<1>(fields), &value);
+    CHECK_EQ(&std::get<2>(fields), &text);
+#endif
 }
 
 TEST_CASE("aggregate binding count agrees with tuple conversion") {
