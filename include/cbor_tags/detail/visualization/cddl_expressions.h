@@ -345,6 +345,7 @@ template <typename T> std::string cddl_aggregate_expr(CDDLContext &context, cddl
 template <typename T> std::string cddl_tuple_expr(CDDLContext &context, cddl::options options) {
     using value_type = std::remove_cvref_t<T>;
     using tuple_type = value_type;
+    static_assert(std::tuple_size_v<tuple_type> != 0, "empty tuple has no CBOR data item shape; CDDL schema unsupported");
 
     if constexpr (IsTaggedTuple<value_type>) {
         using tag_type = std::remove_cvref_t<std::tuple_element_t<0, tuple_type>>;

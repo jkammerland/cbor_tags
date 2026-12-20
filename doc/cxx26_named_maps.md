@@ -129,6 +129,12 @@ if (!dec(as_named_map{decoded})) return 1;
 
 ## Optional Fields, Groups, And Extension Keys
 
+An `as_named_extension` field adds entries to the enclosing named map.
+Extension keys must be unique under the extension map's key comparison, even
+with a `std::multimap`. They must also differ from every fixed field name,
+including omitted optionals and fields in flattened groups. Both ordinary
+and resumable encoders and decoders reject duplicate keys.
+
 ```cpp
 struct NameComponents {
     // Empty optionals are omitted from the encoded map.

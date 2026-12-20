@@ -64,7 +64,7 @@ void cddl_schema_root_expr_to(OutputBuffer &output_buffer, CDDLContext &cddl_con
     bool reserved_root_key = false;
     if (!options.root_name.empty()) {
         reject_explicit_root_name_collision(cddl_context, {.key = root_key, .name = root_name});
-    } else if (cddl_context.contains_name(root_name)) {
+    } else if (is_cddl_prelude_rule_name(root_name) || cddl_context.contains_name(root_name)) {
         root_name = unique_cddl_name(cddl_context, root_key, root_name);
         root_key  = text::format("__cddl_root:{}", root_name);
     }
@@ -84,6 +84,10 @@ auto cddl_schema_to_impl(OutputBuffer &output_buffer, cddl::options options, Con
     using value_type   = std::remove_cvref_t<T>;
     auto &cddl_context = cddl_context_ref(context);
     debug::println("cddl::schema_to: {}", detail::short_type_name<T>());
+
+    if (!options.root_name.empty() && is_cddl_prelude_rule_name(sanitize_cddl_id(options.root_name))) {
+        throw std::invalid_argument(text::format("CDDL root_name '{}' collides with a CDDL prelude rule", options.root_name));
+    }
 
     const auto emit_root_expression = [&] { cddl_schema_root_expr_to<value_type, OutputBuffer>(output_buffer, cddl_context, options); };
 

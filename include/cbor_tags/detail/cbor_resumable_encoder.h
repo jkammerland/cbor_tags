@@ -610,9 +610,8 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         static_assert(named_flattened_extension_count<object_type>() <= 1U,
                       "as_named_map may contain at most one as_named_extension field after flattening as_named_group members");
 
-        // The ordinary encoder finds a shadowing extension key midway through
-        // the map. Check them all first, so a rejected map writes nothing.
-        if (named_extension_shadows<object_type>(object))
+        // Check all extension keys first so a rejected map writes nothing.
+        if (named_extension_conflicts<object_type>(object))
             co_return status_code::error;
 
         const auto status = co_await header(named_map_pair_count(object), std::byte{0xa0});
@@ -676,19 +675,19 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         co_return status_code::success;
     }
 
-    template <typename Root, typename Object> static bool named_extension_shadows(const Object &object) {
+    template <typename Root, typename Object> static bool named_extension_conflicts(const Object &object) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (named_member_shadows<Root, I>(object) || ...);
+            return (named_member_conflicts<Root, I>(object) || ...);
         }(std::make_index_sequence<aggregate_member_count<std::remove_cvref_t<Object>>()>{});
     }
 
-    template <typename Root, std::size_t I, typename Object> static bool named_member_shadows(const Object &object) {
+    template <typename Root, std::size_t I, typename Object> static bool named_member_conflicts(const Object &object) {
         const auto  fields = to_tuple(object);
         const auto &field  = std::get<I>(fields);
         using field_type   = std::remove_cvref_t<decltype(field)>;
 
         if constexpr (IsNamedGroupWrapper<field_type>)
-            return named_extension_shadows<Root>(field.value_);
+            return named_extension_conflicts<Root>(field.value_);
         else if constexpr (IsNamedExtensionWrapper<field_type>) {
             using extension_type = named_extension_value_t<field_type>;
             static_assert(IsMap<extension_type> && IsTextString<typename extension_type::key_type>,
@@ -696,7 +695,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             static_assert(std::constructible_from<std::string_view, const typename extension_type::key_type &>,
                           "as_named_extension key type must be convertible to std::string_view");
             for (const auto &entry : field.value_) {
-                if (named_key_matches_fixed_member<Root>(std::string_view{pair_first(entry)}))
+                if (named_extension_key_conflicts<Root>(field.value_, pair_first(entry)))
                     return true;
             }
 

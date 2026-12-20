@@ -87,6 +87,19 @@ template <typename Object, std::size_t I> constexpr bool named_key_matches_fixed
     }
 }
 
+template <typename Root, typename Map> constexpr bool named_extension_key_conflicts(const Map &map, const typename Map::key_type &key) {
+    if (named_key_matches_fixed_member<Root>(std::string_view{key})) {
+        return true;
+    }
+
+    // Use the same key equivalence as the decoder's find, even for custom comparators.
+    if constexpr (IsMultiMap<Map>) {
+        auto [first, last] = map.equal_range(key);
+        return first != last && ++first != last;
+    }
+    return false;
+}
+
 template <typename RootObject, typename Object, typename Encoder, std::size_t I>
 constexpr void encode_named_member(Encoder &enc, const Object &object) {
     using value_type  = std::remove_cvref_t<Object>;
@@ -103,8 +116,8 @@ constexpr void encode_named_member(Encoder &enc, const Object &object) {
         static_assert(std::constructible_from<std::string_view, const typename extension_type::key_type &>,
                       "as_named_extension key type must be convertible to std::string_view");
         for (const auto &[key, mapped_value] : field.value_) {
-            if (named_key_matches_fixed_member<RootObject>(std::string_view{key})) {
-                throw std::runtime_error("as_named_extension key shadows a named map field");
+            if (named_extension_key_conflicts<RootObject>(field.value_, key)) {
+                throw std::runtime_error("as_named_extension key duplicates a named map key");
             }
             enc.encode(key);
             enc.encode(mapped_value);

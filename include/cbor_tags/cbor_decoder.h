@@ -505,6 +505,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             using text_char = typename std::remove_cvref_t<T>::value_type;
             if constexpr (IsContiguous<T> && !IsContiguous<decltype(text)>) {
                 return status_code::contiguous_view_on_non_contiguous_data;
+            } else if constexpr (IsBasicStringView<T> && std::same_as<text_char, char>) {
+                // The destination may use different traits from the input string_view.
+                t = T{text.data(), text.size()};
             } else if constexpr (std::same_as<text_char, char> && !detail::is_static_extent_span_v<T>) {
                 t = std::move(text);
             } else {

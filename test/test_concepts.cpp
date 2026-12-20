@@ -593,6 +593,10 @@ TEST_CASE("CBOR input and output buffer concepts are split") {
     static_assert(CborInputBuffer<byte_subrange>);
     static_assert(CborInputBuffer<mutable_subrange>);
 
+    using vector_encoder = decltype(make_encoder(std::declval<byte_vector &>()));
+    static_assert(std::same_as<vector_encoder::iterator_type, byte_vector::const_iterator>);
+    static_assert(std::same_as<vector_encoder::subrange, byte_subrange>);
+
     static_assert(CborOutputBuffer<byte_vector>);
     static_assert(CborOutputBuffer<std::vector<std::uint8_t>>);
     static_assert(CborOutputBuffer<std::array<std::byte, 8>>);

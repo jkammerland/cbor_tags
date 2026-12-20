@@ -181,7 +181,8 @@ template <typename T> struct appender<T, false> : append_cursor<T> {
         constexpr bool all_1_byte = ((sizeof(Ts) == 1) && ...);
         static_assert(all_1_byte, "multi_append requires all arguments to be 1 byte types");
 
-        container.insert(container.end(), {std::forward<Ts>(values)...});
+        std::array<value_type, sizeof...(Ts)> bytes{std::forward<Ts>(values)...};
+        container.insert(container.end(), bytes.data(), bytes.data() + bytes.size());
     }
 
     constexpr void operator()(T &container, std::span<const std::byte> values)

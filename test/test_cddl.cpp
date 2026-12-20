@@ -358,6 +358,15 @@ struct CDDLNameCollisionRoot {
     cddl_right::Thing right;
 };
 
+struct tstr {
+    int value;
+};
+
+struct CDDLPreludeCollision {
+    tstr        number;
+    std::string text;
+};
+
 struct CDDLEmpty {};
 
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
@@ -863,6 +872,30 @@ TEST_CASE("CDDL gives colliding C++ short names distinct rule names") {
 
     CHECK_EQ(schema.find("CDDLNameCollisionRoot = [Thing, Thing]"), std::string::npos);
     CHECK(substrings_in(schema, "Thing = int", " = tstr"));
+}
+
+TEST_CASE("generated cddl rules leave prelude references intact") {
+    const auto schema = cddl_schema_inline<CDDLPreludeCollision>();
+    const auto prefix = std::string_view{"CDDLPreludeCollision = ["};
+    REQUIRE(schema.starts_with(prefix));
+    const auto comma = schema.find(',', prefix.size());
+    REQUIRE_NE(comma, std::string::npos);
+
+    const auto name = schema.substr(prefix.size(), comma - prefix.size());
+    CHECK_NE(name, "tstr");
+    CHECK_EQ(schema, fmt::format("CDDLPreludeCollision = [{}, tstr]\n{} = int", name, name));
+}
+
+TEST_CASE("generated cddl fallback names avoid prelude and existing rules") {
+    detail::CDDLContext context;
+    context.reserve("user", "bstr_2");
+    CHECK_EQ(detail::unique_cddl_name(context, "bstr", "tstr"), "bstr_3");
+}
+
+TEST_CASE("explicit cddl root names cannot redefine the prelude") {
+    fmt::memory_buffer schema;
+    CHECK_THROWS_AS(cddl::schema_to<CDDLPlainTwo>(schema, {.row_options = {}, .root_name = "tstr"}), std::invalid_argument);
+    CHECK_THROWS_AS(cddl::schema_to<int>(schema, {.row_options = {}, .root_name = "uint"}), std::invalid_argument);
 }
 
 TEST_CASE("CDDL groups choices in map keys and repeated item positions") {

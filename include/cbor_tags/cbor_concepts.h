@@ -422,7 +422,7 @@ template <typename T>
 concept IsTuple = requires {
     requires(!IsFixedArray<std::remove_cvref_t<T>>);
     typename std::tuple_size<std::remove_cvref_t<T>>::type;
-    typename std::tuple_element_t<0, std::remove_cvref_t<T>>;
+    requires std::tuple_size_v<std::remove_cvref_t<T>> == 0 || requires { typename std::tuple_element_t<0, std::remove_cvref_t<T>>; };
 };
 
 template <std::uint64_t T> struct static_tag;

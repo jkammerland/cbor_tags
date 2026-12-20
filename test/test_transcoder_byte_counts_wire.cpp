@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -736,6 +737,32 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         REQUIRE_FALSE(items);
         CHECK_EQ(items.error().code, status_code::incomplete);
         CHECK_EQ(items.error().byte_offset, 1U);
+    }
+
+    TEST_CASE("an empty tuple is a zero-byte group and an explicit empty array is one item") {
+        using group = std::tuple<>;
+        std::vector<std::byte> bytes;
+        auto                   enc = make_encoder(bytes);
+        static_assert(IsUntaggedTuple<group>);
+        static_assert(!detail::codec_payload_encodes_one_item<decltype(enc), group>());
+        static_assert(detail::codec_payload_encodes_one_item<decltype(enc), wrap_as_array<>>());
+
+        REQUIRE(enc(group{}));
+        CHECK(bytes.empty());
+        REQUIRE(decode_exact<group>(bytes));
+
+        REQUIRE(enc(wrap_as_array{}));
+        CHECK_EQ(to_hex(bytes), "80");
+        REQUIRE(decode_exact<wrap_as_array<>>(bytes));
+
+        const auto prefix = decode_prefix<group>(bytes);
+        REQUIRE(prefix);
+        CHECK_EQ(prefix->bytes_consumed, 0U);
+
+        const auto exact = decode_exact<group>(bytes);
+        REQUIRE_FALSE(exact);
+        CHECK_EQ(exact.error().code, status_code::trailing_input);
+        CHECK_EQ(exact.error().byte_offset, 0U);
     }
 
     TEST_CASE("a zero-byte group leaves the cursor at the start of the supplied range") {
