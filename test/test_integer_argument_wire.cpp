@@ -16,6 +16,21 @@ using namespace cbor::tags;
 
 namespace {
 
+struct range_insert_output {
+    using value_type = std::uint8_t;
+    using size_type  = std::size_t;
+    std::vector<value_type> bytes;
+
+    auto begin() const { return bytes.begin(); }
+    auto end() const { return bytes.end(); }
+    void push_back(value_type byte) { bytes.push_back(byte); }
+    void insert(std::vector<value_type>::const_iterator pos, const value_type *first, const value_type *last) {
+        bytes.insert(pos, first, last);
+    }
+};
+
+static_assert(CborOutputBuffer<range_insert_output>);
+
 struct argument_fixture {
     std::array<std::uint8_t, 10> bytes;
     std::size_t                  payload_size;
@@ -94,6 +109,15 @@ template <typename Self> struct argument_tag_observer : codec::decoder_base<Self
 } // namespace
 
 TEST_SUITE("cbor_wire/integer_arguments") {
+
+    TEST_CASE("all integer argument widths encode with range insertion alone") {
+        range_insert_output output;
+        REQUIRE(make_encoder(output)(7u, 24u, 300u, 0x12345678u, 0x8123456789abcdefULL));
+
+        const std::vector<std::uint8_t> expected{0x07, 0x18, 0x18, 0x19, 0x01, 0x2c, 0x1a, 0x12, 0x34, 0x56,
+                                                 0x78, 0x1b, 0x81, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef};
+        CHECK(output.bytes == expected);
+    }
 
     TEST_CASE("fixed integer argument widths decode at every alignment and leave the following item") {
         const auto check = []<typename Byte>() {
