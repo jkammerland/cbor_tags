@@ -2369,7 +2369,10 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                     // The variant retains its own tag. A rewind cannot undo
                     // notifications made while decoding a rejected payload.
                     if constexpr (detail::HasDecodedCborTagObserver<self_t>) {
-                        const auto retained = !start.has_tag && tag.has_value() ? 1U : 0U;
+                        // A first-byte codec can enter a nested variant on
+                        // the same tag, whose notification was suppressed.
+                        const bool notified = !start.has_tag && tag && reread_tag_end_ != start.offset + tag_number_bytes(info);
+                        const auto retained = notified ? 1U : 0U;
                         if (tag_observation_count() - initial_observations > retained) {
                             hard_error = status_code::unsupported_operation;
                             return false;

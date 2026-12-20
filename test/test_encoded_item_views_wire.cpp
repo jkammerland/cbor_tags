@@ -38,8 +38,15 @@ struct second_choice {
     std::tuple<static_tag<28>, int> payload;
 };
 
+struct outer_choice {
+    static constexpr std::uint64_t            cbor_tag = 2;
+    std::variant<first_choice, second_choice> payload;
+};
+
 template <typename Self> struct read_then_match : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
+
+    status_code decode(outer_choice &out) { return static_cast<Self &>(*this).decode(out.payload); }
 
     status_code decode(first_choice &out) {
         const auto status = static_cast<Self &>(*this).decode(out.item);
@@ -79,9 +86,18 @@ TEST_SUITE("cbor_wire/encoded_item_views") {
             smart_ptr::shared_ptr_decode_scope table;
             auto                               dec = make_decoder<codec::shared_ptr, read_then_match>(bytes);
             dec.set_shared_ptr_scope(table);
-            const auto result = dec(choice);
-            REQUIRE_FALSE(result);
-            CHECK_EQ(result.error(), status_code::unsupported_operation);
+            auto check_rejection = [&](auto &value) {
+                const auto result = dec(value);
+                REQUIRE_FALSE(result);
+                CHECK_EQ(result.error(), status_code::unsupported_operation);
+            };
+
+            SUBCASE("the variant reads its own tag") { check_rejection(choice); }
+            SUBCASE("an enclosing codec has already reported the tag") {
+                std::variant<int, outer_choice> outer;
+                check_rejection(outer);
+            }
+
             CHECK_EQ(table.size(), 1U);
         }
 
