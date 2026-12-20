@@ -309,6 +309,21 @@ inline void reject_explicit_root_name_collision(CDDLContext &context, CDDLRootId
     }
 }
 
+template <typename T>
+concept HasCDDLWireType = requires { typename cddl::wire_type_t<T>; };
+
+template <typename T> consteval bool cddl_external_tag_has_payload() {
+    using fields         = aggregate_tuple_t<T>;
+    constexpr auto check = []<typename Field>() {
+        return HasCDDLWireType<Field> ||
+               !(IsAnyHeader<Field> || is_static_tag_t<Field>::value || is_dynamic_tag_t<Field> || IsTagOnlyTuple<Field>);
+    };
+
+    return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+        return sizeof...(Is) != 0 && (check.template operator()<std::remove_cvref_t<std::tuple_element_t<Is, fields>>>() && ...);
+    }(std::make_index_sequence<std::tuple_size_v<fields>>{});
+}
+
 template <typename T> std::string cddl_aggregate_expr(CDDLContext &context, cddl::options options) {
     using value_type = std::remove_cvref_t<T>;
     check_class_tag_sources<value_type>();
@@ -317,7 +332,7 @@ template <typename T> std::string cddl_aggregate_expr(CDDLContext &context, cddl
     if constexpr (HasInlineTag<value_type>) {
         return text::format("#6.{}({})", value_type::cbor_tag, cddl_aggregate_payload_expr<value_type, 0>(context, options));
     } else if constexpr (HasTagFreeFunction<value_type> || HasTagNonConstructible<value_type>) {
-        static_assert(std::tuple_size_v<aggregate_tuple_t<value_type>> != 0, "external tag metadata requires a complete CBOR payload");
+        static_assert(cddl_external_tag_has_payload<value_type>(), "external tag metadata requires a complete CBOR payload");
         using tag_type = decltype(get_major_6_tag_from_class(std::declval<const value_type &>()));
         return text::format("{}({})", cddl_tag_prefix<tag_type>(), cddl_aggregate_payload_expr<value_type, 0>(context, options));
     } else if constexpr (HasStaticTag<value_type>) {
@@ -641,9 +656,6 @@ template <typename T> std::string ensure_cddl_definition(CDDLContext &context, c
         return cddl_type_expr<value_type>(context, options);
     }
 }
-
-template <typename T>
-concept HasCDDLWireType = requires { typename cddl::wire_type_t<T>; };
 
 template <typename T> consteval bool cddl_has_wire_type_alternative() {
     return has_matching_alternative<T, []<typename U>() { return HasCDDLWireType<U>; }>();

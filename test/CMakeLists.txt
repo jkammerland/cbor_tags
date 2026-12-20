@@ -1112,7 +1112,7 @@ set_tests_properties(message_roundtrip PROPERTIES LABELS "roundtrip")
 add_test(NAME transcoder_byte_counts_wire COMMAND tests "--test-suite=cbor_wire/transcoder_byte_counts")
 set_tests_properties(transcoder_byte_counts_wire PROPERTIES LABELS "cbor-wire")
 
-foreach(OPERATION IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE CDDL)
+foreach(OPERATION IN ITEMS ENCODE DECODE RESUMABLE_ENCODE RESUMABLE_DECODE CDDL CDDL_HEADER)
   string(TOLOWER "external_tag_empty_${OPERATION}_compile_fails" TEST_NAME)
   add_executable(${TEST_NAME} EXCLUDE_FROM_ALL external_tag_empty_compile_fail.cc)
   target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)

@@ -1,7 +1,7 @@
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/cbor_resumable.h>
-#if defined(CBOR_TAGS_CDDL)
+#if defined(CBOR_TAGS_CDDL) || defined(CBOR_TAGS_CDDL_HEADER)
 #include <cbor_tags/extensions/cbor_visualization.h>
 #endif
 #include <cstddef>
@@ -14,13 +14,15 @@ struct empty {};
 struct record {
 #if defined(CBOR_TAGS_DECODE) || defined(CBOR_TAGS_RESUMABLE_ENCODE)
     empty field;
+#elif defined(CBOR_TAGS_CDDL_HEADER)
+    static_tag<8> field;
 #endif
 };
 
 constexpr auto cbor_tag(const record &) { return static_tag<7>{}; }
 
 int main() {
-#if defined(CBOR_TAGS_CDDL)
+#if defined(CBOR_TAGS_CDDL) || defined(CBOR_TAGS_CDDL_HEADER)
     std::string schema;
     cddl::schema_to<record>(schema);
 #else
