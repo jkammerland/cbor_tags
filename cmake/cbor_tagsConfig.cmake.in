@@ -1,0 +1,57 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+@PACKAGE_COMPONENT_DEPENDENCIES_CONTENT@
+
+# find_dependency inherits REQUIRED from the package, even when the caller
+# only wants the component if its dependencies happen to be available.
+macro(_cbor_tags_dependency name target minimum)
+  if(_cbor_tags_optional)
+    find_package(${name} QUIET ${ARGN})
+  else()
+    find_dependency(${name} ${ARGN})
+  endif()
+
+  # Match the producer's version checks without excluding a newer major.
+  if(NOT ${name}_FOUND OR NOT TARGET ${target})
+    set(_cbor_tags_error "cbor_tags requires ${name} with target ${target}.")
+  elseif(NOT "${minimum}" STREQUAL "" AND DEFINED ${name}_VERSION AND ${name}_VERSION VERSION_LESS "${minimum}")
+    set(_cbor_tags_error "cbor_tags requires ${name} ${minimum} or newer.")
+  endif()
+
+  if(_cbor_tags_error AND NOT _cbor_tags_optional)
+    set(cbor_tags_FOUND FALSE)
+    set(cbor_tags_NOT_FOUND_MESSAGE "${_cbor_tags_error}")
+    return()
+  endif()
+endmacro()
+
+set(_cbor_tags_error "")
+set(_cbor_tags_optional FALSE)
+set(cbor_tags_tags_FOUND FALSE)
+@CBOR_TAGS_CORE_DEPENDENCIES@
+if(@CBOR_TAGS_CORE_ONLY@)
+  include("${CMAKE_CURRENT_LIST_DIR}/@ARG_EXPORT_NAME@Targets.cmake")
+else()
+  include("${CMAKE_CURRENT_LIST_DIR}/@ARG_EXPORT_NAME@CoreTargets.cmake")
+
+  # Default consumers get the complete API. A core request can be followed
+  # by another find_package call for the full target in the same project.
+  if(NOT cbor_tags_FIND_COMPONENTS OR "tags" IN_LIST cbor_tags_FIND_COMPONENTS OR "Development" IN_LIST cbor_tags_FIND_COMPONENTS)
+    if(cbor_tags_FIND_COMPONENTS AND NOT cbor_tags_FIND_REQUIRED_tags AND NOT cbor_tags_FIND_REQUIRED_Development)
+      set(_cbor_tags_optional TRUE)
+    endif()
+
+    @CBOR_TAGS_DEPENDENCIES@
+    if(_cbor_tags_error)
+      set(cbor_tags_Development_FOUND FALSE)
+    else()
+      include("${CMAKE_CURRENT_LIST_DIR}/@ARG_EXPORT_NAME@Targets.cmake")
+      set(cbor_tags_tags_FOUND TRUE)
+    endif()
+  endif()
+endif()
+
+unset(_cbor_tags_error)
+unset(_cbor_tags_optional)
+set(cbor_tags_core_FOUND TRUE)
+check_required_components(cbor_tags)

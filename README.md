@@ -70,8 +70,9 @@ Work through the [numbered examples](examples/README.md) for a gradual introduct
 
 ### Install and link
 
-With an [installed package](#-installation), use this `CMakeLists.txt` beside
-`main.cpp`:
+Use the source tree containing this README for the quick start.
+[Install the full CMake package](#install-a-cmake-package), then save this
+`CMakeLists.txt` beside `main.cpp`.
 
 ```cmake
 cmake_minimum_required(VERSION 3.25)
@@ -82,23 +83,21 @@ target_compile_features(cbor_message PRIVATE cxx_std_20)
 target_link_libraries(cbor_message PRIVATE cbor::tags)
 ```
 
-Configure with `cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/install`,
-then build with `cmake --build build`. The [installation guide](#-installation)
-also covers FetchContent, Conan, and vcpkg.
+After saving both files, configure with
+`cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/install` and build with
+`cmake --build build`. The [FetchContent project](#-installation) builds
+the same `main.cpp` directly against the source tree.
 
 ### Tagged record round trip
 
-A tagged record gives an application message one CBOR item. Save this as
-`main.cpp`:
+Save the following program as `main.cpp`. It encodes a tagged record as
+one CBOR item and checks that decoding recovers the original message.
 
 ```cpp
-#include <cbor_tags/cbor_decoder.h>
-#include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_message.h>
 #include <cassert>
-#include <cstddef>
 #include <cstdint>
 #include <string>
-#include <vector>
 
 namespace ct = cbor::tags;
 
@@ -110,21 +109,13 @@ struct message {
 };
 
 int main() {
-    const message sent{42, "ready"};
-    std::vector<std::byte> wire;
-    auto encoder = ct::make_encoder(wire);
-    const auto encoded = encoder(sent);
-    if (!encoded) return 1;
+    const message sent{.sequence = 42, .text = "ready"};
+    const auto wire = ct::encode_to_bytes(sent);
+    if (!wire) return 1;
 
-    // Start with a fresh destination for each message.
-    message received;
-    auto decoder = ct::make_decoder(wire);
-    const auto decoded = decoder(received);
-    if (!decoded) return 1;
-
-    // This application expects exactly one message in the supplied buffer.
-    if (decoder.tell() != wire.cend()) return 1;
-    assert(received == sent);
+    const auto received = ct::decode_exact<message>(*wire);
+    if (!received) return 1;
+    assert(*received == sent);
 }
 ```
 
@@ -132,20 +123,26 @@ The wire shape is `#6.321([int, tstr])`: tag 321 identifies the application
 payload, followed by the reflected fields. Applications communicating with
 other CBOR implementations agree on that tag and schema.
 
-Passing the fields separately with `encoder(sent.sequence, sent.text)` writes
-two consecutive items. Use `ct::wrap_as_array{sent.sequence, sent.text}` for
-one untagged array. To embed the sequence in a byte string, encode the items
-into a byte buffer first, then encode that buffer.
+The [message helpers](doc/options.md#message-helpers) return owned bytes or a
+fresh value on success. Use `decode_exact<T>` for a complete buffer and
+`decode_prefix<T>` for the first value and its byte count.
+
+For caller-owned storage, use `ct::make_encoder(buffer)` and
+`ct::make_decoder(buffer)`. Passing the fields separately with
+`encoder(sent.sequence, sent.text)` writes two consecutive items. Use
+`ct::wrap_as_array{sent.sequence, sent.text}` for one untagged array. To embed
+the sequence in a byte string, encode the items into a byte buffer first,
+then encode that buffer.
 
 ### Contracts at a glance
 
 | Concern | Ordinary API contract |
 | --- | --- |
 | Destinations | Growable owning strings and sequences append. Maps use `insert_or_assign` when available for the decoded entry and `insert` otherwise. Fixed destinations assign elements, and typed-array destination wrappers replace contents. See [destination rules](doc/decoder_resource_limits.md#decoder-contract) and [typed arrays](doc/rfc8746_typed_arrays.md). |
-| Trailing bytes | A call reads its requested items and leaves trailing input unread. Compare `tell()` with the supplied end when the message must consume the buffer. |
+| Trailing bytes | `decode_exact<T>` rejects unread bytes. A decoder from `make_decoder` leaves them for the next call. |
 | Numeric conversion | Default integer decoding permits narrowing; [strict integer options](doc/options.md#strict-integer-decode) require representability. Floating-point destinations require the matching wire width. |
 | Validation | Typed decoding is distinct from [structural/text validation](doc/traversal.md). Neither implies an application profile or duplicate-key rejection. |
-| Failure | Check every result. Failure is terminal for that instance and can leave partial output or a decoded prefix; see [status errors](doc/status_errors.md). |
+| Failure | Check every result. A failed encoder or decoder is terminal and can leave partial output in caller-owned storage. See [status errors](doc/status_errors.md). |
 | Borrowing | Views borrow caller-owned input. Keep their backing bytes alive and stable for the entire borrow; see [borrowed views](doc/experimental_ranges.md). |
 
 Choose the next example by task:
@@ -449,6 +446,11 @@ int main() {
     return 0;
 }
 ```
+
+For mixed scalar inputs, decode into `variant_t<decltype(buffer)>`. Unsigned
+integers select `positive`, negative integers select `negative`, and string
+views borrow from the input. With contiguous input the variant also accepts
+`as_array_any`, `as_map_any` and `as_tag_any`. Read the children separately.
 
 Use `walk_item` (below) to check legal break placement, map key/value pairing,
 string chunk types, and nesting limits. A header decode succeeds when the
@@ -1055,6 +1057,7 @@ pattern.
 | Mode | Configuration | Third-party consumer dependencies |
 |---|---|---|
 | C++20 (default) | No additional options | fmt 11.0.2+, nameof 0.10.4+ |
+| C++20 encode/decode core | `CBOR_TAGS_CORE_ONLY=ON` | None |
 | C++23 | `CBOR_TAGS_USE_STD_EXPECTED=ON` | fmt 11.0.2+, nameof 0.10.4+ |
 | C++26 STL-only | `CBOR_TAGS_STL_ONLY=ON` | None |
 
@@ -1080,24 +1083,27 @@ QNX SDP 8 cross-compilation is documented in the [QNX guide](doc/qnx.md).
 
 ## 📦 Installation
 
-C++20/C++23 with dependencies resolved through FetchContent:
+The full `cbor::tags` target includes diagnostic output and CDDL generation.
+For C++20 encoding and decoding without fmt or nameof, set
+`CBOR_TAGS_CORE_ONLY=ON` and link to `cbor::core`.
+
+To build the [quick start](#-quick-start) with FetchContent, put the source
+tree containing this README in a `cbor_tags/` subdirectory of your application.
+Save the following `CMakeLists.txt` alongside the application's `main.cpp`.
+CMake checks for installed packages before downloading missing dependencies.
+Set `CBOR_TAGS_OFFLINE=ON` at configure time to require installed dependencies.
 
 ```cmake
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+cmake_minimum_required(VERSION 3.25)
+project(cbor_message LANGUAGES CXX)
 
 include(FetchContent)
-
-FetchContent_Declare(
-  cbor_tags
-  GIT_REPOSITORY https://github.com/jkammerland/cbor_tags.git
-  GIT_TAG v0.29.0 # or a newer release/commit for newer extension features
-)
-
+FetchContent_Declare(cbor_tags SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cbor_tags")
 FetchContent_MakeAvailable(cbor_tags)
 
-add_executable(my_target main.cpp)
-target_link_libraries(my_target PRIVATE cbor::tags)
+add_executable(cbor_message main.cpp)
+target_compile_features(cbor_message PRIVATE cxx_std_20)
+target_link_libraries(cbor_message PRIVATE cbor::tags)
 ```
 
 ### Release Artifacts
@@ -1122,20 +1128,31 @@ target_link_libraries(my_target PRIVATE cbor::tags)
 
 To use `find_package(cbor_tags REQUIRED)`, install the library first. Installation
 requires CMake 3.25 or newer and, for the default C++20 build, the CMake
-packages for fmt and nameof. Run these commands in the extracted directory
-or the root of a Git checkout.
+packages for fmt and nameof. To install offline, run these commands from the
+root of the checkout or extracted source archive. Set `CMAKE_PREFIX_PATH`
+to the dependency installation prefix if it is outside CMake's search paths.
 
 ```bash
-cmake -S . -B build -DCBOR_TAGS_INSTALL=ON
+cmake -S . -B build -DCBOR_TAGS_INSTALL=ON -DCBOR_TAGS_OFFLINE=ON
 cmake --build build
 cmake --install build --prefix "$HOME/.local"
 ```
 
-Use this installation prefix when [configuring your application](#-cmake-integration).
-Omit `--prefix` to install to CMake's default location. The default C++20
-expected backend is included in the installed headers.
+For a core-only installation, add `-DCBOR_TAGS_CORE_ONLY=ON` to the configure
+command. The core includes the C++20 expected backend and built-in aggregate
+reflection. Optional debug logging with `CBOR_TAGS_DEBUG=ON` requires fmt in
+C++20. Generating a custom reflection header needs fmt only at build time.
 
-C++23 `std::expected` return backend:
+Use the installation prefix when [configuring your application](#-cmake-integration).
+Omit `--prefix` to install to CMake's default location.
+
+Offline mode supports the full library, CLI, reflection generator and installed
+optional backends. Missing packages fail at configure time. Tests, benchmarks
+and the clang-tidy target fetch development dependencies and require online mode.
+Release packaging with `CBOR_TAGS_ENABLE_CPACK` or `CBOR_TAGS_ENABLE_SBOM`
+also needs the installed `target_install_package` 7.1.0 package when offline.
+
+For C++23 applications using `std::expected`, select that backend at configure time.
 
 ```bash
 cmake -B build \
@@ -1145,7 +1162,7 @@ cmake -B build \
   -DCBOR_TAGS_USE_STD_EXPECTED=ON
 ```
 
-C++26 STL-only package, with no third-party consumer dependencies:
+For the full API without third-party dependencies, use the C++26 STL-only preset.
 
 ```bash
 cmake --preset=release-cxx26-stl-only
@@ -1154,10 +1171,11 @@ cmake --install build/release-cxx26-stl-only
 ```
 
 This mode requires a compiler with C++26 static reflection support. The current
-CI path uses GCC on Fedora with `-std=gnu++26 -freflection`. Installed consumers
-link only `cbor::tags`; no third-party package is exported.
+CI path uses GCC on Fedora with `-std=gnu++26 -freflection`.
 
-Package-manager opt-in examples:
+### Package managers
+
+Conan and vcpkg provide options for the full library.
 
 ```bash
 conan install . -o cbor-tags/*:std_expected=True -s compiler.cppstd=23
@@ -1171,20 +1189,38 @@ vcpkg install --x-feature=magic-enum-names
 vcpkg install --x-feature=cwt-openssl
 ```
 
-The package features install the optional dependencies; still configure
-`cbor_tags` with the matching CMake option when building an enabled install.
+When using vcpkg to install optional dependencies, configure `cbor_tags`
+with the matching CMake option.
 
 ## 💡 CMake Integration
 
-For an [installed package](#install-a-cmake-package), use the exported
-`cbor::tags` target in your application's `CMakeLists.txt`.
+Both full and core-only [CMake installations](#install-a-cmake-package)
+provide a `core` component for encoding, decoding and codecs. Requesting this
+component loads only the dependencies of enabled core features such as
+Boost.PFR.
 
 ```cmake
-find_package(cbor_tags REQUIRED)
+find_package(cbor_tags CONFIG REQUIRED COMPONENTS core)
+
+add_executable(my_target main.cpp)
+target_link_libraries(my_target PRIVATE cbor::core)
+```
+
+For diagnostic output, CDDL generation or the CWT targets, request the
+`tags` component. A full installation also provides it when you omit the
+component list.
+
+```cmake
+find_package(cbor_tags CONFIG REQUIRED COMPONENTS tags)
 
 add_executable(my_target main.cpp)
 target_link_libraries(my_target PRIVATE cbor::tags)
 ```
+
+If your application can use either target, request
+`find_package(cbor_tags CONFIG REQUIRED COMPONENTS core OPTIONAL_COMPONENTS tags)`.
+This imports `cbor::core` when only the core dependencies are available.
+Check `cbor_tags_tags_FOUND` before linking to `cbor::tags`.
 
 Point `CMAKE_PREFIX_PATH` at the installation prefix containing the package
 config. The extracted source tree alone has no `cbor_tagsConfig.cmake`.

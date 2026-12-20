@@ -7,9 +7,14 @@
 #include <map>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <ostream>
+#include <ranges>
 #include <span>
+#include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #if __has_include(<boost/circular_buffer.hpp>)
 #include <boost/circular_buffer.hpp>
@@ -29,10 +34,57 @@ template <typename Decoder> auto decode(Decoder &dec, text &&value) { return dec
 struct number {
     int value{};
 };
+struct marker {};
+struct mutable_marker {};
+struct tag_only {
+    static_tag<42> cbor_tag;
+};
+
+// Ordinary mixins can define the entire item without inheriting a codec base.
+template <typename Self> struct plain_marker {
+    void encode(const marker &) { static_cast<Self &>(*this).encode(19U); }
+
+    unsigned    observed{};
+    status_code decode(marker &) { return static_cast<Self &>(*this).decode(observed); }
+};
+
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+template <typename Field> struct named_record {
+    Field member;
+};
+
+// Boost.PFR needs external linkage to look up field names on MSVC.
+struct named_marker_record {
+    marker                                            required;
+    std::optional<marker>                             optional;
+    as_named_group<named_record<marker>>              group;
+    as_named_extension<std::map<std::string, marker>> extension;
+};
+
+template <typename Self> struct header_only : cbor::tags::codec::decoder_base<Self> {
+    using cbor::tags::codec::decoder_base<Self>::decode;
+
+    status_code decode(marker &, major_type major, std::byte info) {
+        bool value{};
+        return static_cast<Self &>(*this).decode(value, major, info);
+    }
+};
+#endif
 
 template <typename Self> struct codec : cbor::tags::codec::base<Self> {
     using cbor::tags::codec::base<Self>::encode;
     using cbor::tags::codec::base<Self>::decode;
+
+    void encode(mutable_marker &) { static_cast<Self &>(*this).encode(7U); }
+    void encode(tag_only &) { static_cast<Self &>(*this).encode(8U); }
+    void encode(tag_only &&) { static_cast<Self &>(*this).encode(9U); }
+
+    void        encode(const marker &) { static_cast<Self &>(*this).encode(true); }
+    status_code decode(marker &) {
+        bool       present{};
+        const auto status = static_cast<Self &>(*this).decode(present);
+        return status == status_code::success && !present ? status_code::error : status;
+    }
 
     void        encode(const number &value) { static_cast<Self &>(*this).encode(value.value); }
     status_code decode(number &value) { return static_cast<Self &>(*this).decode(value.value); }
@@ -67,6 +119,140 @@ struct remainder_equal {
 } // namespace
 
 TEST_SUITE("roundtrip/cwt") {
+    TEST_CASE("custom fields allow an empty type with a single item codec") {
+        using marker = custom_field_test::marker;
+        const marker                required;
+        const std::optional<marker> optional{std::in_place};
+        const auto                  source = cwt::fields(cwt::field<1>(required), cwt::field<2>(optional));
+        std::vector<std::byte>      buffer;
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::codec>(buffer)(source));
+
+        marker                first;
+        std::optional<marker> second;
+        auto                  destination = cwt::fields(cwt::field<1>(first), cwt::field<2>(second));
+        auto                  decoder     = make_decoder<codec::cwt, custom_field_test::codec>(buffer);
+        REQUIRE(decoder(destination));
+        CHECK(second.has_value());
+        CHECK(decoder.tell() == buffer.end());
+    }
+
+    TEST_CASE("plain mixins supply complete items for empty field types") {
+        const custom_field_test::marker sent;
+        const auto                      source = cwt::fields(cwt::field<1>(sent));
+        std::vector<std::byte>          bytes;
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::plain_marker>(bytes)(source));
+
+        unsigned value{};
+        auto     numeric = cwt::fields(cwt::field<1>(value));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(numeric));
+        CHECK_EQ(value, 19U);
+
+        custom_field_test::marker received;
+        auto                      destination = cwt::fields(cwt::field<1>(received));
+        auto                      decoder     = make_decoder<codec::cwt, custom_field_test::plain_marker>(bytes);
+        REQUIRE(decoder(destination));
+        CHECK_EQ(decoder.observed, 19U);
+        CHECK(decoder.tell() == bytes.end());
+    }
+
+    TEST_CASE("field maps preserve mutable bindings and explicit array elements") {
+        custom_field_test::mutable_marker                required;
+        std::optional<custom_field_test::mutable_marker> optional{std::in_place};
+        unsigned                                         x{12};
+        auto                                             values = wrap_as_array{x};
+        auto                                             empty  = wrap_as_array{};
+        const auto source = cwt::fields(cwt::field<1>(required), cwt::field<2>(optional), cwt::field<3>(values), cwt::field<4>(empty));
+
+        std::vector<std::byte> buffer;
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::codec>(buffer)(source));
+
+        unsigned first{}, second{}, third{};
+        auto     array       = wrap_as_array{third};
+        auto     destination = cwt::fields(cwt::field<1>(first), cwt::field<2>(second), cwt::field<3>(array), cwt::field<4>(empty));
+        REQUIRE(make_decoder<codec::cwt>(buffer)(destination));
+        CHECK_EQ(first, 7U);
+        CHECK_EQ(second, 7U);
+        CHECK_EQ(third, 12U);
+    }
+
+    TEST_CASE("custom fields accept explicit ranges of complete items") {
+        struct tagged {
+            static_tag<42> cbor_tag;
+            unsigned       value;
+        };
+        const std::array  items{tagged{{}, 11}, tagged{{}, 12}};
+        const std::array  entries{std::pair{1, 7}, std::pair{2, 8}};
+        std::vector<bool> flags{true, false};
+
+        auto                   values = as_array_range(items);
+        auto                   pairs  = as_map_range(entries);
+        auto                   bits   = as_array_range(flags);
+        auto                   source = cwt::fields(cwt::field<1>(values), cwt::field<2>(pairs), cwt::field<3>(bits));
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt>(bytes)(source));
+
+        std::vector<tagged> decoded;
+        std::map<int, int>  mapped;
+        std::vector<bool>   decoded_flags;
+        auto                destination = cwt::fields(cwt::field<1>(decoded), cwt::field<2>(mapped), cwt::field<3>(decoded_flags));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(destination));
+        REQUIRE(decoded.size() == items.size());
+        CHECK(decoded[0].value == items[0].value);
+        CHECK(decoded[1].value == items[1].value);
+        CHECK(mapped == std::map<int, int>(entries.begin(), entries.end()));
+        CHECK(decoded_flags == flags);
+    }
+
+    TEST_CASE("a group encodes a bound range through its const view") {
+        struct projection {
+            static_tag<42> operator()(int &) const { return {}; }
+            int            operator()(const int &x) const { return x; }
+        };
+        auto                   items   = as_array_range(std::views::single(4) | std::views::transform(projection{}));
+        auto                   wrapped = wrap_as_array{items};
+        std::vector<std::byte> bytes;
+        using encoder_type = decltype(make_encoder<codec::cwt>(bytes));
+
+        // A direct field iterates the mutable view. A group reads each field as const.
+        static_assert(!cwt::detail::field_encodes_one_item<encoder_type, decltype(items) &>());
+        auto source = cwt::fields(cwt::field<1>(wrapped));
+        REQUIRE(make_encoder<codec::cwt>(bytes)(source));
+
+        std::vector<int> values;
+        auto             array       = wrap_as_array{values};
+        auto             destination = cwt::fields(cwt::field<1>(array));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(destination));
+        CHECK(values == std::vector<int>{4});
+
+        // A mutable-only codec cannot supply a payload for a const tag.
+        auto tags    = as_array_range(std::views::single(custom_field_test::tag_only{}));
+        auto nested  = wrap_as_array{tags};
+        using custom = decltype(make_encoder<codec::cwt, custom_field_test::codec>(bytes));
+        static_assert(cwt::detail::field_encodes_one_item<custom, decltype(tags) &>());
+        static_assert(!cwt::detail::field_encodes_one_item<custom, decltype(nested) &>());
+    }
+
+    TEST_CASE("custom fields check the codec selected for each range argument") {
+        using custom_field_test::tag_only;
+        auto items   = as_array_range(std::views::single(1) | std::views::transform([](int) { return tag_only{}; }));
+        auto entries = as_map_range(std::views::single(2) | std::views::transform([](int key) { return std::pair{key, tag_only{}}; }));
+        auto source  = cwt::fields(cwt::field<1>(items), cwt::field<2>(entries));
+        std::vector<std::byte> bytes;
+
+        // The aggregate has no payload until a codec supplies one.
+        using plain = decltype(make_encoder<codec::cwt>(bytes));
+        static_assert(!cwt::detail::field_encodes_one_item<plain, decltype(items) &>());
+        static_assert(!cwt::detail::field_encodes_one_item<plain, decltype(entries) &>());
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::codec>(bytes)(source));
+
+        std::vector<unsigned>   decoded;
+        std::map<int, unsigned> mapped;
+        auto                    destination = cwt::fields(cwt::field<1>(decoded), cwt::field<2>(mapped));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(destination));
+        CHECK(decoded == std::vector<unsigned>{9});
+        CHECK(mapped == std::map<int, unsigned>{{2, 8}});
+    }
+
     TEST_CASE("custom fields retain the active codec pack") {
         custom_field_test::number source{12};
         auto                      source_fields = cwt::fields(cwt::field<1>(source));
@@ -188,6 +374,62 @@ TEST_SUITE("roundtrip/cwt") {
             CHECK(received.at(11) == 200);
         }
     }
+
+#if CBOR_TAGS_HAS_NAMED_REFLECTION
+    TEST_CASE("named maps require one item for each present field value") {
+        using namespace custom_field_test;
+        using buffer       = std::vector<std::byte>;
+        using encoder_type = decltype(make_encoder<cbor::tags::codec::cwt>(std::declval<buffer &>()));
+        using decoder_type = decltype(make_decoder<cbor::tags::codec::cwt>(std::declval<buffer &>()));
+
+        const auto check_rejected = []<typename Field>() {
+            using map = as_named_map<named_record<Field>>;
+            CHECK_FALSE(cwt::detail::field_encodes_one_item<encoder_type, map &>());
+            CHECK_FALSE(cwt::detail::field_encodes_one_item<decoder_type, map &>());
+        };
+        check_rejected.template operator()<std::optional<marker>>();
+        check_rejected.template operator()<as_named_group<named_record<marker>>>();
+        check_rejected.template operator()<as_named_extension<std::map<std::string, marker>>>();
+
+        // Reading a named key leaves the entire value for its decoder.
+        using header_decoder = decltype(make_decoder<cbor::tags::codec::cwt, header_only>(std::declval<buffer &>()));
+        using optional_map   = as_named_map<named_record<std::optional<marker>>>;
+        CHECK_FALSE(cwt::detail::field_encodes_one_item<header_decoder, optional_map &>());
+
+        // An optional in an extension is an ordinary mapped value and reads its own null marker.
+        using extension     = as_named_extension<std::map<std::string, std::optional<marker>>>;
+        using extension_map = as_named_map<named_record<extension>>;
+        CHECK(cwt::detail::field_encodes_one_item<header_decoder, extension_map &>());
+    }
+
+    TEST_CASE("named maps in custom fields dispatch each present value through the active codec") {
+        using marker = custom_field_test::marker;
+        using record = custom_field_test::named_marker_record;
+
+        record sent{};
+        sent.optional.emplace();
+        sent.extension.value_.emplace("extra", marker{});
+
+        auto                   source = as_named_map{sent};
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt, custom_field_test::codec>(bytes)(cwt::fields(cwt::field<1>(source))));
+
+        // Check the emitted entries independently of named reflection and the marker decoder.
+        std::map<std::string, bool> entries;
+        auto                        plain = cwt::fields(cwt::field<1>(entries));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(plain));
+        CHECK(entries == std::map<std::string, bool>{{"required", true}, {"optional", true}, {"member", true}, {"extra", true}});
+
+        record received{};
+        auto   target  = as_named_map{received};
+        auto   fields  = cwt::fields(cwt::field<1>(target));
+        auto   decoder = make_decoder<codec::cwt, custom_field_test::codec>(bytes);
+        REQUIRE(decoder(fields));
+        CHECK(received.optional.has_value());
+        CHECK(received.extension.value_.contains("extra"));
+        CHECK(decoder.tell() == bytes.end());
+    }
+#endif
 
 #if __has_include(<boost/circular_buffer.hpp>)
     TEST_CASE("custom fields retain a circular buffer's configured capacity") {

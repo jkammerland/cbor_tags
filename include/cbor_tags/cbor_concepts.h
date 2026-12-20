@@ -1,6 +1,8 @@
 #pragma once
 
+#include "cbor_tags/detail/cbor_codec_concepts.h"
 #include "cbor_tags/detail/cbor_range_concepts.h"
+#include "cbor_tags/detail/cbor_tag_literals.h"
 #include "cbor_tags/detail/cbor_variant_traits.h"
 
 #include <array>
@@ -16,14 +18,7 @@
 #include <utility>
 #include <variant>
 
-// Recognize Boost's fixed array without making Boost a dependency.
-namespace boost {
-template <typename T, std::size_t N> class array;
-}
-
 namespace cbor::tags {
-
-enum class status_code : std::uint8_t;
 
 /** CBOR major type encoded in the high three bits of an initial byte. */
 enum class major_type : std::uint8_t {
@@ -37,56 +32,12 @@ enum class major_type : std::uint8_t {
     Simple          = 7
 };
 
-/** Options supplying the result type and group wrapping policy for an encoder or decoder. */
+/** Options supplying the result type for an encoder or decoder. */
 template <typename T>
 concept IsOptions = requires(T) {
     typename T::is_options;
     typename T::return_type;
-    { T::wrap_groups } -> std::convertible_to<bool>;
 };
-
-namespace detail {
-
-template <typename T>
-concept HasStrictIntegerDecodeOption = requires {
-    { T::strict_integer_decode } -> std::convertible_to<bool>;
-};
-
-template <typename T, bool HasOption = HasStrictIntegerDecodeOption<T>> struct strict_integer_decode_option : std::false_type {};
-
-template <typename T> struct strict_integer_decode_option<T, true> : std::bool_constant<static_cast<bool>(T::strict_integer_decode)> {};
-
-template <typename T> inline constexpr bool strict_integer_decode_option_v = strict_integer_decode_option<T>::value;
-
-template <typename T>
-concept HasInputOutputAliasCheckOption = requires {
-    { T::check_input_output_aliasing } -> std::convertible_to<bool>;
-};
-
-template <typename T, bool HasOption = HasInputOutputAliasCheckOption<T>> struct input_output_alias_check_option : std::true_type {};
-
-template <typename T>
-struct input_output_alias_check_option<T, true> : std::bool_constant<static_cast<bool>(T::check_input_output_aliasing)> {};
-
-template <typename T> inline constexpr bool input_output_alias_check_option_v = input_output_alias_check_option<T>::value;
-
-template <typename T>
-concept CodecStatusResult = requires(T result) {
-    { result.has_value() } -> std::convertible_to<bool>;
-    { result.error() } -> std::convertible_to<status_code>;
-};
-
-template <typename T>
-concept HasEncodedCborTagObserver = requires(T &observer, std::uint64_t tag) {
-    { observer.observe_encoded_cbor_tag(tag) } -> std::same_as<void>;
-};
-
-template <typename T>
-concept HasDecodedCborTagObserver = requires(T &observer, std::uint64_t tag) {
-    { observer.observe_decoded_cbor_tag(tag) } -> std::same_as<status_code>;
-};
-
-} // namespace detail
 
 template <typename T>
 concept IsCborBufferByte =
@@ -151,8 +102,6 @@ template <typename T> struct as_indefinite;
 template <typename T> struct as_named_map;
 template <typename T> struct as_named_group;
 template <typename T> struct as_named_extension;
-template <typename T, std::size_t Min, std::size_t Max> struct bounded_size;
-template <typename T> struct dynamic_bounded_size;
 
 /** Reads only a text string header. The size counts bytes and is zero for an indefinite string. */
 struct as_text_any {
@@ -334,18 +283,6 @@ concept IsNamedExtensionWrapper = !std::is_same_v<typename named_extension_value
 template <typename T>
 concept IsNamedWrapper = IsNamedMapWrapper<T> || IsNamedGroupWrapper<T> || IsNamedExtensionWrapper<T>;
 
-namespace detail {
-
-template <typename T> inline constexpr bool is_bounded_size_v = false;
-
-template <typename T, std::size_t Min, std::size_t Max> inline constexpr bool is_bounded_size_v<bounded_size<T, Min, Max>> = true;
-
-template <typename T> inline constexpr bool is_dynamic_bounded_size_v = false;
-
-template <typename T> inline constexpr bool is_dynamic_bounded_size_v<dynamic_bounded_size<T>> = true;
-
-} // namespace detail
-
 template <typename T>
 concept IsBoundedSizeWrapper = detail::is_bounded_size_v<std::remove_cvref_t<T>>;
 
@@ -394,33 +331,6 @@ concept IsPairLikeRange = detail::PairLikeRange<T>;
 
 template <class T> constexpr bool is_optional_v = detail::is_optional_v<T>;
 
-namespace detail {
-
-template <typename T> struct is_static_array : std::false_type {};
-
-template <typename T, std::size_t N> struct is_static_array<std::array<T, N>> : std::true_type {
-    static constexpr std::size_t extent = N;
-};
-
-template <typename T, std::size_t N> struct is_static_array<boost::array<T, N>> : std::true_type {
-    static constexpr std::size_t extent = N;
-};
-
-template <typename T> struct is_fixed_array_span : std::false_type {};
-
-template <typename T, std::size_t Extent> struct is_fixed_array_span<std::span<T, Extent>> : std::bool_constant<!std::is_const_v<T>> {};
-
-template <typename T> constexpr bool is_fixed_array_span_v = is_fixed_array_span<std::remove_cvref_t<T>>::value;
-
-template <typename T> struct is_static_extent_span : std::false_type {};
-
-template <typename T, std::size_t Extent>
-struct is_static_extent_span<std::span<T, Extent>> : std::bool_constant<Extent != std::dynamic_extent> {};
-
-template <typename T> constexpr bool is_static_extent_span_v = is_static_extent_span<std::remove_cvref_t<T>>::value;
-
-} // namespace detail
-
 template <typename T>
 concept IsRangeOfCborValuesBase =
     detail::RangeOfCborValuesBase<T, IsStringBase<std::remove_cvref_t<T>>, is_optional_v<std::remove_cvref_t<T>>>;
@@ -442,10 +352,6 @@ concept CborAppendOutputBuffer = requires(std::remove_cvref_t<T> &buffer, typena
     buffer.push_back(byte);
     buffer.insert(buffer.end(), &byte, &byte + 1);
 };
-
-namespace detail {
-template <typename T> struct is_segment_output_buffer : std::false_type {};
-} // namespace detail
 
 template <typename T>
 concept CborByteOutputBuffer =
@@ -518,12 +424,6 @@ concept IsTuple = requires {
     typename std::tuple_size<std::remove_cvref_t<T>>::type;
     typename std::tuple_element_t<0, std::remove_cvref_t<T>>;
 };
-
-namespace detail {
-
-struct FalseType {};
-
-} // namespace detail
 
 template <std::uint64_t T> struct static_tag;
 template <IsUnsigned T> struct dynamic_tag;
@@ -659,14 +559,6 @@ struct Access {
     template <typename T> static constexpr bool has_default_object_tag = requires { cbor_tag(T{}); };
 };
 
-// Clang 22/23 can assert when normalizing a concept-id that contains the codec's template-template pack.
-// Double negation makes that use one atomic constraint.
-#if defined(__clang__) && !defined(__apple_build_version__) && (__clang_major__ == 22 || __clang_major__ == 23)
-#define CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(...) (!!(__VA_ARGS__))
-#else
-#define CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(...) (__VA_ARGS__)
-#endif
-
 template <typename T, typename Class>
 concept HasRawTranscodeMethod =
     !std::same_as<std::remove_cvref_t<decltype(Access::transcode(std::declval<T &>(), std::declval<Class &>()))>, detail::FalseType>;
@@ -710,7 +602,7 @@ concept HasIncompatibleDecodingCustomization =
 
 template <typename T>
 concept HasTagNonConstructible = requires(T) {
-    { cbor::tags::cbor_tag<T>() } -> std::convertible_to<std::uint64_t>;
+    { cbor_tag<T>() } -> std::convertible_to<std::uint64_t>;
 };
 
 /** An unqualified `cbor_tag(value)` supplies the tag number through argument-dependent lookup. */
@@ -798,29 +690,25 @@ template <typename... T> constexpr bool contains_negative       = (... || IsNega
 
 namespace detail {
 
-template <typename Variant, std::size_t... Is> consteval bool variant_contains_signed_integer_impl(std::index_sequence<Is...>) {
-    return contains_signed_integer<variant_alternative_t<Is, Variant>...>;
+// Keep the generic lambdas out of base clauses for MSVC 2022.
+template <IsVariant T> consteval bool variant_has_signed_integer() {
+    return with_variant_alternatives<T>([]<typename... Ts>() { return contains_signed_integer<Ts...>; });
 }
 
-template <typename Variant, std::size_t... Is> consteval bool variant_contains_unsigned_or_negative_impl(std::index_sequence<Is...>) {
-    return contains_unsigned<variant_alternative_t<Is, Variant>...> || contains_negative<variant_alternative_t<Is, Variant>...>;
+template <IsVariant T> consteval bool variant_has_unsigned_or_negative() {
+    return with_variant_alternatives<T>([]<typename... Ts>() { return contains_unsigned<Ts...> || contains_negative<Ts...>; });
 }
 
 } // namespace detail
 
 template <typename T> struct variant_contains_integer : std::false_type {};
 
-template <typename T>
-    requires IsVariant<T>
-struct variant_contains_integer<T>
-    : std::bool_constant<detail::variant_contains_signed_integer_impl<T>(std::make_index_sequence<detail::variant_size_v<T>>{})> {};
+template <IsVariant T> struct variant_contains_integer<T> : std::bool_constant<detail::variant_has_signed_integer<T>()> {};
 
 template <typename T> struct variant_contains_unsigned_or_negative : std::false_type {};
 
-template <typename T>
-    requires IsVariant<T>
-struct variant_contains_unsigned_or_negative<T>
-    : std::bool_constant<detail::variant_contains_unsigned_or_negative_impl<T>(std::make_index_sequence<detail::variant_size_v<T>>{})> {};
+template <IsVariant T>
+struct variant_contains_unsigned_or_negative<T> : std::bool_constant<detail::variant_has_unsigned_or_negative<T>()> {};
 
 template <typename T>
 concept IsVariantWithSignedInteger = IsVariant<T> && variant_contains_integer<T>::value;
@@ -870,18 +758,10 @@ concept IsCborMajor =
     (IsVariant<T> && AllTypesAreCborMajorConcept<T>) || (IsOptional<T> && ContainsCborMajorConcept<T>) || IsNamedMapWrapper<T> ||
     (IsAnyBoundedSizeWrapper<T> && ContainsCborMajorConcept<T>) || IsEnum<T> || (IsClassWithTagOverload<T>);
 
-namespace detail {
-
-template <typename Variant, std::size_t... Is> consteval bool all_variant_alternatives_are_cbor_major(std::index_sequence<Is...>) {
-    return (IsCborMajor<variant_alternative_t<Is, Variant>> && ...);
-}
-
-} // namespace detail
-
 template <typename T>
     requires IsVariant<T>
 struct AllTypesAreCborMajor<T> {
-    static constexpr bool value = detail::all_variant_alternatives_are_cbor_major<T>(std::make_index_sequence<detail::variant_size_v<T>>{});
+    static constexpr bool value = detail::with_variant_alternatives<T>([]<typename... Ts>() { return (IsCborMajor<Ts> && ...); });
 };
 
 template <typename T> struct ContainsCborMajor<T, false> {
@@ -996,43 +876,13 @@ concept HasReserve = requires(T t) {
 
 template <typename T> struct always_false : std::false_type {};
 
-namespace detail {
-
-template <typename T> struct iterator_type {
-    using type = std::ranges::iterator_t<const std::remove_cvref_t<T>>;
-};
-
-template <char... Chars> constexpr std::uint64_t parse_decimal() {
-    std::uint64_t result = 0;
-    ((result = result * 10 + (Chars - '0')), ...);
-    return result;
-}
-
-template <char C> constexpr std::uint64_t hex_to_int() {
-    if (C >= '0' && C <= '9')
-        return C - '0';
-    if (C >= 'a' && C <= 'f')
-        return C - 'a' + 10;
-    if (C >= 'A' && C <= 'F')
-        return C - 'A' + 10;
-    return 0; // Invalid hex character
-}
-
-template <char... Chars> constexpr std::uint64_t parse_hex() {
-    std::uint64_t result = 0;
-    ((result = (result << 4) | hex_to_int<Chars>()), ...);
-    return result;
-}
-
-} // namespace detail
-
 namespace literals {
 
 /** Builds a static tag from decimal digits, e.g. `100_tag`. */
-template <char... Chars> constexpr auto operator""_tag() { return static_tag<detail::parse_decimal<Chars...>()>{}; }
+template <char... Chars> constexpr auto operator""_tag() { return static_tag<detail::parse_tag_literal<10, Chars...>()>{}; }
 
 /** Builds a static tag from hexadecimal digits, e.g. `0xFF_hex_tag`. */
-template <char... Chars> constexpr auto operator""_hex_tag() { return static_tag<detail::parse_hex<Chars...>()>{}; }
+template <char... Chars> constexpr auto operator""_hex_tag() { return static_tag<detail::parse_tag_literal<16, Chars...>()>{}; }
 
 } // namespace literals
 

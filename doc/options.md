@@ -14,7 +14,64 @@ Options are selected through `Options<...>` marker packs. The default option set
 is:
 
 ```cpp
-using default_options = Options<default_expected, default_wrapping>;
+using default_options = Options<default_expected>;
+```
+
+## Message helpers
+
+Use `<cbor_tags/cbor_message.h>` for a fresh buffer or destination per call.
+The [tagged record example](../README.md#tagged-record-round-trip) encodes
+and decodes a complete message. Choose the helper by the result you need.
+
+| Call | Result |
+| --- | --- |
+| `encode_to_bytes(value)` | `expected<std::vector<std::byte>, status_code>` owns the encoded bytes. |
+| `decode_exact<T>(input)` | `expected<T, decode_error>` requires the requested value to consume the entire input. |
+| `decode_prefix<T>(input)` | `expected<decoded_prefix<T>, decode_error>` provides `value` and `bytes_consumed`, leaving any suffix unexamined. |
+
+Both decoders take an lvalue input, including a const buffer. Keep the input
+and its backing storage alive and stable while using any borrowed fields.
+Use an unqualified, default-initializable, move-constructible `T`. Each call
+decodes into a fresh value, so the usual [destination rules](decoder_resource_limits.md#decoder-contract)
+apply to any default member initializers. For custom construction, PMR
+resources, runtime bounds or fixed storage, pass your own destination to
+`make_decoder(input)(destination)`.
+
+On failure, the helpers discard their local output. Decode failures report
+`error().code` and the [cursor position](status_errors.md#decoder-position)
+in `error().byte_offset`. Exact decoding reports `status_code::trailing_input`
+at the first unread byte without parsing the suffix. Exactness checks only
+consumption by the selected type. A header descriptor can consume an entire
+header even when its payload is missing. Use [validation](traversal.md)
+separately for CBOR structure and text, and apply your own protocol checks.
+
+An empty group can succeed with `bytes_consumed == 0`. When reading prefixes
+in a loop, check that each iteration advances before continuing.
+
+Pass codecs as template arguments. To select encoder or decoder options,
+pass an object of the desired options type as the last argument.
+Byte-count and consumed-byte options affect the underlying codec calls
+while the helper result types stay as listed above.
+
+```cpp
+#include <cbor_tags/cbor_message.h>
+#include <cbor_tags/codec/unique_ptr.h>
+#include <cassert>
+#include <cstdint>
+#include <memory>
+
+int main() {
+    using namespace cbor::tags;
+    auto number = std::make_unique<std::uint16_t>(42);
+    const auto bytes = encode_to_bytes<codec::unique_ptr>(number);
+    if (!bytes) return 1;
+
+    const auto prefix = decode_prefix<decltype(number), codec::unique_ptr>(
+        *bytes, strict_integer_decoder_options{});
+    if (!prefix) return 1;
+    assert(prefix->value && *prefix->value == *number);
+    assert(prefix->bytes_consumed == bytes->size());
+}
 ```
 
 ## Decoder Options
@@ -102,8 +159,7 @@ This option includes the `assume_no_input_output_aliasing` marker:
 
 ```cpp
 using unchecked_aliasing_decoder_options =
-    Options<default_expected, default_wrapping,
-            assume_no_input_output_aliasing>;
+    Options<default_expected, assume_no_input_output_aliasing>;
 ```
 
 The option removes the runtime checks at compile time. Violating the caller
@@ -172,12 +228,12 @@ assert(consumed && *consumed == 3);
 assert(first == 1U && second == 24U);
 ```
 
-`byte_count_options` retains default group wrapping and integer decoding.
+`byte_count_options` uses the default integer decoding policy.
 Compose `return_byte_count` with other options when needed:
 
 ```cpp
 using strict_counts =
-    Options<return_byte_count, default_wrapping, strict_integer_decoding>;
+    Options<return_byte_count, strict_integer_decoding>;
 ```
 
 Counts include all arguments and their headers and tags. They apply to the
@@ -236,21 +292,22 @@ contiguous input. Direct decoding into an `encoded_item_view`,
 `encoded_array_view`, or `encoded_map_view` structurally scans one complete
 item to find its end; those views provide a `.bytes()` accessor.
 
-## Wrapping Groups
+## Groups and item sequences
 
-`default_wrapping` controls whether reflected aggregates and tuple-like grouped
-values are wrapped as CBOR arrays when they contain multiple payload items. It
-is part of `default_options`.
+A reflected record or tuple with two or more payload fields uses a
+definite-length array. A tag precedes the payload and does not count as a
+field. A one-field group uses the field's representation directly. An empty
+group contributes no bytes.
 
-```cpp
-using no_group_wrapping = Options<default_expected>;
-```
-
-Use `make_encoder_with_options<no_group_wrapping>(buffer)` to select encoder
-options. Codec extensions compose in the same way as decoder options:
+Pass separate arguments for a sequence of items. Use `wrap_as_array` to
+write an explicit array, including for zero or one element.
 
 ```cpp
-auto enc = make_encoder_with_options<no_group_wrapping, my_extension>(buffer);
+std::vector<std::byte> buffer;
+auto enc = make_encoder(buffer);
+if (!enc(std::tuple{1, 2})) return 1;   // [1, 2]
+if (!enc(1, 2)) return 1;               // 1 followed by 2
+if (!enc(wrap_as_array{1})) return 1;   // [1]
 ```
 
 ## Custom Option Sets
@@ -263,7 +320,6 @@ struct my_decoder_options {
     using return_type = expected<void, status_code>;
     using error_type  = status_code;
 
-    static constexpr bool wrap_groups = true;
     static constexpr bool check_input_output_aliasing = true;
 };
 ```

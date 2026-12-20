@@ -61,6 +61,9 @@ allocation source.
 `T` must be default-initializable for decoding and must not itself accept CBOR
 `null`. For example, `std::unique_ptr<std::optional<int>>` is rejected because
 the same `null` item could mean either an empty pointer or an empty optional.
+An untagged aggregate or tuple with just one member has the same wire shape
+as that member. Wrapping the optional this way leaves the ambiguity in place.
+A tag or a multi-member array distinguishes the pointee from an empty pointer.
 
 ## Shared Ownership
 
@@ -358,12 +361,11 @@ std::shared_ptr<int>                 primitive;
 std::shared_ptr<std::vector<int>>    array;
 std::shared_ptr<tagged_record>       tagged_item;
 std::shared_ptr<one_field_struct>    one_item_struct;
-std::shared_ptr<multi_field_struct>  array_wrapped_struct; // default options
+std::shared_ptr<multi_field_struct>  array_wrapped_struct;
 ```
 
-An empty aggregate encodes no item and is rejected. A multi-field aggregate is
-also rejected when group wrapping is disabled, because it would encode several
-items under one tag 28.
+An empty aggregate encodes no item and is rejected. A multi-field record
+uses an array. Each field must supply a complete item.
 
 `std::unique_ptr<simple>` is rejected because `simple{22}` and an empty unique
 pointer both encode as CBOR `null`; decoding cannot distinguish them. A shared
@@ -392,8 +394,8 @@ For major type 7, exact alternatives such as `bool`, `nullptr_t`, and
 pointer-null are selected before the `simple` catch-all, regardless of variant
 order.
 
-An ordinary `std::optional` cannot directly contain a smart pointer. Both the
-empty optional and the empty pointer would encode as CBOR `null`. A named-map
+An ordinary `std::optional` cannot contain a smart pointer directly or through
+an untagged one-member group. Both empty states encode as CBOR `null`. A named-map
 field can still distinguish an omitted optional field from a present field
 whose pointer value is `null`.
 

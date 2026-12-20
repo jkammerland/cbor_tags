@@ -15,7 +15,8 @@ if(NOT DEFINED CMAKE_CXX_STANDARD)
 endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Add option for debug mode
+option(CBOR_TAGS_CORE_ONLY "Build only the encode/decode target without visualization and CDDL" OFF)
+option(CBOR_TAGS_ENABLE_CWT_OPENSSL "Enable the optional OpenSSL CWT crypto backend target" OFF)
 option(CBOR_TAGS_DEBUG "Enable debug mode" OFF)
 option(CBOR_TAGS_STL_ONLY "Use only the C++26 standard library; no external public dependencies" OFF)
 option(CBOR_TAGS_USE_STD_REFLECTION "Build cbor_tags tests with GCC C++26 std::meta reflection" OFF)
@@ -44,8 +45,7 @@ configure_file("${PROJECT_SOURCE_DIR}/cbor_tags_config.h.in" "${PROJECT_BINARY_D
 # Check minimum compiler version
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/minimum_compiler.cmake)
 
-set(CPM_SOURCE_CACHE ${CMAKE_BINARY_DIR}/cpm_cache)
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/get_cpm.cmake)
+option(CBOR_TAGS_OFFLINE "Use installed packages only and disable dependency downloads" OFF)
 
 option(CBOR_TAGS_USE_DEV_SETTINGS "Use dev settings" OFF)
 if(CBOR_TAGS_USE_DEV_SETTINGS)
@@ -72,27 +72,45 @@ elseif(NOT EXISTS "${PROJECT_SOURCE_DIR}/include/${CBOR_TAGS_REFLECTION_IMPL}")
   message(FATAL_ERROR "cbor_reflection_impl.h not found. Enable CBOR_TAGS_BUILD_TOOLS to generate it.")
 endif()
 
-add_library(${PROJECT_NAME} INTERFACE)
-set_target_properties(${PROJECT_NAME} PROPERTIES SPDX_LICENSE "${cbor_tags_SPDX_LICENSE}")
-target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_20)
+# The CDDL customization traits are also used by codecs. Only rendering
+# and the optional OpenSSL implementation need these extra headers.
+set(CBOR_TAGS_EXTENSION_HEADERS
+    "${PROJECT_SOURCE_DIR}/include/cbor_tags/detail/text_format.h"
+    "${PROJECT_SOURCE_DIR}/include/cbor_tags/detail/type_name.h"
+    "${PROJECT_SOURCE_DIR}/include/cbor_tags/extensions/cbor_visualization.h")
+file(GLOB_RECURSE CBOR_TAGS_OPENSSL_HEADERS CONFIGURE_DEPENDS include/cbor_tags/cwt/openssl_*.h)
+file(GLOB_RECURSE CBOR_TAGS_VISUALIZATION_HEADERS CONFIGURE_DEPENDS include/cbor_tags/detail/visualization/*.h)
+list(APPEND CBOR_TAGS_EXTENSION_HEADERS ${CBOR_TAGS_OPENSSL_HEADERS} ${CBOR_TAGS_VISUALIZATION_HEADERS})
+list(REMOVE_ITEM CBOR_HEADERS ${CBOR_TAGS_EXTENSION_HEADERS})
+
+add_library(cbor_tags_core INTERFACE)
+add_library(cbor::core ALIAS cbor_tags_core)
+set_target_properties(cbor_tags_core PROPERTIES EXPORT_NAME core)
+set(CBOR_TAGS_CODEC_TARGETS cbor_tags_core)
 target_sources(
-  ${PROJECT_NAME}
-  INTERFACE FILE_SET
-            HEADERS
-            BASE_DIRS
-            ${CBOR_TAGS_HEADER_DIRS}
-            FILES
-            "${CBOR_HEADERS}"
-            "${PROJECT_BINARY_DIR}/include/cbor_tags/cbor_tags_config.h")
-add_library(cbor::tags ALIAS ${PROJECT_NAME})
+  cbor_tags_core INTERFACE FILE_SET HEADERS
+  BASE_DIRS ${CBOR_TAGS_HEADER_DIRS}
+  FILES ${CBOR_HEADERS} "${PROJECT_BINARY_DIR}/include/cbor_tags/cbor_tags_config.h")
 
-add_library(cbor_tags_cwt INTERFACE)
-target_link_libraries(cbor_tags_cwt INTERFACE cbor::tags)
-target_compile_features(cbor_tags_cwt INTERFACE cxx_std_20)
-set_target_properties(cbor_tags_cwt PROPERTIES EXPORT_NAME cwt)
-add_library(cbor::cwt ALIAS cbor_tags_cwt)
+if(CBOR_TAGS_CORE_ONLY)
+  if(CBOR_TAGS_ENABLE_CWT_OPENSSL OR CBOR_TAGS_USE_MAGIC_ENUM_NAMES)
+    message(FATAL_ERROR "The CWT OpenSSL and CDDL enum-name backends require CBOR_TAGS_CORE_ONLY=OFF.")
+  endif()
+else()
+  add_library(cbor_tags INTERFACE)
+  add_library(cbor::tags ALIAS cbor_tags)
+  set_target_properties(cbor_tags PROPERTIES EXPORT_NAME tags)
+  list(APPEND CBOR_TAGS_CODEC_TARGETS cbor_tags)
+  target_sources(
+    cbor_tags INTERFACE FILE_SET HEADERS
+    BASE_DIRS ${CBOR_TAGS_HEADER_DIRS}
+    FILES ${CBOR_TAGS_EXTENSION_HEADERS})
 
-option(CBOR_TAGS_ENABLE_CWT_OPENSSL "Enable the optional OpenSSL CWT crypto backend target" OFF)
+  add_library(cbor_tags_cwt INTERFACE)
+  add_library(cbor::cwt ALIAS cbor_tags_cwt)
+  set_target_properties(cbor_tags_cwt PROPERTIES EXPORT_NAME cwt)
+  target_link_libraries(cbor_tags_cwt INTERFACE cbor::tags)
+endif()
 
 if(CBOR_TAGS_ENABLE_CWT_OPENSSL)
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -101,10 +119,6 @@ if(CBOR_TAGS_ENABLE_CWT_OPENSSL)
   target_compile_features(cbor_tags_cwt_openssl INTERFACE cxx_std_20)
   set_target_properties(cbor_tags_cwt_openssl PROPERTIES EXPORT_NAME cwt_openssl)
   add_library(cbor::cwt_openssl ALIAS cbor_tags_cwt_openssl)
-endif()
-
-if(CBOR_TAGS_STL_ONLY)
-  target_compile_definitions(${PROJECT_NAME} INTERFACE CBOR_TAGS_STL_ONLY=1)
 endif()
 
 if(CBOR_TAGS_USE_STD_REFLECTION)
@@ -147,7 +161,6 @@ int main() { return 0; }
     if(NOT CBOR_TAGS_COMPILER_HAS_STD_REFLECTION)
       message(FATAL_ERROR "CBOR_TAGS_USE_STD_REFLECTION requires GCC with C++26 reflection support (-std=gnu++26 -freflection).")
     endif()
-    target_compile_options(${PROJECT_NAME} INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++26> $<$<COMPILE_LANGUAGE:CXX>:-freflection>)
   else()
     message(FATAL_ERROR "CBOR_TAGS_USE_STD_REFLECTION currently supports GCC's C++26 reflection implementation only.")
   endif()
@@ -194,9 +207,6 @@ int main() { return 0; }
     message(FATAL_ERROR "CBOR_TAGS_USE_BOOST_PFR_NAMES requires Boost.PFR field names "
                         "(<boost/pfr/core_name.hpp>, Boost 1.84 or newer, BOOST_PFR_CORE_NAME_ENABLED).")
   endif()
-
-  target_compile_definitions(${PROJECT_NAME} INTERFACE CBOR_TAGS_USE_BOOST_PFR_NAMES=1)
-  target_link_libraries(${PROJECT_NAME} INTERFACE Boost::headers)
 endif()
 
 if(CBOR_TAGS_USE_MAGIC_ENUM_NAMES)
@@ -205,8 +215,8 @@ if(CBOR_TAGS_USE_MAGIC_ENUM_NAMES)
     message(FATAL_ERROR "CBOR_TAGS_USE_MAGIC_ENUM_NAMES requires a magic_enum CMake config that exports magic_enum::magic_enum.")
   endif()
 
-  target_compile_definitions(${PROJECT_NAME} INTERFACE CBOR_TAGS_USE_MAGIC_ENUM_NAMES=1)
-  target_link_libraries(${PROJECT_NAME} INTERFACE magic_enum::magic_enum)
+  target_compile_definitions(cbor_tags INTERFACE CBOR_TAGS_USE_MAGIC_ENUM_NAMES=1)
+  target_link_libraries(cbor_tags INTERFACE magic_enum::magic_enum)
 endif()
 
 # Build options
@@ -216,16 +226,24 @@ option(CBOR_TAGS_BUILD_CLI "Build cborctl" ${CBOR_TAGS_BUILD_TESTS})
 option(CBOR_TAGS_BUILD_BENCHMARKS "Build benchmarks" OFF)
 option(CBOR_TAGS_BUILD_EXAMPLES "Build examples" OFF)
 option(CBOR_TAGS_INSTALL "Install the library" OFF)
+option(CBOR_TAGS_TIDY_TARGET "Enable clang-tidy target" OFF)
 option(CBOR_TAGS_ENABLE_CPACK "Configure TGZ and ZIP release packages" OFF)
 option(CBOR_TAGS_ENABLE_SBOM "Install SPDX SBOM metadata" OFF)
+if(CBOR_TAGS_CORE_ONLY AND (CBOR_TAGS_BUILD_CLI OR CBOR_TAGS_BUILD_TESTS OR CBOR_TAGS_BUILD_BENCHMARKS
+                           OR CBOR_TAGS_BUILD_EXAMPLES OR CBOR_TAGS_TIDY_TARGET))
+  message(FATAL_ERROR "The CLI, tests, benchmarks, examples and clang-tidy target use cbor::tags and require CBOR_TAGS_CORE_ONLY=OFF.")
+endif()
 if(CBOR_TAGS_BUILD_INTEROP_TESTS AND NOT CBOR_TAGS_BUILD_TESTS)
   message(FATAL_ERROR "CBOR_TAGS_BUILD_INTEROP_TESTS requires CBOR_TAGS_BUILD_TESTS=ON.")
 endif()
 if(CBOR_TAGS_STL_ONLY AND CBOR_TAGS_BUILD_TOOLS)
   message(FATAL_ERROR "CBOR_TAGS_STL_ONLY uses C++26 std::meta and does not support the legacy fmt-based reflection generator.")
 endif()
+if(CBOR_TAGS_OFFLINE AND (CBOR_TAGS_BUILD_TESTS OR CBOR_TAGS_BUILD_BENCHMARKS OR CBOR_TAGS_TIDY_TARGET))
+  message(FATAL_ERROR "CBOR_TAGS_OFFLINE cannot download the development dependencies for tests, benchmarks or clang-tidy.")
+endif()
 if(CBOR_TAGS_INSTALL AND CMAKE_VERSION VERSION_LESS 3.25)
-  message(FATAL_ERROR "CBOR_TAGS_INSTALL requires CMake 3.25 or newer because target_install_package.cmake v7 requires it.")
+  message(FATAL_ERROR "CBOR_TAGS_INSTALL requires CMake 3.25 or newer.")
 endif()
 if((CBOR_TAGS_ENABLE_CPACK OR CBOR_TAGS_ENABLE_SBOM) AND NOT CBOR_TAGS_INSTALL)
   message(FATAL_ERROR "Release packaging options require CBOR_TAGS_INSTALL=ON.")
@@ -260,71 +278,89 @@ int main() {
   if(NOT CBOR_TAGS_COMPILER_HAS_STD_EXPECTED)
     message(FATAL_ERROR "CBOR_TAGS_USE_STD_EXPECTED requires C++23 <expected> with __cpp_lib_expected >= 202202L.")
   endif()
-  target_compile_definitions(${PROJECT_NAME} INTERFACE CBOR_TAGS_USE_STD_EXPECTED=1)
-  target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_23)
 endif()
 
-if(NOT CBOR_TAGS_STL_ONLY)
-  if(CBOR_TAGS_INSTALL)
-    find_package(fmt REQUIRED CONFIG)
+# Keep the producer and installed package on the same minimum versions.
+set(CBOR_TAGS_FMT_MIN_VERSION 11.0.2)
+set(CBOR_TAGS_NAMEOF_MIN_VERSION 0.10.4)
+
+# Only the debug printing in the shared config header and the build-time
+# reflection generator use fmt outside the visualization extension.
+if(NOT CBOR_TAGS_STL_ONLY AND (NOT CBOR_TAGS_CORE_ONLY OR CBOR_TAGS_DEBUG OR CBOR_TAGS_BUILD_TOOLS))
+  if(CBOR_TAGS_INSTALL OR CBOR_TAGS_OFFLINE)
+    set(CBOR_TAGS_FIND_MODE REQUIRED)
   else()
-    find_package(fmt CONFIG QUIET)
-    if(NOT TARGET fmt::fmt)
-      cpmaddpackage("gh:fmtlib/fmt#11.1.2")
-    endif()
+    set(CBOR_TAGS_FIND_MODE QUIET)
   endif()
-  if(NOT TARGET fmt::fmt)
-    message(FATAL_ERROR "cbor_tags requires a fmt CMake config that exports fmt::fmt.")
-  endif()
-  if(DEFINED fmt_VERSION AND fmt_VERSION VERSION_LESS 11.0.2)
-    message(FATAL_ERROR "cbor_tags requires fmt 11.0.2 or newer.")
+  find_package(fmt CONFIG ${CBOR_TAGS_FIND_MODE})
+  if(NOT CBOR_TAGS_CORE_ONLY)
+    find_package(nameof CONFIG ${CBOR_TAGS_FIND_MODE})
   endif()
 
-  if(CBOR_TAGS_INSTALL)
-    find_package(nameof REQUIRED CONFIG)
-  else()
-    find_package(nameof CONFIG QUIET)
-    if(NOT TARGET nameof::nameof)
+  if(NOT CBOR_TAGS_INSTALL AND NOT CBOR_TAGS_OFFLINE)
+    if(NOT TARGET fmt::fmt)
+      include(cmake/get_cpm.cmake)
+      cpmaddpackage("gh:fmtlib/fmt#11.1.2")
+    endif()
+    if(NOT CBOR_TAGS_CORE_ONLY AND NOT TARGET nameof::nameof)
+      include(cmake/get_cpm.cmake)
       cpmaddpackage("gh:Neargye/nameof@0.10.4")
     endif()
   endif()
-  if(NOT TARGET nameof::nameof)
-    message(FATAL_ERROR "cbor_tags requires a nameof CMake config that exports nameof::nameof.")
+
+  if(NOT TARGET fmt::fmt)
+    message(FATAL_ERROR "cbor_tags requires a fmt CMake config that exports fmt::fmt.")
   endif()
-  if(DEFINED nameof_VERSION AND nameof_VERSION VERSION_LESS 0.10.4)
-    message(FATAL_ERROR "cbor_tags requires nameof 0.10.4 or newer.")
+  if(DEFINED fmt_VERSION AND fmt_VERSION VERSION_LESS ${CBOR_TAGS_FMT_MIN_VERSION})
+    message(FATAL_ERROR "cbor_tags requires fmt ${CBOR_TAGS_FMT_MIN_VERSION} or newer.")
+  endif()
+  if(CBOR_TAGS_DEBUG)
+    target_link_libraries(cbor_tags_core INTERFACE fmt::fmt)
+  endif()
+
+  if(NOT CBOR_TAGS_CORE_ONLY)
+    if(NOT TARGET nameof::nameof)
+      message(FATAL_ERROR "cbor_tags requires a nameof CMake config that exports nameof::nameof.")
+    endif()
+    if(DEFINED nameof_VERSION AND nameof_VERSION VERSION_LESS ${CBOR_TAGS_NAMEOF_MIN_VERSION})
+      message(FATAL_ERROR "cbor_tags requires nameof ${CBOR_TAGS_NAMEOF_MIN_VERSION} or newer.")
+    endif()
+    target_link_libraries(cbor_tags INTERFACE fmt::fmt nameof::nameof)
   endif()
 endif()
 
-# Define public dependencies (if any)
-set(CBOR_TAGS_PUBLIC_DEPENDENCIES "")
-# If you had dependencies, you would add them like this: list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "find_dependency(SomePackage)")
-if(NOT CBOR_TAGS_STL_ONLY)
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "fmt REQUIRED CONFIG")
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "nameof REQUIRED CONFIG")
-endif()
-if(CBOR_TAGS_USE_BOOST_PFR_NAMES)
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "Boost 1.84 REQUIRED CONFIG")
-endif()
-if(CBOR_TAGS_USE_MAGIC_ENUM_NAMES)
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "magic_enum 0.9.7 REQUIRED CONFIG")
-endif()
-if(TARGET cbor_tags_cwt_openssl)
-  list(APPEND CBOR_TAGS_PUBLIC_DEPENDENCIES "OpenSSL REQUIRED COMPONENTS Crypto")
-endif()
-
-# Link dependencies
-if(NOT CBOR_TAGS_STL_ONLY)
-  target_link_libraries(${PROJECT_NAME} INTERFACE fmt::fmt nameof::nameof)
+# Development builds use pinned dependencies, including the project's doctest fork.
+if(CBOR_TAGS_BUILD_TESTS OR CBOR_TAGS_BUILD_BENCHMARKS OR CBOR_TAGS_TIDY_TARGET)
+  include(cmake/get_cpm.cmake)
 endif()
 
 if(CBOR_TAGS_BUILD_CLI OR CBOR_TAGS_BUILD_TOOLS)
   add_subdirectory(tools)
 endif()
 
-if(CBOR_TAGS_BUILD_TOOLS)
-  add_dependencies(${PROJECT_NAME} generate_reflection_module)
-endif()
+# Both targets expose the same codec configuration. A link between separate
+# export sets would list our own headers as an external dependency in the SBOM.
+foreach(codec_target IN LISTS CBOR_TAGS_CODEC_TARGETS)
+  set_target_properties(${codec_target} PROPERTIES SPDX_LICENSE "${cbor_tags_SPDX_LICENSE}")
+  target_compile_features(${codec_target} INTERFACE cxx_std_20)
+  if(CBOR_TAGS_STL_ONLY)
+    target_compile_definitions(${codec_target} INTERFACE CBOR_TAGS_STL_ONLY=1)
+  endif()
+  if(CBOR_TAGS_USE_STD_REFLECTION)
+    target_compile_options(${codec_target} INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++26> $<$<COMPILE_LANGUAGE:CXX>:-freflection>)
+  endif()
+  if(CBOR_TAGS_USE_STD_EXPECTED)
+    target_compile_definitions(${codec_target} INTERFACE CBOR_TAGS_USE_STD_EXPECTED=1)
+    target_compile_features(${codec_target} INTERFACE cxx_std_23)
+  endif()
+  if(CBOR_TAGS_USE_BOOST_PFR_NAMES)
+    target_compile_definitions(${codec_target} INTERFACE CBOR_TAGS_USE_BOOST_PFR_NAMES=1)
+    target_link_libraries(${codec_target} INTERFACE Boost::headers)
+  endif()
+  if(CBOR_TAGS_BUILD_TOOLS)
+    add_dependencies(${codec_target} generate_reflection_module)
+  endif()
+endforeach()
 
 # Extra options
 if(CBOR_TAGS_BUILD_TESTS OR CBOR_TAGS_BUILD_BENCHMARKS OR CBOR_TAGS_BUILD_EXAMPLES)
@@ -334,7 +370,6 @@ if(CBOR_TAGS_BUILD_TESTS OR CBOR_TAGS_BUILD_BENCHMARKS OR CBOR_TAGS_BUILD_EXAMPL
   target_include_directories(test_util INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/test_util)
 endif()
 
-option(CBOR_TAGS_TIDY_TARGET "Enable clang-tidy target" OFF)
 option(CBOR_TAGS_TIDY_TESTS "Run clang-tidy on test sources" OFF)
 option(CBOR_TAGS_TIDY_BENCHMARKS "Deprecated/no-op: benchmark sources are excluded from clang-tidy" OFF)
 if(CBOR_TAGS_TIDY_TARGET)
@@ -410,36 +445,7 @@ if(CBOR_TAGS_BUILD_EXAMPLES)
 endif()
 
 if(CBOR_TAGS_INSTALL)
-  # This exact archive is an asset of the signed immutable v7.1.0 release.
-  cpmaddpackage(
-    NAME
-    target_install_package_release
-    URL
-    https://github.com/jkammerland/target_install_package.cmake/releases/download/v7.1.0/target_install_package-7.1.0-cmake.tar.gz
-    URL_HASH
-    SHA256=e248e05d4b0c1ce8e9649fc83331a548487fa0be86aab2e331f27a2cd6609e31
-    DOWNLOAD_ONLY
-    YES)
-  find_package(
-    target_install_package 7.1.0 EXACT CONFIG REQUIRED
-    PATHS "${target_install_package_release_SOURCE_DIR}/usr/share/cmake/target_install_package"
-    NO_DEFAULT_PATH)
-  set(CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS cbor_tags_cwt)
-  if(TARGET cbor_tags_cwt_openssl)
-    list(APPEND CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS cbor_tags_cwt_openssl)
-  endif()
-  set(CBOR_TAGS_INSTALL_PACKAGE_ARGS
-      ${PROJECT_NAME}
-      NAMESPACE
-      cbor::
-      ALIAS_NAME
-      tags
-      ADDITIONAL_TARGETS
-      ${CBOR_TAGS_INSTALL_ADDITIONAL_TARGETS})
-  if(CBOR_TAGS_PUBLIC_DEPENDENCIES)
-    list(APPEND CBOR_TAGS_INSTALL_PACKAGE_ARGS PUBLIC_DEPENDENCIES ${CBOR_TAGS_PUBLIC_DEPENDENCIES})
-  endif()
-  target_install_package(${CBOR_TAGS_INSTALL_PACKAGE_ARGS})
+  include(cmake/install.cmake)
 
   if(CBOR_TAGS_ENABLE_SBOM)
     install(

@@ -63,14 +63,9 @@ consteval bool resumable_codec_decode_retry_allowed() {
     constexpr bool custom = [] {
         if constexpr (std::is_base_of_v<codec::decoder_base<Transcoder>, Codec>) {
             return codec_payload_mixin_customization<Transcoder>::template accepts_codec<T, Context, Codec>();
-        } else if constexpr (Context == payload_decode_context::temporary) {
-            return CanDecodeRvalue<Codec, T> || CanDecodeHeader<Codec, T>;
-        } else if constexpr (Context == payload_decode_context::tag) {
-            return CanDecodeTag<Codec, T>;
-        } else if constexpr (Context == payload_decode_context::header) {
-            return CanDecodeHeader<Codec, T>;
         } else {
-            return CanDecodeDirectOrHeader<Codec, T>;
+            return CanDecodeFrom<Codec, T, Context> ||
+                   codec_payload_mixin_customization<Transcoder>::template codec_overload_selected<T, Context, Codec>();
         }
     }();
     return (!custom && !RetryDecodeObserver<Codec>) || resumable_retry_declared<T, Codec, false>();
@@ -88,31 +83,63 @@ struct decoder_without_codecs<decoder<Buffer, Options, Mixins...>> {
 // probe reports a core overload.
 template <typename Transcoder, typename T, payload_decode_context Context> consteval bool resumable_decode_ends_in_codec() {
     using core = typename decoder_without_codecs<Transcoder>::type;
-    if constexpr (Context == payload_decode_context::tag) {
-        return CanDecodeTag<Transcoder, T> && !CanDecodeTag<core, T>;
-    } else {
-        return CanDecodeHeader<Transcoder, T> && !CanDecodeHeader<core, T>;
-    }
+    // Only the generic direct forwarder can require a conversion-only
+    // header codec. Enums and tag wrappers already have core overloads.
+    constexpr auto form = Context == payload_decode_context::direct || Context == payload_decode_context::temporary
+                              ? payload_decode_context::const_header
+                              : Context;
+    return CanDecodeInContext<Transcoder, T, form> && !CanDecodeInContext<core, T, form>;
 }
 
-template <typename Codec, typename T, payload_decode_context Context>
-concept RetryDecodeCandidate = (Context == payload_decode_context::tag && CanDecodeTag<Codec, T>) ||
-                               (Context != payload_decode_context::tag && CanDecodeHeader<Codec, T>) ||
-                               (Context == payload_decode_context::direct && CanDecodeDirect<Codec, T>) ||
-                               (Context == payload_decode_context::temporary && CanDecodeRvalue<Codec, T>);
+// Test the same argument categories without an implicit object.
+template <typename Decoder, typename... Args>
+concept CanStaticDecode = requires { Decoder::decode(std::declval<Args>()...); };
+
+template <typename Decoder> struct static_decode_probe {
+    template <typename... Args>
+        requires CanStaticDecode<Decoder, Args &&...>
+    status_code decode(Args &&...);
+};
+
+template <typename Transcoder, typename T, payload_decode_context Context, typename Codec>
+concept OwnsDecodeCall =
+    CanDecodeInContext<Transcoder, T, Context> && !CanDecodeInContext<decode_owner_probe<Transcoder, Codec>, T, Context> &&
+    CanDecodeInContext<public_decode_probe<Transcoder, Codec>, T, Context>;
+
+template <typename Transcoder, typename T, payload_decode_context Context, typename... Codecs>
+consteval bool conversion_decode_retry_allowed() {
+    // Only follow the built-in forwarder. A static one-argument overload
+    // needs no implicit object and can bypass a different codec's header.
+    constexpr auto form = [] {
+        using argument = std::conditional_t<Context == payload_decode_context::temporary, T &&, T &>;
+        if constexpr ((Context == payload_decode_context::direct || Context == payload_decode_context::temporary) &&
+                      (ForwardsToHeader<payload_decoder_overload_probe<Transcoder, Codecs>, argument> && ...))
+            return payload_decode_context::const_header;
+        else
+            return Context;
+    }();
+
+    // If the winner is static, require all viable candidates to opt in.
+    constexpr bool identified =
+        !CanDecodeInContext<static_decode_probe<Transcoder>, T, form> && (OwnsDecodeCall<Transcoder, T, form, Codecs> || ...);
+    constexpr auto needs_declaration = []<typename Codec> {
+        if constexpr (identified)
+            return RetryDecodeObserver<Codec> || OwnsDecodeCall<Transcoder, T, form, Codec>;
+        else
+            return RetryDecodeObserver<Codec> || CanDecodeInContext<Codec, T, form>;
+    };
+
+    return (identified || (CanDecodeInContext<Codecs, T, form> || ...)) &&
+           ((!needs_declaration.template operator()<Codecs>() || resumable_retry_declared<T, Codecs, false>()) && ...);
+}
 
 template <typename Transcoder, typename T, payload_decode_context Context, typename... Codecs>
 consteval bool resumable_decode_retry_allowed() {
-    constexpr bool declared_where_needed = [] {
-        if constexpr (sizeof...(Codecs) == 0 || IsClassWithDecodingOverload<Transcoder, T>)
-            return true;
-        else
-            // A tag observer can opt in for every type without decoding any of them.
-            return !resumable_decode_ends_in_codec<Transcoder, T, Context>() ||
-                   ((RetryDecodeCandidate<Codecs, T, Context> && resumable_retry_declared<T, Codecs, false>()) || ...);
-    }();
-    constexpr bool allowed = declared_where_needed &&
-                             (!IsClassWithDecodingOverload<Transcoder, T> || resumable_retry_declared<T, void, false>()) &&
+    if constexpr (sizeof...(Codecs) > 0 && !IsClassWithDecodingOverload<Transcoder, T> &&
+                  resumable_decode_ends_in_codec<Transcoder, T, Context>())
+        return conversion_decode_retry_allowed<Transcoder, T, Context, Codecs...>();
+
+    constexpr bool allowed = (!IsClassWithDecodingOverload<Transcoder, T> || resumable_retry_declared<T, void, false>()) &&
                              (resumable_codec_decode_retry_allowed<Transcoder, T, Codecs, Context>() && ...);
     if constexpr (IsEnum<T>) {
         using customization = codec_payload_mixin_customization<Transcoder>;
@@ -156,9 +183,9 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
     // Whether the encoder writes the type by itself. When it does not, the call
     // that compiles ends in an installed codec: one that takes a base class of
     // the type, or something the type converts to
-    template <typename U> static consteval bool written_without_codecs() {
+    template <typename Argument> static consteval bool written_without_codecs() {
         using core = typename encoder_without_codecs<Transcoder>::type;
-        return requires(core &encoder, const U &value) { encoder.encode(value); };
+        return CanEncodeArgument<core, Argument>;
     }
 
     template <typename Object, typename... Parents> static consteval bool named_fields() {
@@ -188,7 +215,7 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
     // A wrapped multi-field group delegates its header to encode(as_array{...}).
     // Only the payload fields count towards that header.
     template <typename Tuple, typename... Parents> static consteval bool group() {
-        if constexpr (group_has_array_header<typename Transcoder::options>(std::tuple_size_v<Tuple>)) {
+        if constexpr (group_has_array_header(std::tuple_size_v<Tuple>)) {
             if constexpr (!resumable_rvalue_encode_retry_allowed<Transcoder, as_array, Codecs...>())
                 return false;
         }
@@ -275,11 +302,17 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
             using tuple   = std::remove_cvref_t<decltype(to_tuple(std::declval<const U &>()))>;
             using payload = std::remove_cvref_t<decltype(detail::aggregate_payload<U>(std::declval<const tuple &>()))>;
             return group<payload, Parents..., visit>();
-        } else if constexpr (CoreOnly || written_without_codecs<U>()) {
+        } else if constexpr (CoreOnly) {
+            return true;
+        } else if constexpr (!SelectsStaticEncode<Transcoder, argument_type> &&
+                             (OwnsEncodeCall<Transcoder, argument_type, Codecs> || ...)) {
+            // A weaker conversion, even to a built-in type, cannot authorize the winner.
+            return ((!OwnsEncodeCall<Transcoder, argument_type, Codecs> || resumable_retry_declared<T, Codecs, true>()) && ...);
+        } else if constexpr (written_without_codecs<argument_type>() && !SelectsStaticEncode<Transcoder, argument_type>) {
             return true;
         } else {
-            // Match the declaration to a codec that can receive the value.
-            return ((CanEncodeArgument<Codecs, argument_type> && resumable_retry_declared<T, Codecs, true>()) || ...);
+            return (CanEncodeArgument<Codecs, argument_type> || ...) &&
+                   ((!CanEncodeArgument<Codecs, argument_type> || resumable_retry_declared<T, Codecs, true>()) && ...);
         }
     }
 };

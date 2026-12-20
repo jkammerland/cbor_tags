@@ -78,6 +78,11 @@ target_link_libraries(bench_resumable_latency PRIVATE cbor_tags Threads::Threads
 cbor_tags_configure_benchmark_target(bench_resumable_latency)
 
 if(NOT CBOR_TAGS_BENCHMARK_ONE_SHOT_ONLY)
+  add_executable(bench_resumable_allocations allocations.cpp)
+  target_link_libraries(bench_resumable_allocations PRIVATE cbor_tags)
+  cbor_tags_configure_benchmark_target(bench_resumable_allocations)
+  add_test(NAME resumable_allocation_operations COMMAND bench_resumable_allocations)
+
   add_executable(bench_resumable_storage storage.cpp)
   target_link_libraries(bench_resumable_storage PRIVATE cbor_tags nanobench)
   target_include_directories(bench_resumable_storage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../test_util)

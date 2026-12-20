@@ -66,8 +66,6 @@ template <typename Self> struct animal : cbor::tags::codec::base<Self> {
 
     template <typename Alloc>
     void encode(const std::polymorphic<cbor_value_example::animal, Alloc> &value) {
-        static_assert(Self::options::wrap_groups,
-            "codec::animal requires wrapped tagged payload groups");
         if (value.valueless_after_move()) {
             throw ct::detail::encode_status_exception{ct::status_code::error};
         }
@@ -84,8 +82,6 @@ template <typename Self> struct animal : cbor::tags::codec::base<Self> {
     template <typename Alloc>
     [[nodiscard]] ct::status_code decode(std::polymorphic<cbor_value_example::animal, Alloc> &value,
         ct::major_type major, std::byte additional_info) {
-        static_assert(Self::options::wrap_groups,
-            "codec::animal requires wrapped tagged payload groups");
         animal_wire wire;
         const auto status = static_cast<Self &>(*this).decode(wire, major, additional_info);
         if (status != ct::status_code::success) {

@@ -45,6 +45,12 @@
 
 namespace cbor::tags {
 
+/** A one-shot decode failure and the next unread byte offset when it was reported. */
+struct decode_error {
+    status_code code;
+    std::size_t byte_offset;
+};
+
 namespace detail {
 struct walk_token_access;
 struct observed_tag_access;
@@ -289,20 +295,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <IsUnsigned T> constexpr decode_result decode(T &value, major_type major, byte additionalInfo) {
-        if (major != major_type::UnsignedInteger) {
-            return status_code::no_match_for_uint_on_buffer;
-        }
-
-        // Narrowing is allowed by default.
-        const auto decoded = decode_unsigned(additionalInfo);
-        if constexpr (detail::strict_integer_decode_option_v<Options>) {
-            if (!detail::unsigned_value_fits<T>(decoded)) {
-                return status_code::no_match_for_uint_on_buffer;
-            }
-        }
-
-        value = static_cast<T>(decoded);
-        return status_code::success;
+        return decode_unsigned_value(value, major, additionalInfo);
     }
 
     constexpr decode_result decode(negative &value, major_type major, byte additionalInfo) {
@@ -568,7 +561,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         }
 
         if constexpr (HasReserve<T>) {
-            if constexpr (std::ranges::sized_range<const InputBuffer>) {
+            // Zero-width children invalidate the lower bound. Decode them without reserving.
+            if constexpr (std::ranges::sized_range<const InputBuffer> && has_minimum_entry_payload<T>()) {
                 // This reservation guard counts at least one byte per element or two per map pair.
                 // The element loop still needs to check each item.
                 auto minimum_payload_length = length;
@@ -1319,7 +1313,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status_code::error;
     }
 
-    template <typename T> constexpr forwarding_result decode(T &value) {
+    template <typename T> constexpr typename signature::const_header_result decode(T &value) {
         if (reader_.empty(data_)) {
             return status_code::incomplete;
         }
@@ -1723,7 +1717,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             // Reuse a bounded scratch buffer across callbacks for non-contiguous input.
             std::array<byte, 256> piece{};
             for (auto remaining = payload_size; remaining != 0;) {
-                const auto count = static_cast<std::size_t>(std::min<size_type>(remaining, piece.size()));
+                // A short range may use an 8-bit extent. Keep the full scratch capacity.
+                using count_type = std::common_type_t<size_type, std::size_t>;
+                const auto count = static_cast<std::size_t>(std::min<count_type>(remaining, piece.size()));
                 for (std::size_t index = 0; index != count; ++index) {
                     if constexpr (!std::ranges::sized_range<const InputBuffer>) {
                         if (reader_.empty(data_)) {
@@ -1946,7 +1942,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         using tuple_type      = std::decay_t<T>;
         constexpr auto size_  = std::tuple_size_v<tuple_type>;
         auto           status = status_code::success;
-        if constexpr (detail::group_has_array_header<Options>(size_)) {
+        if constexpr (detail::group_has_array_header(size_)) {
             status = this->decode(as_array{size_});
         }
         return status;
@@ -1955,6 +1951,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     constexpr status_code decode_wrapped_group_header(major_type major, byte additional_info, std::uint64_t size) {
         if (major != major_type::Array)
             return status_code::no_match_for_array_on_buffer;
+        if (additional_info == byte{31})
+            return status_code::unexpected_group_size;
         return decode_unsigned(additional_info) == size ? status_code::success : status_code::unexpected_group_size;
     }
 
@@ -1963,18 +1961,14 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         if constexpr (size == 0U) {
             // An empty group cannot account for an already-consumed item header.
             return status_code::unexpected_group_size;
-        } else if constexpr (detail::group_has_array_header<Options>(size)) {
+        } else if constexpr (detail::group_has_array_header(size)) {
             const auto status = decode_wrapped_group_header(major, additional_info, size);
             if (status != status_code::success)
                 return status;
             return std::apply([this](auto &&...args) { return this->applier(args...); }, tuple);
         } else {
-            // Without a group header, the initial byte belongs to the first field.
-            const auto status = decode_after_header(std::get<0>(tuple), major, additional_info);
-            if (status != status_code::success) {
-                return status;
-            }
-            return std::apply([this](auto &&...args) { return this->applier(args...); }, detail::tuple_tail(tuple));
+            // The lone field owns the already-read header.
+            return decode_after_header(std::get<0>(tuple), major, additional_info);
         }
     }
 
@@ -1996,11 +1990,15 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         // A variadic call can consume a prefix, several items, or no bytes.
         // Return that range directly without asserting a complete-item shape.
-        const auto cursor = tell();
-        const auto size   = current_offset() - start_offset;
         using byte_range  = typename encoded_byte_view::range_type;
+        using count_type  = std::ranges::range_size_t<byte_range>;
+        const auto cursor = tell();
+        const auto size   = static_cast<count_type>(current_offset() - start_offset);
         return expected_type{encoded_byte_view{byte_range{start, cursor, size}}};
     }
+
+    /** Returns the next unread byte's offset from the input start in constant time, including after failure. */
+    [[nodiscard]] constexpr std::size_t byte_offset() const noexcept { return current_offset(); }
 
     /** Returns an iterator to the next unread byte or the end of the input. */
     constexpr auto tell() const noexcept {
@@ -2054,6 +2052,33 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         } else {
             static_cast<void>(tag_end);
             return no_tag_observer{};
+        }
+    }
+
+    // The wire walker also reads unsigned integers, bypassing installed value codecs.
+    template <IsUnsigned T> constexpr status_code decode_unsigned_value(T &value, major_type major, byte additionalInfo) {
+        if (major != major_type::UnsignedInteger) {
+            return status_code::no_match_for_uint_on_buffer;
+        }
+
+        // Narrowing is allowed by default.
+        const auto decoded = decode_unsigned(additionalInfo);
+        if constexpr (detail::strict_integer_decode_option_v<Options>) {
+            if (!detail::unsigned_value_fits<T>(decoded)) {
+                return status_code::no_match_for_uint_on_buffer;
+            }
+        }
+
+        value = static_cast<T>(decoded);
+        return status_code::success;
+    }
+
+    template <typename T> static consteval bool has_minimum_entry_payload() {
+        if constexpr (IsMap<T>) {
+            return !detail::builtin_decode_consumes_zero_bytes<self_t, typename T::key_type>() &&
+                   !detail::builtin_decode_consumes_zero_bytes<self_t, typename T::mapped_type>();
+        } else {
+            return !detail::builtin_decode_consumes_zero_bytes<self_t, typename T::value_type>();
         }
     }
 
@@ -2238,6 +2263,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                 return decode_after_tag(value, *tag, info);
             else
                 return decode(value, *tag);
+        } else if constexpr (!FirstByteCodecs && IsUnsigned<T>) {
+            // Unsigned integers use a templated decode overload that a mixin can outrank.
+            return decode_unsigned_value(value, major, info);
         } else if constexpr (!FirstByteCodecs) {
             return decode(value, major, info);
         } else {

@@ -178,16 +178,15 @@ TEST_SUITE("roundtrip/resumable_factory") {
         CHECK(*operation.result() < first.size() + second.size());
     }
 
-    TEST_CASE("named factories forward group options and typed array codecs") {
-        using unwrapped_options = Options<default_expected>;
+    TEST_CASE("named factories combine strict integer options with typed array codecs") {
         const typed_record     expected{"typed", rfc8746::typed_array<std::uint32_t>{std::vector<std::uint32_t>{1, 24, 65536}}};
         std::vector<std::byte> reference;
-        REQUIRE(make_encoder_with_options<unwrapped_options, codec::typed_array>(reference)(expected));
+        REQUIRE(make_encoder_with_options<strict_integer_decoder_options, codec::typed_array>(reference)(expected));
 
         // Independently decode factory output using the ordinary codec and options.
         std::vector<std::byte> bytes(reference.size());
         output_chunks          outputs;
-        auto                   encoder  = make_resumable_encoder_with_options<unwrapped_options, codec::typed_array>(outputs);
+        auto                   encoder  = make_resumable_encoder_with_options<strict_integer_decoder_options, codec::typed_array>(outputs);
         auto                   encoding = encoder(expected);
         for (auto &byte : bytes) {
             outputs.emplace_back(std::span{&byte, 1});
@@ -197,13 +196,13 @@ TEST_SUITE("roundtrip/resumable_factory") {
         REQUIRE(encoding.result());
         CHECK(*encoding.result() == reference.size());
         typed_record decoded;
-        REQUIRE(make_decoder_with_options<unwrapped_options, codec::typed_array>(bytes)(decoded));
+        REQUIRE(make_decoder_with_options<strict_integer_decoder_options, codec::typed_array>(bytes)(decoded));
         CHECK(decoded.name == expected.name);
         CHECK(decoded.values.values() == expected.values.values());
 
         // Decode independently produced ordinary bytes through the named factory.
         input_chunks inputs;
-        auto         decoder = make_resumable_decoder_with_options<unwrapped_options, codec::typed_array>(inputs);
+        auto         decoder = make_resumable_decoder_with_options<strict_integer_decoder_options, codec::typed_array>(inputs);
         typed_record actual;
         auto         decoding = decoder(actual);
         for (const auto &byte : reference) {

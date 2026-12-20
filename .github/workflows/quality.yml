@@ -122,7 +122,24 @@ jobs:
       env:
         CMAKE_GENERATOR: Ninja
         CMAKE_PREFIX_PATH: ${{ github.workspace }}/build/cmake-3.25/vcpkg_installed/x64-linux
-      run: bash test/reflection_generation_test.sh -DCPM_PATH="$PWD/build/cmake-3.25/cmake/CPM.cmake"
+      run: bash test/reflection_generation_test.sh -DCBOR_TAGS_OFFLINE=ON
+
+    - name: Consume a release installed from a parent project
+      shell: bash
+      env:
+        CMAKE_GENERATOR: Ninja
+        CMAKE_PREFIX_PATH: ${{ github.workspace }}/build/cmake-3.25/vcpkg_installed/x64-linux
+      run: bash test/nested_release_install_test.sh
+
+    - name: Configure, install and consume a fresh archive without networking
+      shell: bash
+      run: |
+        source_dir="$(mktemp -d)"
+        git archive HEAD | tar -xf - -C "$source_dir"
+        sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" -- \
+          env PATH="$PATH" CMAKE_GENERATOR=Ninja \
+          CMAKE_PREFIX_PATH="$PWD/build/cmake-3.25/vcpkg_installed/x64-linux" \
+          bash "$source_dir/test/offline_package_test.sh"
 
     - name: Build and consume installed OpenSSL package
       shell: bash

@@ -168,6 +168,16 @@ struct packet {
     explicit packet(int n) : value(n) {}
 };
 
+struct derived_packet : packet {
+    using packet::packet;
+};
+
+template <typename Self> struct packet_category : ct::codec::encoder_base<Self> {
+    using ct::codec::encoder_base<Self>::encode;
+    void encode(const packet &) { static_cast<Self &>(*this).encode(1U); }
+    void encode(packet &&) { static_cast<Self &>(*this).encode(2U); }
+};
+
 // Each native hook has exactly the behavior of its matching ordinary overload.
 template <typename Self> struct broad_codec : ct::codec::base<Self> {
     using ct::codec::base<Self>::encode;
@@ -349,6 +359,10 @@ template <typename Self> struct resumable_retry_traits<point, point_overloads<Se
     static constexpr bool encode = true;
 };
 
+template <typename Self> struct resumable_retry_traits<derived_packet, packet_category<Self>> {
+    static constexpr bool encode = true;
+};
+
 template <typename Self> struct resumable_retry_traits<std::string_view, temporary_codec<Self>> {
     static constexpr bool encode = true;
 };
@@ -397,6 +411,12 @@ TEST_SUITE("cbor_wire/resumable") {
         check_encoding_splits<point_overloads>([&]() -> point & { return value; }, {0x83, 1, 4, 5});
         check_encoding_splits<point_overloads>([&]() -> const point & { return value; }, {0x83, 2, 4, 5});
         check_encoding_splits<point_overloads>([] { return point{4, 5}; }, {0x83, 3, 4, 5});
+    }
+
+    TEST_CASE("a converted temporary keeps its value category across retries") {
+        const derived_packet value{0};
+        check_encoding_splits<packet_category>([&]() -> const derived_packet & { return value; }, {1});
+        check_encoding_splits<packet_category>([] { return derived_packet{0}; }, {2});
     }
 
     TEST_CASE("a temporary codec receives owned arguments and generated values as rvalues") {

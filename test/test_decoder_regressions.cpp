@@ -32,8 +32,6 @@ struct minimal_decoder_options {
     using is_options  = void;
     using return_type = expected<void, status_code>;
     using error_type  = status_code;
-
-    static constexpr bool wrap_groups = true;
 };
 
 static_assert(IsOptions<minimal_decoder_options>);

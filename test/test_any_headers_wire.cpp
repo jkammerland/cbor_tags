@@ -6,8 +6,11 @@
 #include <doctest/doctest.h>
 #include <iterator>
 #include <limits>
+#include <list>
+#include <ostream>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -92,6 +95,39 @@ static_assert(get_major_3_bit_tag<indefinite_break>() == std::byte{0xE0});
 } // namespace
 
 TEST_SUITE("cbor_wire/any_headers") {
+
+    TEST_CASE_TEMPLATE("public input variants distinguish integers and borrow text", Buffer, std::vector<std::byte>, std::list<std::byte>) {
+        const Buffer      input{std::byte{7}, std::byte{0x20}, std::byte{0x61}, std::byte{'x'}};
+        auto              dec = make_decoder(input);
+        variant_t<Buffer> value;
+
+        REQUIRE(dec(value));
+        CHECK_EQ(std::get<positive>(value), 7U);
+        REQUIRE(dec(value));
+        CHECK_EQ(std::get<negative>(value).value, 1U);
+
+        REQUIRE(dec(value));
+        if constexpr (IsContiguous<Buffer>) {
+            CHECK_EQ(std::get<std::string_view>(value), "x");
+        } else {
+            CHECK_EQ(std::string(std::get<typename decltype(dec)::tstr_view_t>(value)), "x");
+        }
+        CHECK(dec.tell() == input.end());
+    }
+
+    TEST_CASE("public contiguous variants leave tagged container contents for the next call") {
+        const std::vector<std::byte> input{std::byte{0xc1}, std::byte{0x81}, std::byte{0xa0}};
+        variant_contiguous           value;
+        auto                         dec = make_decoder(input);
+
+        REQUIRE(dec(value));
+        CHECK_EQ(std::get<as_tag_any>(value).tag, 1U);
+        REQUIRE(dec(value));
+        CHECK_EQ(std::get<as_array_any>(value).size, 1U);
+        REQUIRE(dec(value));
+        CHECK_EQ(std::get<as_map_any>(value).size, 0U);
+        CHECK(dec.tell() == input.end());
+    }
 
     TEST_CASE_TEMPLATE("headers leave definite content at the cursor for each argument width", Header, as_array_any, as_map_any,
                        as_text_any, as_bstr_any) {

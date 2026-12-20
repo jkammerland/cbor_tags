@@ -88,14 +88,16 @@ template <typename Self> struct shared_ptr : base<Self> {
     }
 
     template <typename T>
-        requires(smart_ptr::detail::has_pointer_null_wire_v<false, true, T> && !smart_ptr::detail::has_pointer_null_wire_v<true, false, T>)
+        requires(smart_ptr::detail::has_pointer_null_wire_v<false, true, T, Self> &&
+                 !smart_ptr::detail::has_pointer_null_wire_v<true, false, T, Self>)
     void encode(const std::optional<T> &) {
         static_assert(always_false<T>::value,
                       "std::optional<T> cannot contain a smart pointer null state because both empty states use CBOR null");
     }
 
     template <typename T>
-        requires(smart_ptr::detail::has_pointer_null_wire_v<false, true, T> && !smart_ptr::detail::has_pointer_null_wire_v<true, false, T>)
+        requires(smart_ptr::detail::has_pointer_null_wire_v<false, true, T, Self> &&
+                 !smart_ptr::detail::has_pointer_null_wire_v<true, false, T, Self>)
     [[nodiscard]] status_code decode(std::optional<T> &, major_type, std::byte) {
         static_assert(always_false<T>::value,
                       "std::optional<T> cannot contain a smart pointer null state because both empty states use CBOR null");
@@ -119,8 +121,7 @@ template <typename Self> struct shared_ptr : base<Self> {
     template <smart_ptr::IsSharedPointer Pointer> void encode_shared_pointer(const Pointer &value) {
         using pointer_type = std::remove_cvref_t<Pointer>;
         using element_type = typename pointer_type::element_type;
-        static_assert(smart_ptr::detail::encodes_one_cbor_item<typename Self::options, element_type>(),
-                      "smart pointer pointee must encode exactly one CBOR item");
+        static_assert(smart_ptr::detail::encodes_one_cbor_item<element_type>(), "smart pointer pointee must encode exactly one CBOR item");
 
         auto &enc = static_cast<Self &>(*this);
         if (!value) {

@@ -336,17 +336,13 @@ template <typename T, bool IsContiguous = IsContiguous<T>>
     requires CborInputBuffer<T>
 struct reader;
 
-template <typename T, bool HasNestedSize = HasSizeType<std::remove_cvref_t<T>>,
-          bool IsSizedRange = std::ranges::sized_range<const std::remove_cvref_t<T>>>
-struct reader_size_type {
+// A nested size_type alone says nothing about an unsized range's extent.
+// Only a range with a size operation supplies the type for the cursor count.
+template <typename T, bool IsSizedRange = std::ranges::sized_range<const std::remove_cvref_t<T>>> struct reader_size_type {
     using type = std::size_t;
 };
 
-template <typename T, bool IsSizedRange> struct reader_size_type<T, true, IsSizedRange> {
-    using type = typename std::remove_cvref_t<T>::size_type;
-};
-
-template <typename T> struct reader_size_type<T, false, true> {
+template <typename T> struct reader_size_type<T, true> {
     using type = std::ranges::range_size_t<const std::remove_cvref_t<T>>;
 };
 
@@ -525,7 +521,7 @@ template <typename Tuple> constexpr auto tuple_references(Tuple &value) {
 
 // Implicit wrapping counts payload fields only. An explicit wrap_as_array
 // always supplies its own header, including for zero or one field.
-template <typename Options> constexpr bool group_has_array_header(std::size_t count) { return count > 1 && Options::wrap_groups; }
+constexpr bool group_has_array_header(std::size_t count) { return count > 1; }
 
 template <typename Record> inline constexpr bool aggregate_has_tag_field = IsTag<Record> && !HasInlineTag<Record>;
 
@@ -563,7 +559,7 @@ template <typename T> static constexpr auto get_major_6_tag_from_class(const T &
     if constexpr (HasTagMember<T>) {
         return Access::cbor_tag(t);
     } else if constexpr (HasTagNonConstructible<T>) {
-        return cbor::tags::cbor_tag<T>();
+        return cbor_tag<T>();
     } else if constexpr (HasTagFreeFunction<T>) {
         return cbor_tag(t);
     } else {
@@ -577,7 +573,7 @@ template <typename T> static constexpr auto get_major_6_tag_from_class() {
     if constexpr (HasTagMember<T>) {
         return Access::cbor_tag<T>();
     } else if constexpr (HasTagNonConstructible<T>) {
-        return cbor::tags::cbor_tag<T>();
+        return cbor_tag<T>();
     } else if constexpr (HasTagFreeFunction<T>) {
         using tag_type = std::remove_cvref_t<decltype(cbor_tag(std::declval<const T &>()))>;
         if constexpr (is_static_tag_t<tag_type>::value) {

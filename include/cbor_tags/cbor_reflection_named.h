@@ -23,12 +23,6 @@
 
 namespace cbor::tags::detail {
 
-template <typename T> struct is_basic_string_view : std::false_type {};
-
-template <typename CharT, typename Traits> struct is_basic_string_view<std::basic_string_view<CharT, Traits>> : std::true_type {};
-
-template <typename T> inline constexpr bool is_basic_string_view_v = is_basic_string_view<std::remove_cvref_t<T>>::value;
-
 template <typename Object> constexpr std::uint64_t                named_map_pair_count(const Object &object);
 template <typename Object, std::size_t I> constexpr std::uint64_t named_member_pair_count(const Object &object);
 template <typename RootObject, typename Object, typename Encoder>
@@ -349,9 +343,9 @@ template <typename Decoder>
 constexpr status_code decode_named_key(Decoder &dec, major_type major, std::byte additional_info, std::string_view &key,
                                        std::string &storage) {
     if constexpr (IsContiguous<typename Decoder::input_buffer_type>) {
-        return dec.decode(key, major, additional_info);
+        return dec.decode_after_header(key, major, additional_info);
     } else {
-        auto status = dec.decode(storage, major, additional_info);
+        auto status = dec.decode_after_header(storage, major, additional_info);
         if (status == status_code::success) {
             key = storage;
         }
@@ -459,6 +453,18 @@ constexpr bool decode_named_member_by_key(Decoder &dec, Object &object, std::str
 template <typename Key>
 concept AssignableExtensionKey = requires(Key &destination, std::string_view key) { destination.assign(key.data(), key.size()); };
 
+template <typename Map> constexpr auto make_extension_key(Map &map, std::string_view key) {
+    using key_type = typename Map::key_type;
+    if constexpr (AssignableExtensionKey<key_type>) {
+        // Preserve the destination allocator for owning strings.
+        auto result = make_decode_value_for<key_type>(map);
+        result.assign(key.data(), key.size());
+        return result;
+    } else {
+        return key_type{key};
+    }
+}
+
 template <typename Object, typename Decoder, std::size_t I>
 constexpr bool decode_named_extension_member(Decoder &dec, Object &object, std::string_view key, status_code &status) {
     auto  tuple      = to_tuple(object);
@@ -474,16 +480,18 @@ constexpr bool decode_named_extension_member(Decoder &dec, Object &object, std::
                       "as_named_extension key type must be constructible from std::string_view");
         using key_type    = typename extension_type::key_type;
         using mapped_type = typename extension_type::mapped_type;
-        if constexpr (!IsContiguous<typename Decoder::input_buffer_type> && is_basic_string_view_v<key_type>) {
+        if constexpr (!IsContiguous<typename Decoder::input_buffer_type> && IsConstTextView<key_type>) {
             status = status_code::contiguous_view_on_non_contiguous_data;
             return true;
         }
-        auto extension_key = make_decode_value_for<key_type>(field.value_);
-        if constexpr (AssignableExtensionKey<decltype(extension_key)>) {
-            extension_key.assign(key.data(), key.size());
-        } else {
-            extension_key = key_type{key};
+        if constexpr (is_static_extent_span_v<key_type>) {
+            if (key.size() != key_type::extent) {
+                status = status_code::unexpected_group_size;
+                return true;
+            }
         }
+
+        auto extension_key = make_extension_key(field.value_, key);
         if (field.value_.find(extension_key) != field.value_.end()) {
             status = status_code::unexpected_group_size;
             return true;

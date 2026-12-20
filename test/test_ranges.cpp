@@ -329,8 +329,8 @@ TEST_CASE("explicit array range wrappers encode sized and non-sized views") {
 
 TEST_CASE("manual encoder aliases retain range wrapper support") {
     std::vector<std::byte> buffer;
-    encoder<std::vector<std::byte>, Options<default_expected, default_wrapping>, cbor_header_encoder, cbor_indefinite_encoder,
-            cbor_optional_encoder, cbor_variant_encoder>
+    encoder<std::vector<std::byte>, default_options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder,
+            cbor_variant_encoder>
         enc{buffer};
 
     auto values = std::views::iota(1, 4);

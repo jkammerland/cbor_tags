@@ -26,11 +26,12 @@ concept LazyTagViewableBuffer =
     requires(Buffer &buffer) { std::views::all(buffer); } && CborInputBuffer<decltype(std::views::all(std::declval<Buffer &>()))>;
 
 template <typename Subrange, template <typename> typename... Extensions> struct lazy_payload_decoder_type {
+    // A subrange can bring the caller's iterator namespace into argument-dependent lookup.
     static auto make(Subrange &range) {
         if constexpr (sizeof...(Extensions) == 0) {
-            return cbor::tags::make_decoder(range);
+            return tags::make_decoder(range);
         } else {
-            return cbor::tags::make_decoder<Extensions...>(range);
+            return tags::make_decoder<Extensions...>(range);
         }
     }
 
@@ -58,13 +59,7 @@ template <CborInputBuffer Buffer, template <typename> typename... Extensions> cl
     template <typename T> [[nodiscard]] auto decode(T &value) { return (*this)(value); }
 
   private:
-    [[nodiscard]] auto make_payload_decoder() {
-        if constexpr (sizeof...(Extensions) == 0) {
-            return cbor::tags::make_decoder(range_);
-        } else {
-            return cbor::tags::make_decoder<Extensions...>(range_);
-        }
-    }
+    [[nodiscard]] auto make_payload_decoder() { return detail::lazy_payload_decoder_type<subrange, Extensions...>::make(range_); }
 
     subrange range_;
 };

@@ -4,6 +4,7 @@
 
 // Float 16, c++23 has std::float16_t from <stdfloat> maybe, for now use float16_t below
 #include "cbor_tags/cbor_concepts.h"
+#include "cbor_tags/cbor_integer.h"
 #include "cbor_tags/cbor_ranges.h"
 #include "cbor_tags/cbor_raw_views.h"
 #include "cbor_tags/cbor_simple.h"
@@ -57,7 +58,8 @@ enum class status_code : uint8_t {
     input_output_aliasing,
     unsupported_operation,
     cancelled,
-    capacity_exceeded
+    capacity_exceeded,
+    trailing_input
 };
 
 namespace codec {
@@ -111,6 +113,7 @@ constexpr std::string_view status_message(status_code s) {
     case status_code::unsupported_operation: return "Unsupported CBOR operation for the selected type";
     case status_code::cancelled: return "CBOR operation cancelled";
     case status_code::capacity_exceeded: return "CBOR data needed at once does not fit the bounded storage";
+    case status_code::trailing_input: return "Unread input after decoding the requested value";
     default: return "Unknown CBOR status code";
     }
 }
@@ -144,13 +147,11 @@ template <typename Result, typename Count> [[nodiscard]] constexpr Result make_b
     return Result{static_cast<count_type>(count)};
 }
 
-struct wrap_groups {};
 struct strict_integer_decode {};
 struct assume_no_input_output_aliasing {};
 struct return_consumed_bytes {};
 }; // namespace detail
 
-using default_wrapping                = Option<detail::wrap_groups>;
 using strict_integer_decoding         = Option<detail::strict_integer_decode>;
 using assume_no_input_output_aliasing = Option<detail::assume_no_input_output_aliasing>;
 using return_consumed_bytes           = Option<detail::return_consumed_bytes>;
@@ -310,23 +311,21 @@ template <typename... T> struct Options {
     using return_type = typename ReturnTypeHelper<T...>::type;
     using error_type  = typename ReturnTypeHelper<T...>::type::error_type;
 
-    // When false, a tagged type or tuple of multiple items will not be wrapped in an array by default
-    static constexpr bool wrap_groups = contains<default_wrapping, T...>();
     // When true, decoding a CBOR integer into a narrower native integer target rejects instead of slicing.
     static constexpr bool strict_integer_decode = contains<strict_integer_decoding, T...>();
     // When true, mutable string decode checks common input/output storage overlap at runtime.
     static constexpr bool check_input_output_aliasing = !contains<assume_no_input_output_aliasing, T...>();
     // When true, decoder call operators return a borrowed view of all bytes consumed on success.
-    static constexpr bool return_consumed_bytes = contains<::cbor::tags::return_consumed_bytes, T...>();
+    static constexpr bool return_consumed_bytes = contains<tags::return_consumed_bytes, T...>();
 
     constexpr Options() = default;
 };
 
-using default_options                    = Options<default_expected, default_wrapping>;
-using byte_count_options                 = Options<return_byte_count, default_wrapping>;
-using strict_integer_decoder_options     = Options<default_expected, default_wrapping, strict_integer_decoding>;
-using unchecked_aliasing_decoder_options = Options<default_expected, default_wrapping, assume_no_input_output_aliasing>;
-using consumed_bytes_decoder_options     = Options<default_expected, default_wrapping, return_consumed_bytes>;
+using default_options                    = Options<default_expected>;
+using byte_count_options                 = Options<return_byte_count>;
+using strict_integer_decoder_options     = Options<default_expected, strict_integer_decoding>;
+using unchecked_aliasing_decoder_options = Options<default_expected, assume_no_input_output_aliasing>;
+using consumed_bytes_decoder_options     = Options<default_expected, return_consumed_bytes>;
 
 namespace detail {
 template <typename T>
@@ -451,12 +450,12 @@ struct tstr_view : std::ranges::view_interface<tstr_view<R>> {
     constexpr auto view() const { return std::ranges::subrange(begin(), end()); }
 };
 
-using variant_contiguous = std::variant<std::uint64_t, std::int64_t, std::span<const std::byte>, std::string_view, binary_array_view,
-                                        binary_map_view, binary_tag_view, float16_t, float, double, bool, std::nullptr_t>;
+// Strings borrow their payload. Array, map and tag headers leave the children for the next call.
+using variant_contiguous = std::variant<positive, negative, std::span<const std::byte>, std::string_view, as_array_any, as_map_any,
+                                        as_tag_any, float16_t, float, double, bool, std::nullptr_t>;
 
 template <typename R>
-using variant_ranges =
-    std::variant<std::uint64_t, std::int64_t, bstr_view<R>, tstr_view<R>, float16_t, float, double, bool, std::nullptr_t>;
+using variant_ranges = std::variant<positive, negative, bstr_view<R>, tstr_view<R>, float16_t, float, double, bool, std::nullptr_t>;
 
 template <typename T> using subrange  = std::ranges::subrange<typename detail::iterator_type<T>::type>;
 template <typename T> using variant_t = std::conditional_t<IsContiguous<T>, variant_contiguous, variant_ranges<subrange<T>>>;

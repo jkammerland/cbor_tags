@@ -32,45 +32,35 @@ concept SmartPointer = cbor::tags::detail::IsSmartPointer<T>;
 
 template <SmartPointer Pointer> using pointer_element_t = cbor::tags::detail::smart_pointer_element_t<Pointer>;
 
-template <typename T> inline constexpr bool known_null_wire_v = cbor::tags::detail::has_known_null_wire_v<T>;
+template <typename T, typename Self = void> inline constexpr bool known_null_wire_v = cbor::tags::detail::has_known_null_wire_v<T, Self>;
 
 template <typename T> inline constexpr char graph_type_token{};
 template <typename T> constexpr const void *graph_type_id() noexcept { return &graph_type_token<std::remove_cvref_t<T>>; }
 
-template <typename Options, typename T> consteval bool encodes_one_cbor_item();
+template <typename T> consteval bool encodes_one_cbor_item();
 
-template <typename T, bool = IsAggregate<std::remove_cvref_t<T>>> struct pointer_tuple {
-    using type = std::remove_cvref_t<T>;
-};
+using cbor::tags::detail::pointer_group_member_t;
+using cbor::tags::detail::pointer_group_members;
+using cbor::tags::detail::pointer_tuple_t;
+using cbor::tags::detail::TransparentPointerGroup;
 
-template <typename T> struct pointer_tuple<T, true> {
-    using type = std::remove_cvref_t<decltype(to_tuple(std::declval<std::remove_cvref_t<T> &>()))>;
-};
-
-template <typename T> using pointer_tuple_t = typename pointer_tuple<T>::type;
-
-template <typename Options, typename Tuple, std::size_t Offset, std::size_t... Is>
-consteval bool tuple_members_encode_one_item(std::index_sequence<Is...>) {
+template <typename Tuple, std::size_t Offset, std::size_t... Is> consteval bool tuple_members_encode_one_item(std::index_sequence<Is...>) {
     using tuple_type = std::remove_cvref_t<Tuple>;
-    return (encodes_one_cbor_item<Options, std::tuple_element_t<Offset + Is, tuple_type>>() && ...);
+    return (encodes_one_cbor_item<std::tuple_element_t<Offset + Is, tuple_type>>() && ...);
 }
 
-template <typename Options, typename Tuple, std::size_t Offset = 0U> consteval bool tuple_payload_encodes_one_item() {
+template <typename Tuple, std::size_t Offset = 0U> consteval bool tuple_payload_encodes_one_item() {
     using tuple_type     = std::remove_cvref_t<Tuple>;
     constexpr auto total = std::tuple_size_v<tuple_type>;
     if constexpr (total <= Offset) {
         return false;
     } else {
         constexpr auto count = total - Offset;
-        if constexpr (count > 1U && !Options::wrap_groups) {
-            return false;
-        } else {
-            return tuple_members_encode_one_item<Options, tuple_type, Offset>(std::make_index_sequence<count>{});
-        }
+        return tuple_members_encode_one_item<tuple_type, Offset>(std::make_index_sequence<count>{});
     }
 }
 
-template <typename Options, typename T> consteval bool encodes_one_cbor_item() {
+template <typename T> consteval bool encodes_one_cbor_item() {
     using type = std::remove_cvref_t<T>;
 
     if constexpr (SmartPointer<type>) {
@@ -80,20 +70,19 @@ template <typename Options, typename T> consteval bool encodes_one_cbor_item() {
         return false;
     }
     if constexpr (IsOptional<type>) {
-        return encodes_one_cbor_item<Options, typename type::value_type>();
+        return encodes_one_cbor_item<typename type::value_type>();
     }
     if constexpr (IsVariant<type>) {
-        return cbor::tags::detail::with_variant_alternatives<type>(
-            []<typename... Ts>() { return (encodes_one_cbor_item<Options, Ts>() && ...); });
+        return cbor::tags::detail::with_variant_alternatives<type>([]<typename... Ts>() { return (encodes_one_cbor_item<Ts>() && ...); });
     }
     if constexpr (IsMap<type> && cbor::tags::detail::HasMapTypes<type>) {
-        return encodes_one_cbor_item<Options, typename type::key_type>() && encodes_one_cbor_item<Options, typename type::mapped_type>();
+        return encodes_one_cbor_item<typename type::key_type>() && encodes_one_cbor_item<typename type::mapped_type>();
     }
     if constexpr (IsArray<type> && cbor::tags::detail::HasValueType<type>) {
-        return encodes_one_cbor_item<Options, typename type::value_type>();
+        return encodes_one_cbor_item<typename type::value_type>();
     }
     if constexpr (IsTaggedTuple<type>) {
-        return tuple_payload_encodes_one_item<Options, type, 1U>();
+        return tuple_payload_encodes_one_item<type, 1U>();
     }
     if constexpr (IsClassWithTagOverload<type>) {
         return true;
@@ -101,9 +90,9 @@ template <typename Options, typename T> consteval bool encodes_one_cbor_item() {
     if constexpr (IsAggregate<type> || IsUntaggedTuple<type>) {
         using tuple_type = pointer_tuple_t<type>;
         if constexpr (IsTag<type> && !HasInlineTag<type>) {
-            return tuple_payload_encodes_one_item<Options, tuple_type, 1U>();
+            return tuple_payload_encodes_one_item<tuple_type, 1U>();
         } else {
-            return tuple_payload_encodes_one_item<Options, tuple_type>();
+            return tuple_payload_encodes_one_item<tuple_type>();
         }
     }
     if constexpr (IsCborMajor<type>) {
@@ -161,30 +150,38 @@ template <typename T> inline constexpr bool contains_decodable_unique_pointer_v 
 template <typename T> inline constexpr bool contains_shared_pointer_v           = contains_shared_pointer<T>();
 template <typename T> inline constexpr bool contains_decodable_shared_pointer_v = contains_shared_pointer<T>();
 
-template <bool AllowUnique, bool AllowShared, typename T> consteval bool has_pointer_null_wire() {
-    using type = std::remove_cvref_t<T>;
+template <bool AllowUnique, bool AllowShared, typename T, typename Self> consteval bool has_pointer_null_wire() {
+    using type = cbor::tags::detail::pointer_wire_type_t<T, Self>;
     if constexpr (UniquePointer<type>) {
         return AllowUnique;
     } else if constexpr (SharedPointer<type>) {
         return AllowShared;
     } else if constexpr (IsOptional<type>) {
-        return has_pointer_null_wire<AllowUnique, AllowShared, typename type::value_type>();
+        return has_pointer_null_wire<AllowUnique, AllowShared, typename type::value_type, Self>();
     } else if constexpr (IsVariant<type>) {
         return cbor::tags::detail::with_variant_alternatives<type>(
-            []<typename... Ts>() { return (has_pointer_null_wire<AllowUnique, AllowShared, Ts>() || ...); });
+            []<typename... Ts>() { return (has_pointer_null_wire<AllowUnique, AllowShared, Ts, Self>() || ...); });
+    } else if constexpr (TransparentPointerGroup<type, Self>) {
+        return has_pointer_null_wire<AllowUnique, AllowShared, pointer_group_member_t<type>, Self>();
     } else {
         return false;
     }
 }
 
-template <bool AllowUnique, bool AllowShared, typename T>
-inline constexpr bool has_pointer_null_wire_v = has_pointer_null_wire<AllowUnique, AllowShared, T>();
+template <bool AllowUnique, bool AllowShared, typename T, typename Self = void>
+inline constexpr bool has_pointer_null_wire_v = has_pointer_null_wire<AllowUnique, AllowShared, T, Self>();
 
 template <typename T> consteval bool wire_matches_null() {
     using type = std::remove_cvref_t<T>;
     if constexpr (SmartPointer<type>) {
         return true;
+    } else if constexpr (TransparentPointerGroup<type>) {
+        return wire_matches_null<pointer_group_member_t<type>>();
+    } else if constexpr (IsVariant<type>) {
+        return cbor::tags::detail::with_variant_alternatives<type>([]<typename... Ts>() { return (wire_matches_null<Ts>() || ...); });
     } else {
+        // Only exact null alternatives compete with a pointer. The simple
+        // catch-all is considered after all exact matches.
         using one_type_variant = std::variant<type>;
         constexpr auto mapping = valid_concept_mapping_array_v<one_type_variant>;
         return mapping[cbor::tags::detail::MajorIndex::Null] != 0U;
@@ -214,24 +211,23 @@ template <typename T, std::uint64_t Tag> consteval bool wire_matches_tag() {
     }
 }
 
-template <typename Options, typename T> consteval bool wire_matches_array() {
+template <typename T> consteval bool wire_matches_array() {
     using type = std::remove_cvref_t<T>;
     if constexpr (UniquePointer<type>) {
-        return wire_matches_array<Options, pointer_element_t<type>>();
+        return wire_matches_array<pointer_element_t<type>>();
     } else if constexpr (SharedPointer<type>) {
         return false;
     } else if constexpr (IsVariant<type>) {
-        return cbor::tags::detail::with_variant_alternatives<type>(
-            []<typename... Ts>() { return (wire_matches_array<Options, Ts>() || ...); });
+        return cbor::tags::detail::with_variant_alternatives<type>([]<typename... Ts>() { return (wire_matches_array<Ts>() || ...); });
     } else if constexpr ((IsAggregate<type> || IsUntaggedTuple<type>) && !IsTag<type>) {
         using tuple_type          = pointer_tuple_t<type>;
         constexpr auto item_count = std::tuple_size_v<std::remove_cvref_t<tuple_type>>;
         if constexpr (item_count == 0U) {
             return false;
         } else if constexpr (item_count == 1U) {
-            return wire_matches_array<Options, std::tuple_element_t<0U, std::remove_cvref_t<tuple_type>>>();
+            return wire_matches_array<std::tuple_element_t<0U, std::remove_cvref_t<tuple_type>>>();
         } else {
-            return Options::wrap_groups;
+            return true;
         }
     } else {
         using one_type_variant = std::variant<type>;
@@ -240,13 +236,13 @@ template <typename Options, typename T> consteval bool wire_matches_array() {
     }
 }
 
-template <typename Options, typename A, typename B> consteval bool wire_shapes_overlap() {
+template <typename A, typename B> consteval bool wire_shapes_overlap() {
     using a_type = std::remove_cvref_t<A>;
     using b_type = std::remove_cvref_t<B>;
     if constexpr (UniquePointer<a_type>) {
-        return wire_matches_null<b_type>() || wire_shapes_overlap<Options, pointer_element_t<a_type>, b_type>();
+        return wire_matches_null<b_type>() || wire_shapes_overlap<pointer_element_t<a_type>, b_type>();
     } else if constexpr (UniquePointer<b_type>) {
-        return wire_matches_null<a_type>() || wire_shapes_overlap<Options, a_type, pointer_element_t<b_type>>();
+        return wire_matches_null<a_type>() || wire_shapes_overlap<a_type, pointer_element_t<b_type>>();
     } else if constexpr (SharedPointer<a_type>) {
         return wire_matches_null<b_type>() || wire_matches_tag<b_type, shareable_tag>() || wire_matches_tag<b_type, sharedref_tag>();
     } else if constexpr (SharedPointer<b_type>) {
@@ -257,12 +253,12 @@ template <typename Options, typename A, typename B> consteval bool wire_shapes_o
         if constexpr (item_count == 0U) {
             return false;
         } else if constexpr (item_count == 1U) {
-            return wire_shapes_overlap<Options, std::tuple_element_t<0U, std::remove_cvref_t<tuple_type>>, b_type>();
+            return wire_shapes_overlap<std::tuple_element_t<0U, std::remove_cvref_t<tuple_type>>, b_type>();
         } else {
-            return Options::wrap_groups && wire_matches_array<Options, b_type>();
+            return wire_matches_array<b_type>();
         }
     } else if constexpr ((IsAggregate<b_type> || IsUntaggedTuple<b_type>) && !IsTag<b_type>) {
-        return wire_shapes_overlap<Options, b_type, a_type>();
+        return wire_shapes_overlap<b_type, a_type>();
     } else {
         using pair_variant          = std::variant<a_type, b_type>;
         constexpr auto mapping      = valid_concept_mapping_array_v<pair_variant>;
@@ -276,17 +272,16 @@ template <typename Options, typename A, typename B> consteval bool wire_shapes_o
     }
 }
 
-template <typename Variant, typename Options = default_options, std::size_t I = 0U, std::size_t J = 1U>
-consteval bool pointer_variant_is_unambiguous() {
+template <typename Variant, std::size_t I = 0U, std::size_t J = 1U> consteval bool pointer_variant_is_unambiguous() {
     constexpr auto count = cbor::tags::detail::variant_size_v<Variant>;
     if constexpr (I >= count) {
         return true;
     } else if constexpr (J >= count) {
-        return pointer_variant_is_unambiguous<Variant, Options, I + 1U, I + 2U>();
+        return pointer_variant_is_unambiguous<Variant, I + 1U, I + 2U>();
     } else {
         using left  = cbor::tags::detail::variant_alternative_t<I, Variant>;
         using right = cbor::tags::detail::variant_alternative_t<J, Variant>;
-        return !wire_shapes_overlap<Options, left, right>() && pointer_variant_is_unambiguous<Variant, Options, I, J + 1U>();
+        return !wire_shapes_overlap<left, right>() && pointer_variant_is_unambiguous<Variant, I, J + 1U>();
     }
 }
 

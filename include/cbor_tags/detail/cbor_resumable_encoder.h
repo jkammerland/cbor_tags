@@ -68,10 +68,10 @@ template <typename Options> struct resumable_leaf_encoder : encoder<std::span<st
 
 template <typename Source, typename Options, template <typename> typename... Codecs>
 class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_encode_context<Source, Options, Codecs...>>>... {
-    using self_type    = resumable_encode_context;
-    using encoder_type = cbor::tags::encoder<Source, Options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder,
-                                             cbor_variant_encoder, Codecs...>;
-    using mixins       = std::tuple<Codecs<self_type>...>;
+    using self_type = resumable_encode_context;
+    using encoder_type =
+        encoder<Source, Options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder, cbor_variant_encoder, Codecs...>;
+    using mixins = std::tuple<Codecs<self_type>...>;
 
     Source         &source_;
     resume_control &control_;
@@ -102,8 +102,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
      * Writes stay tentative until the complete call succeeds.
      */
     template <typename T> resumable<status_code> retry(T &value) {
-        static_assert(resumable_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>(),
-                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
+        require_retry<T>();
         return attempt([this, &value] {
             const auto result = encoder_(value);
             return result ? status_code::success : result.error();
@@ -111,6 +110,11 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
   private:
+    template <typename T> static consteval void require_retry() {
+        static_assert(resumable_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>(),
+                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
+    }
+
     // Other library code uses these through resumable_context_access
     Source &source() noexcept { return source_; }
 
@@ -295,8 +299,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     // The calling frame owns this argument across each retry. A declared
     // rvalue overload is responsible for preserving it on incomplete output.
     template <typename T> resumable<status_code> retry_temporary(T &value) {
-        static_assert(resumable_rvalue_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>() && observers_declared<T>(),
-                      "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
+        require_retry<T &&>();
         return attempt([this, &value] {
             const auto result = encoder_(std::move(value));
             return result ? status_code::success : result.error();
@@ -410,29 +413,30 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return !hooked<const U>() && HasMismatchedResumableEncodeHook<self_type, U>;
     }
 
-    // Reject a type hook that would bypass an ordinary codec. Check the hook
-    // first so unused codec bodies with deduced return types remain uninstantiated.
-    template <typename T, bool Temporary> static consteval bool own_hook_beats_codec() {
-        using U = std::remove_cvref_t<T>;
-        if constexpr (has_mixin<T>() || explicit_hook_kind<T>() == explicit_hook_type::none)
-            return false;
-        else if constexpr (Temporary)
-            return has_codec<T &&>();
-        else if constexpr (std::is_const_v<T>)
-            return has_codec<const U &>();
-        else
-            return has_codec<const U &>() || has_codec<U &>();
-    }
-
-    template <typename Argument> static consteval bool has_codec() {
-        return (encoder_selects_codec<encoder_type, Argument, Codecs<encoder_type>>() || ...);
-    }
-
-    // Structural encoding can bypass an ordinary overload in a plain mixin.
-    template <typename Argument> static consteval bool has_plain_codec() {
-        return ((!std::is_base_of_v<codec::encoder_base<encoder_type>, Codecs<encoder_type>> &&
+    template <typename Argument, bool PlainOnly = false> static consteval bool has_codec() {
+        return (((!PlainOnly || !std::is_base_of_v<codec::encoder_base<encoder_type>, Codecs<encoder_type>>) &&
                  encoder_selects_codec<encoder_type, Argument, Codecs<encoder_type>>()) ||
                 ...);
+    }
+
+    // Ordinary dispatch can use a mutable overload for top-level values.
+    // Forwarded temporaries require a separate check for rvalue overloads.
+    template <typename T, bool Temporary, bool PlainOnly = false> static consteval bool codec_encodes() {
+        using U = std::remove_cvref_t<T>;
+        if constexpr (Temporary)
+            return has_codec<T &&, PlainOnly>();
+        else if constexpr (std::is_const_v<T>)
+            return has_codec<const U &, PlainOnly>();
+        else
+            return has_codec<const U &, PlainOnly>() || has_codec<U &, PlainOnly>();
+    }
+
+    // Check hooks first so unused codecs with deduced return types remain uninstantiated.
+    template <typename T, bool Temporary> static consteval bool own_hook_beats_codec() {
+        if constexpr (has_mixin<T>() || explicit_hook_kind<T>() == explicit_hook_type::none)
+            return false;
+        else
+            return codec_encodes<T, Temporary>();
     }
 
     // item() gives these to the ordinary encoder whole and writes everything
@@ -456,22 +460,14 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     // Structural traversal must not bypass a plain mixin selected by ordinary dispatch.
     template <typename T, bool Temporary> static consteval bool plain_codec_skipped() {
-        using U = std::remove_cvref_t<T>;
-
-        // A hook must not instantiate the ordinary overloads.
-        if constexpr (hooked<T>()) {
-            return false;
-        } else {
+        // A hook must not instantiate unused ordinary overloads.
+        if constexpr (!hooked<T>()) {
             using ordinary_argument = std::conditional_t<Temporary, const T, T>;
-            if constexpr (written_in_one_piece<ordinary_argument>())
-                return false;
-            else if constexpr (Temporary)
-                return has_plain_codec<T &&>();
-            else if constexpr (std::is_const_v<T>)
-                return has_plain_codec<const U &>();
-            else
-                return has_plain_codec<const U &>() || has_plain_codec<U &>();
+            if constexpr (!written_in_one_piece<ordinary_argument>())
+                return codec_encodes<T, Temporary, true>();
         }
+
+        return false;
     }
 
     template <bool Temporary = false, typename T> resumable<status_code> item(T &value) {
@@ -493,14 +489,16 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                       "an installed codec without the codec base defines encode for this type, an ordinary encoder would "
                       "call it and this one writes the value itself, derive the codec from cbor::tags::codec::encoder_base<Self>");
 
+        // A whole ordinary call can select an rvalue overload through a conversion
+        // even when the exact overload probe did not find a codec.
         if constexpr (has_mixin<T>())
             return mixin(value);
         else if constexpr (hook != explicit_hook_type::none)
             return explicit_hook<hook>(value);
-        else if constexpr (Temporary && has_codec<T &&>())
+        else if constexpr (Temporary && (has_codec<T &&>() || written_in_one_piece<ordinary_argument>()))
             return retry_temporary(value);
         else if constexpr (written_in_one_piece<ordinary_argument>())
-            return retry(static_cast<ordinary_argument &>(value));
+            return retry(value);
         else if constexpr (IsAnyBoundedSizeWrapper<U>) {
             if constexpr (IsBoundedSizeWrapper<U>)
                 return bounded(value.value(), U::min_size, U::max_size);
@@ -540,7 +538,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     template <bool Force = false, typename Tuple> resumable<status_code> group(Tuple values) {
         constexpr auto count = std::tuple_size_v<Tuple>;
-        if constexpr (Force || group_has_array_header<Options>(count)) {
+        if constexpr (Force || group_has_array_header(count)) {
             // Implicit groups encode an as_array temporary. The explicit
             // wrap_as_array adapter writes the header directly.
             status_code status;

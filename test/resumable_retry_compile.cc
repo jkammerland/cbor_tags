@@ -16,6 +16,23 @@
 
 using namespace cbor::tags;
 
+// Testing plain mixins must not instantiate a codec-base overload body.
+template <typename Self> struct lazy_base : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+    auto decode(float &) { return static_cast<Self &>(*this).missing(); }
+};
+using lazy_context   = decltype(make_decoder<lazy_base>(std::declval<std::vector<std::byte> &>()));
+using lazy_selection = detail::codec_payload_mixin_customization<lazy_context>;
+static_assert(!lazy_selection::selects_plain_codec<float, detail::payload_decode_context::direct>());
+
+// A direct call forwards const header fields. Instantiating this unused
+// overload would require a member the ordinary decoder does not provide.
+template <typename Self> struct mutable_header_only {
+    template <typename U = Self> auto decode(std::vector<int> &, major_type &, std::byte &) {
+        return static_cast<U &>(*this).only_on_mutable_headers();
+    }
+};
+
 struct record {
     std::string                      first;
     std::string                      second;
@@ -38,6 +55,16 @@ struct tagged_record {
 };
 
 enum class retry_level : std::uint32_t { low = 7 };
+
+template <typename Self> struct plain_enum_header {
+    status_code decode(retry_level &, major_type &, std::byte &) { return status_code::incomplete; }
+};
+
+template <typename Self> struct mutable_enum_header : codec::decoder_base<Self> {
+    using codec::decoder_base<Self>::decode;
+
+    status_code decode(retry_level &, major_type &, std::byte &) { return status_code::incomplete; }
+};
 
 // Fine in an ordinary encoder, but nothing says it may be retried.
 template <typename Self> struct undeclared_encoder : codec::encoder_base<Self> {
@@ -174,7 +201,16 @@ template <typename Self> struct hidden_enum_codec : codec::base<Self> {
 template <typename Self> struct unsafe_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
-    status_code decode(std::uint32_t &value, major_type major, std::byte info) {
+#if defined(CBOR_RETRY_ENUM_MUTABLE_HEADER)
+    // The enum path passes its local header fields as mutable lvalues.
+    using major_argument = major_type &;
+    using info_argument  = std::byte &;
+#else
+    using major_argument = major_type;
+    using info_argument  = std::byte;
+#endif
+
+    status_code decode(std::uint32_t &value, major_argument major, info_argument info) {
         std::uint64_t next{};
         const auto    status = static_cast<Self &>(*this).decode(next, major, info);
         value += static_cast<std::uint32_t>(next);
@@ -202,6 +238,16 @@ template <typename Self> struct stateful_observer : codec::base<Self> {
         return status_code::success;
     }
     void observe_encoded_cbor_tag(std::uint64_t) { ++calls; }
+};
+
+template <typename Self> struct typed_tag_encoder : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+    std::size_t calls{};
+
+    void encode(static_tag<64>) {
+        ++calls;
+        static_cast<Self &>(*this).encode_tag_argument(64);
+    }
 };
 
 // Allow the record payload and variant alternatives so only the metadata
@@ -385,6 +431,10 @@ int main() {
     rfc8746::typed_array<std::uint16_t> value{1};
     auto                                factory   = make_resumable_encoder<stateful_observer, codec::typed_array>(bytes);
     auto                                operation = factory(value);
+#elif defined(CBOR_RETRY_TYPED_TAG_ENCODE)
+    std::vector<std::uint8_t> value{1, 2};
+    auto                      factory   = make_resumable_encoder<typed_tag_encoder, codec::typed_array>(bytes);
+    auto                      operation = factory(rfc8746::as_typed_array(value));
 #elif defined(CBOR_RETRY_MEMBER_ENCODE)
     record value;
     auto   factory   = make_resumable_encoder(bytes);
@@ -418,11 +468,19 @@ int main() {
     std::uint32_t value{};
     auto          factory   = make_resumable_decoder<unsafe_codec>(bytes);
     auto          operation = factory(value);
+#elif defined(CBOR_RETRY_PLAIN_ENUM_FORWARD)
+    retry_level value{};
+    auto        factory   = make_resumable_decoder<plain_enum_header>(bytes);
+    auto        operation = factory(value);
+#elif defined(CBOR_RETRY_ENUM_FORWARD)
+    retry_level value{};
+    auto        factory   = make_resumable_decoder<mutable_enum_header>(bytes);
+    auto        operation = factory(value);
 #elif defined(CBOR_RETRY_ENUM_DIRECT)
     retry_level value{};
     auto        factory   = make_resumable_decoder<unsafe_integer_codec>(bytes);
     auto        operation = factory(value);
-#elif defined(CBOR_RETRY_ENUM_HEADER)
+#elif defined(CBOR_RETRY_ENUM_HEADER) || defined(CBOR_RETRY_ENUM_MUTABLE_HEADER)
     std::optional<retry_level> value;
     auto                       factory   = make_resumable_decoder<unsafe_codec>(bytes);
     auto                       operation = factory(value);
@@ -508,25 +566,36 @@ int main() {
     auto factory = make_resumable_decoder(bytes);
     factory(value);
 #else
-    // These routes do not generate an as_array argument, so they need no opt-in.
+    // A one-field record and an explicit item sequence do not generate an
+    // implicit array header, so the header codec needs no retry declaration.
     {
-        std::vector<std::byte> output;
-        auto                   buffer    = make_output_buffer(output);
-        auto                   wrapped   = make_resumable_encoder<implicit_header_encoder>(buffer);
-        auto                   unwrapped = make_resumable_encoder_with_options<Options<default_expected>, implicit_header_encoder>(buffer);
+        std::vector<std::byte>      output;
+        auto                        buffer  = make_output_buffer(output);
+        auto                        encoder = make_resumable_encoder<implicit_header_encoder>(buffer);
         const replay<tagged_record> single{{5}};
-        const replay<group_record>  pair{{7, 9}};
-        // Release each operation before acquiring the shared buffer again.
-        if (!wrapped(single).result())
+        if (!encoder(single).result())
             return 10;
-        if (!unwrapped(pair).result())
+        if (!encoder(7, 9).result())
             return 12;
 
         tagged_record first{};
         group_record  second{};
-        auto          decoder = make_decoder_with_options<Options<default_expected>>(output);
-        if (!decoder(first, second) || first.value != 5 || second.x != 7 || second.y != 9)
+        auto          decoder = make_decoder(output);
+        if (!decoder(first, second.x, second.y) || first.value != 5 || second.x != 7 || second.y != 9)
             return 11;
+    }
+
+    {
+        const std::vector<int> items{1, 2};
+        std::vector<std::byte> output;
+        if (!make_encoder(output)(items))
+            return 20;
+
+        std::vector<int> values;
+        auto             decoder   = make_resumable_decoder<mutable_header_only>(output);
+        auto             operation = decoder(values);
+        if (!operation.done() || !operation.result() || values != items)
+            return 21;
     }
 
     // Aggregate metadata and bounded containers bypass the inactive overloads.
