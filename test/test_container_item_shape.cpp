@@ -1,11 +1,13 @@
 #include <array>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/codec/shared_ptr.h>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <doctest/doctest.h>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -115,6 +117,23 @@ template <typename T> void check_pair_wire(const std::vector<std::byte> &wire) {
 } // namespace
 
 TEST_SUITE("cbor_wire/container_item_shape") {
+    TEST_CASE("a shareable header alone never completes a reference table entry") {
+        const std::vector<std::byte>       bytes{std::byte{0xd8}, std::byte{0x1c}};
+        smart_ptr::shared_ptr_decode_scope table;
+        auto                               dec = make_decoder<codec::shared_ptr>(bytes);
+        dec.set_shared_ptr_scope(table);
+
+        std::shared_ptr<int> value;
+        const auto           result = dec(value);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::incomplete);
+
+        // A terminal failure may leave a partially initialized entry.
+        const auto entry = table.resolve(0);
+        REQUIRE(entry);
+        CHECK_EQ(entry->state, smart_ptr::shared_ptr_entry_state::encoding);
+    }
+
     TEST_CASE("multi-field groups occupy one array item inside containers") {
         check_pair_wire<pair_item>({std::byte{0x81}, std::byte{0x82}, std::byte{0x01}, std::byte{0x02}});
         check_pair_wire<tagged_pair_item>(

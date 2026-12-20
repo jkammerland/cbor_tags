@@ -1006,18 +1006,20 @@ add_test(
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 
-add_executable(smart_ptr_empty_pointee_compile_fails EXCLUDE_FROM_ALL smart_ptr_empty_pointee_compile_fail.cc)
-target_link_libraries(smart_ptr_empty_pointee_compile_fails PRIVATE cbor::tags)
-add_test(
-  NAME smart_ptr_empty_pointee_compile_fails
-  COMMAND
-    ${CMAKE_COMMAND}
-    "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
-    "-DTEST_TARGET=smart_ptr_empty_pointee_compile_fails"
-    "-DCONFIG=$<CONFIG>"
-    "-DPASS_REGEX=smart pointer pointee must encode exactly one CBOR item"
-    -P
-    "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+foreach(SHAPE IN ITEMS empty tag_header)
+  foreach(OPERATION IN ITEMS encode decode)
+    set(TEST_NAME "smart_ptr_${SHAPE}_pointee_${OPERATION}_compile_fails")
+    add_executable(${TEST_NAME} EXCLUDE_FROM_ALL smart_ptr_${SHAPE}_pointee_compile_fail.cc)
+    target_link_libraries(${TEST_NAME} PRIVATE cbor::tags)
+    if(OPERATION STREQUAL "decode")
+      target_compile_definitions(${TEST_NAME} PRIVATE CBOR_TAGS_DECODE)
+    endif()
+    add_test(NAME ${TEST_NAME} COMMAND ${CMAKE_COMMAND}
+      "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DTEST_TARGET=${TEST_NAME}" "-DCONFIG=$<CONFIG>"
+      "-DPASS_REGEX=smart pointer pointee must encode exactly one CBOR item"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
+  endforeach()
+endforeach()
 
 add_executable(smart_ptr_simple_null_compile_fails EXCLUDE_FROM_ALL smart_ptr_simple_null_compile_fail.cc)
 target_link_libraries(smart_ptr_simple_null_compile_fails PRIVATE cbor::tags)
@@ -1061,19 +1063,6 @@ add_test(
     "-DTEST_TARGET=cddl_smart_ptr_tag_header_pointee_compile_fails"
     "-DCONFIG=$<CONFIG>"
     "-DPASS_REGEX=CDDL smart pointer pointee must encode exactly one CBOR item"
-    -P
-    "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
-
-add_executable(smart_ptr_tag_header_pointee_compile_fails EXCLUDE_FROM_ALL smart_ptr_tag_header_pointee_compile_fail.cc)
-target_link_libraries(smart_ptr_tag_header_pointee_compile_fails PRIVATE cbor::tags)
-add_test(
-  NAME smart_ptr_tag_header_pointee_compile_fails
-  COMMAND
-    ${CMAKE_COMMAND}
-    "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
-    "-DTEST_TARGET=smart_ptr_tag_header_pointee_compile_fails"
-    "-DCONFIG=$<CONFIG>"
-    "-DPASS_REGEX=smart pointer pointee must encode exactly one CBOR item"
     -P
     "${CMAKE_CURRENT_SOURCE_DIR}/expect_compile_failure.cmake")
 

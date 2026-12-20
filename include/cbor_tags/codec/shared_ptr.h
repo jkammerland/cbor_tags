@@ -206,6 +206,8 @@ template <typename Self> struct shared_ptr : base<Self> {
         using pointer_type = std::remove_cvref_t<Pointer>;
         using element_type = typename pointer_type::element_type;
 
+        static_assert(smart_ptr::detail::encodes_one_cbor_item<element_type>(), "smart pointer pointee must encode exactly one CBOR item");
+
         std::shared_ptr<void> stored;
         if constexpr (std::constructible_from<pointer_type, std::shared_ptr<element_type>>) {
             auto owner = std::make_shared<element_type>();
