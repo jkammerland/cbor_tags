@@ -107,9 +107,11 @@ decoding a view or skipping an unknown CWT field, the decoder reserves each
 index without creating a pointee. A typed reference to a skipped object fails
 with `status_code::error`. References to later objects retain their indices.
 
-When forwarding an encoded item, array, or map view, the shared pointer encoder
-scans the item for tag 28 before copying or borrowing the bytes. It returns
-`status_code::unsupported_operation` for single-pass ranges and for views
+When forwarding an encoded item, array, or map view or an
+`encoded_item_segments` object, the shared pointer encoder scans the item for
+tag 28 before copying or borrowing the bytes. Wrapping segments with `as_bstr`
+keeps their contents opaque. The encoder returns
+`status_code::unsupported_operation` for single-pass ranges and for raw items
 containing tag 29. A raw reference carries no source table, so its index could
 identify a different object in the destination. To transfer shared references
 between scopes, decode the pointers and encode them in the destination scope.

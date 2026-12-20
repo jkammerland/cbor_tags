@@ -55,6 +55,11 @@ concept HasEncodedCborTagObserver = requires(T &observer, std::uint64_t tag) {
     { observer.observe_encoded_cbor_tag(tag) } -> std::same_as<void>;
 };
 
+template <typename T, typename Iterator>
+concept HasEncodedCborItemObserver = requires(T &observer, Iterator cursor, Iterator end) {
+    { observer.observe_encoded_cbor_item(cursor, end) } -> std::same_as<void>;
+};
+
 template <typename T>
 concept HasDecodedCborTagObserver = requires(T &observer, std::uint64_t tag) {
     { observer.observe_decoded_cbor_tag(tag) } -> std::same_as<status_code>;
