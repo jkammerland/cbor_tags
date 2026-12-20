@@ -285,10 +285,15 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         });
     }
 
-    template <typename Header> resumable<status_code> size_header(Header &header) {
-        return retry_incomplete([this, &header] {
+    template <typename Header> resumable<status_code> size_header(Header &header, bool require_indefinite = false) {
+        return retry_incomplete([this, &header, require_indefinite] {
             constexpr auto expected = static_cast<major_type>(get_major_3_bit_tag<Header>() >> 5);
-            const auto     status   = read_header(expected, [&](std::byte info) { return decoder_.decode_size_header(header, info); });
+            const auto     status   = read_header(expected, [&](std::byte info) {
+                // A definite length cannot match, even if its argument has yet to arrive.
+                if (require_indefinite && info != std::byte{31})
+                    return major_type_mismatch_status(expected);
+                return decoder_.decode_size_header(header, info);
+            });
             return finish_attempt(status);
         });
     }
@@ -1634,15 +1639,9 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             std::conditional_t<IsTextString<T>, as_text_any,
                                std::conditional_t<IsBinaryString<T>, as_bstr_any, std::conditional_t<IsMap<T>, as_map_any, as_array_any>>>;
         header_type header{};
-        auto        status = co_await size_header(header);
+        auto        status = co_await size_header(header, require_indefinite);
         if (status != status_code::success)
             co_return status;
-        if (require_indefinite && !header.indefinite) {
-            co_return major_type_mismatch_status(IsTextString<T>     ? major_type::TextString
-                                                 : IsBinaryString<T> ? major_type::ByteString
-                                                 : IsMap<T>          ? major_type::Map
-                                                                     : major_type::Array);
-        }
 
         if (!header.indefinite && (header.size < minimum || header.size > maximum))
             co_return status_code::size_limit_exceeded;
