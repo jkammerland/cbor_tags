@@ -4,11 +4,14 @@
 #include <cbor_tags/codec/shared_ptr.h>
 #include <cbor_tags/codec/typed_array.h>
 #include <cstdint>
+#include <iterator>
 #include <list>
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -266,6 +269,14 @@ template <typename Self> struct cbor::tags::resumable_retry_traits<encoded_item_
     static constexpr bool encode = true;
 };
 
+struct derived_item : encoded_item_view {
+    using encoded_item_view::encoded_item_view;
+};
+
+template <typename Self> struct cbor::tags::resumable_retry_traits<derived_item, item_observer<Self>> {
+    static constexpr bool encode = true;
+};
+
 template <typename Self> struct typed_tag_encoder : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
     std::size_t calls{};
@@ -461,6 +472,22 @@ int main() {
     replay<encoded_item_view> value{};
     auto                      factory   = make_resumable_encoder<item_observer>(bytes);
     auto                      operation = factory(value);
+#elif defined(CBOR_RETRY_DERIVED_ITEM_OBSERVER_ENCODE)
+    // The span observer opts in for the base view only.
+    replay<derived_item> value{};
+    auto                 factory   = make_resumable_encoder<span_observer>(bytes);
+    auto                 operation = factory(value);
+#elif defined(CBOR_RETRY_DERIVED_STREAM_ENCODE)
+    using iterator = std::istreambuf_iterator<char>;
+    using range    = std::ranges::subrange<iterator, iterator, std::ranges::subrange_kind::sized>;
+    struct stream_item : basic_encoded_item_view<range> {
+        using basic_encoded_item_view<range>::basic_encoded_item_view;
+    };
+
+    std::istringstream input{"a!"};
+    const replay       value{stream_item{range{iterator{input}, iterator{}, 2U}}};
+    auto               factory   = make_resumable_encoder(bytes);
+    auto               operation = factory(value);
 #elif defined(CBOR_RETRY_SEGMENT_OBSERVER_ENCODE)
     const replay value{*encode_item_segments(42)};
     auto         factory   = make_resumable_encoder<item_observer>(bytes);
@@ -616,6 +643,12 @@ int main() {
         int first{}, second{};
         if (!make_decoder(output)(first, second) || first != 42 || second != 7)
             return 24;
+
+        // A declaration on the derived type permits a retry for this observer.
+        std::vector<std::byte> forwarded;
+        auto                   declared = make_resumable_encoder<item_observer>(forwarded);
+        if (!declared(replay{derived_item{std::span{input}}}).result() || forwarded != input)
+            return 25;
     }
 
     // A one-field record and an explicit item sequence do not generate an

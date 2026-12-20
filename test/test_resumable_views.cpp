@@ -34,6 +34,17 @@ struct count_read {
 using counted_input = std::ranges::transform_view<std::ranges::ref_view<std::vector<std::byte>>, count_read>;
 using source        = input_source<counted_input>;
 
+struct derived_item : encoded_item_view {
+    using encoded_item_view::encoded_item_view;
+};
+
+// This range selects the ordinary encoder's exact byte-string overload.
+struct binary_string : encoded_item_view {
+    using encoded_item_view::encoded_item_view;
+    auto begin() const { return span().begin(); }
+    auto end() const { return span().end(); }
+};
+
 template <typename Self> struct view_codec : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
 
@@ -315,6 +326,57 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(raw_view_test::observed_items.front() == wire);
     }
 
+    TEST_CASE("a derived raw view reports its item once when output starts empty") {
+        const auto                        wire = to_bytes("182a");
+        const raw_view_test::derived_item item{std::span{wire}};
+        std::vector<std::byte>            output(wire.size());
+        std::list<std::span<std::byte>>   chunks;
+        raw_view_test::observed_items.clear();
+
+        auto encoder   = make_resumable_encoder<raw_view_test::observe_item>(chunks);
+        auto operation = encoder(item);
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 0);
+        REQUIRE(raw_view_test::observed_items.size() == 1);
+        CHECK(raw_view_test::observed_items.front() == wire);
+
+        chunks.emplace_back(std::span{output}.first(1));
+        REQUIRE(operation.resume() == resume_state::need_output);
+        CHECK(operation.committed_bytes() == 1);
+        CHECK(output.front() == wire.front());
+
+        chunks.emplace_back(std::span{output}.subspan(1));
+        REQUIRE(operation.resume() == resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == wire.size());
+        CHECK(output == wire);
+        CHECK(raw_view_test::observed_items.size() == 1);
+    }
+
+    TEST_CASE("more specific overloads still win against a raw view base") {
+        const auto             bytes = to_bytes("182a");
+        std::vector<std::byte> output;
+        raw_view_test::observed_items.clear();
+
+        auto encoder = make_resumable_encoder<raw_view_test::observe_item>(output);
+        SUBCASE("a byte string is an exact match") {
+            const raw_view_test::binary_string value{std::span{bytes}};
+            REQUIRE(encoder(value).result());
+            CHECK(output == to_bytes("42182a"));
+        }
+
+        SUBCASE("the non-template header overload wins for two bases") {
+            struct header : encoded_item_view, as_array {
+                explicit header(std::span<const std::byte> data) : encoded_item_view{data}, as_array{0} {}
+            };
+            const header value{bytes};
+            REQUIRE(encoder(value).result());
+            CHECK(output == to_bytes("80"));
+        }
+
+        CHECK(raw_view_test::observed_items.empty());
+    }
+
     TEST_CASE("only observed raw items need a forward range for direct forwarding") {
         using iterator = std::istreambuf_iterator<char>;
         using range    = std::ranges::subrange<iterator, iterator, std::ranges::subrange_kind::sized>;
@@ -337,6 +399,27 @@ TEST_SUITE("cbor_wire/resumable") {
             auto operation = encoder(item);
             REQUIRE(operation.done());
             REQUIRE(operation.result());
+            CHECK(output == to_bytes("6121"));
+        }
+
+        SUBCASE("a derived view retains single-pass progress across a split") {
+            struct stream_item : basic_encoded_item_view<range> {
+                using basic_encoded_item_view<range>::basic_encoded_item_view;
+            };
+
+            stream_item derived{range{iterator{input}, iterator{}, 2U}};
+            output.resize(2);
+            std::list<std::span<std::byte>> chunks{std::span{output}.first(1)};
+            auto                            encoder   = make_resumable_encoder(chunks);
+            auto                            operation = encoder(derived);
+            REQUIRE_FALSE(operation.done());
+            CHECK(operation.committed_bytes() == 1);
+            CHECK(output.front() == std::byte{0x61});
+
+            chunks.emplace_back(std::span{output}.subspan(1));
+            REQUIRE(operation.resume() == resume_state::done);
+            REQUIRE(operation.result());
+            CHECK(operation.committed_bytes() == 2);
             CHECK(output == to_bytes("6121"));
         }
     }
