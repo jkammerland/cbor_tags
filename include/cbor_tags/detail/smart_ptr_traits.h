@@ -4,6 +4,8 @@
 #include "cbor_tags/cbor_reflection.h"
 #include "cbor_tags/detail/cbor_pointer_traits.h"
 
+#include <algorithm>
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +14,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace cbor::tags::smart_ptr::detail {
 
@@ -171,127 +174,92 @@ template <bool AllowUnique, bool AllowShared, typename T, typename Self> constev
 template <bool AllowUnique, bool AllowShared, typename T, typename Self = void>
 inline constexpr bool has_pointer_null_wire_v = has_pointer_null_wire<AllowUnique, AllowShared, T, Self>();
 
-template <typename T> consteval bool wire_matches_null() {
-    using type = std::remove_cvref_t<T>;
-    if constexpr (SmartPointer<type>) {
-        return true;
-    } else if constexpr (TransparentPointerGroup<type>) {
-        return wire_matches_null<pointer_group_member_t<type>>();
-    } else if constexpr (IsVariant<type>) {
-        return cbor::tags::detail::with_variant_alternatives<type>([]<typename... Ts>() { return (wire_matches_null<Ts>() || ...); });
-    } else {
-        // Only exact null alternatives compete with a pointer. The simple
-        // catch-all is considered after all exact matches.
-        using one_type_variant = std::variant<type>;
-        constexpr auto mapping = valid_concept_mapping_array_v<one_type_variant>;
-        return mapping[cbor::tags::detail::MajorIndex::Null] != 0U;
-    }
-}
+// Record the outer alternative that accepts each wire shape. A nested variant
+// checks its own alternatives separately, so a repeated owner is harmless.
+template <std::size_t AlternativeCount> struct pointer_variant_shapes {
+    using index = cbor::tags::detail::MajorIndex;
 
-template <typename T, std::uint64_t Tag> consteval bool wire_matches_tag() {
-    using type = std::remove_cvref_t<T>;
-    if constexpr (UniquePointer<type>) {
-        return wire_matches_tag<pointer_element_t<type>, Tag>();
-    } else if constexpr (SharedPointer<type>) {
-        return Tag == shareable_tag || Tag == sharedref_tag;
-    } else {
-        using one_type_variant    = std::variant<type>;
-        constexpr auto mapping    = valid_concept_mapping_array_v<one_type_variant>;
-        constexpr auto tags       = ValidConceptMapping<one_type_variant>::tags;
-        constexpr auto tags_count = ValidConceptMapping<one_type_variant>::number_of_tags;
-        if constexpr (mapping[cbor::tags::detail::MajorIndex::AnyTagHeader] != 0U) {
-            return true;
+    struct tag_match {
+        std::uint64_t number;
+        std::size_t   owner;
+    };
+
+    std::array<std::size_t, cbor::tags::detail::MaxBucketsForVariantChecking> owners{};
+    std::vector<tag_match>                                                    tags;
+
+    constexpr pointer_variant_shapes() { owners.fill(AlternativeCount); }
+
+    constexpr bool claim(std::size_t bucket, std::size_t owner) {
+        if (owners[bucket] == AlternativeCount) {
+            owners[bucket] = owner;
         }
-        for (std::uint64_t index = 0; index < tags_count; ++index) {
-            if (tags[index] == Tag) {
-                return true;
+        return owners[bucket] == owner;
+    }
+
+    template <typename T> constexpr bool add(std::size_t owner) {
+        using type = std::remove_cvref_t<T>;
+
+        if constexpr (IsVariant<type>) {
+            return cbor::tags::detail::with_variant_alternatives<type>(
+                [this, owner]<typename... Ts>() { return (this->template add<Ts>(owner) && ...); });
+        } else if constexpr (UniquePointer<type>) {
+            return claim(index::Null, owner) && add<pointer_element_t<type>>(owner);
+        } else if constexpr (SharedPointer<type>) {
+            tags.push_back({shareable_tag, owner});
+            tags.push_back({sharedref_tag, owner});
+            return claim(index::Null, owner);
+        } else if constexpr (TransparentPointerGroup<type>) {
+            return add<pointer_group_member_t<type>>(owner);
+        } else if constexpr ((IsAggregate<type> || IsUntaggedTuple<type>) && !IsTag<type>) {
+            return !cbor::tags::detail::group_has_array_header(std::tuple_size_v<pointer_tuple_t<type>>) || claim(index::Array, owner);
+        } else {
+            cbor::tags::detail::variant_matches matches;
+            cbor::tags::getMatchCount<type>(matches.counts, matches.tags, matches.simples);
+            matches.finalize();
+            return add_matches(matches, owner);
+        }
+    }
+
+    constexpr bool add_matches(const cbor::tags::detail::variant_matches &matches, std::size_t owner) {
+        // Tags compete by number. Exact simple values and the simple
+        // catch-all have separate dispatch passes, so use their subtypes.
+        for (std::size_t i = 0; i < matches.counts.size(); ++i) {
+            if (i == index::Unmatched || i == index::Tag || i == index::SimpleAny) {
+                continue;
+            }
+            if (matches.counts[i] != 0U && !claim(i, owner)) {
+                return false;
             }
         }
-        return false;
-    }
-}
 
-template <typename T> consteval bool wire_matches_array() {
-    using type = std::remove_cvref_t<T>;
-    if constexpr (UniquePointer<type>) {
-        return wire_matches_array<pointer_element_t<type>>();
-    } else if constexpr (SharedPointer<type>) {
-        return false;
-    } else if constexpr (IsVariant<type>) {
-        return cbor::tags::detail::with_variant_alternatives<type>([]<typename... Ts>() { return (wire_matches_array<Ts>() || ...); });
-    } else if constexpr ((IsAggregate<type> || IsUntaggedTuple<type>) && !IsTag<type>) {
-        using tuple_type          = pointer_tuple_t<type>;
-        constexpr auto item_count = std::tuple_size_v<std::remove_cvref_t<tuple_type>>;
-        if constexpr (item_count == 0U) {
-            return false;
-        } else if constexpr (item_count == 1U) {
-            return wire_matches_array<std::tuple_element_t<0U, std::remove_cvref_t<tuple_type>>>();
-        } else {
-            return true;
+        for (const auto tag : matches.tags) {
+            tags.push_back({tag, owner});
         }
-    } else {
-        using one_type_variant = std::variant<type>;
-        constexpr auto mapping = valid_concept_mapping_array_v<one_type_variant>;
-        return mapping[cbor::tags::detail::MajorIndex::Array] != 0U;
+        return true;
     }
-}
 
-template <typename A, typename B> consteval bool wire_shapes_overlap() {
-    using a_type = std::remove_cvref_t<A>;
-    using b_type = std::remove_cvref_t<B>;
-
-    // Nested variants share their alternatives' wire shapes. Compare each
-    // branch before the generic major-type counts lose the pointer's shapes.
-    if constexpr (IsVariant<a_type>) {
-        return cbor::tags::detail::with_variant_alternatives<a_type>(
-            []<typename... Ts>() { return (wire_shapes_overlap<Ts, b_type>() || ...); });
-    } else if constexpr (IsVariant<b_type>) {
-        return cbor::tags::detail::with_variant_alternatives<b_type>(
-            []<typename... Ts>() { return (wire_shapes_overlap<a_type, Ts>() || ...); });
-    } else if constexpr (UniquePointer<a_type>) {
-        return wire_matches_null<b_type>() || wire_shapes_overlap<pointer_element_t<a_type>, b_type>();
-    } else if constexpr (UniquePointer<b_type>) {
-        return wire_matches_null<a_type>() || wire_shapes_overlap<a_type, pointer_element_t<b_type>>();
-    } else if constexpr (SharedPointer<a_type>) {
-        return wire_matches_null<b_type>() || wire_matches_tag<b_type, shareable_tag>() || wire_matches_tag<b_type, sharedref_tag>();
-    } else if constexpr (SharedPointer<b_type>) {
-        return wire_matches_null<a_type>() || wire_matches_tag<a_type, shareable_tag>() || wire_matches_tag<a_type, sharedref_tag>();
-    } else if constexpr ((IsAggregate<a_type> || IsUntaggedTuple<a_type>) && !IsTag<a_type>) {
-        using tuple_type          = pointer_tuple_t<a_type>;
-        constexpr auto item_count = std::tuple_size_v<std::remove_cvref_t<tuple_type>>;
-        if constexpr (item_count == 0U) {
-            return false;
-        } else if constexpr (item_count == 1U) {
-            return wire_shapes_overlap<std::tuple_element_t<0U, std::remove_cvref_t<tuple_type>>, b_type>();
-        } else {
-            return wire_matches_array<b_type>();
+    constexpr bool tags_are_disjoint() {
+        // A tag header accepts every concrete tag, including both shared pointer tags.
+        if (const auto wildcard = owners[index::AnyTagHeader]; wildcard != AlternativeCount) {
+            return std::all_of(tags.begin(), tags.end(), [wildcard](const auto &tag) { return tag.owner == wildcard; });
         }
-    } else if constexpr ((IsAggregate<b_type> || IsUntaggedTuple<b_type>) && !IsTag<b_type>) {
-        return wire_shapes_overlap<b_type, a_type>();
-    } else {
-        using pair_variant          = std::variant<a_type, b_type>;
-        constexpr auto mapping      = valid_concept_mapping_array_v<pair_variant>;
-        constexpr auto unmatched_ix = cbor::tags::detail::MajorIndex::Unmatched;
-        for (std::size_t index = 0; index < mapping.size(); ++index) {
-            if (index != unmatched_ix && mapping[index] > 1U) {
-                return true;
+
+        std::sort(tags.begin(), tags.end(), [](const auto &a, const auto &b) { return a.number < b.number; });
+        for (std::size_t i = 1; i < tags.size(); ++i) {
+            if (tags[i - 1].number == tags[i].number && tags[i - 1].owner != tags[i].owner) {
+                return false;
             }
         }
-        return false;
-    }
-}
-
-template <typename Variant, std::size_t I = 0U, std::size_t J = 1U> consteval bool pointer_variant_is_unambiguous() {
-    constexpr auto count = cbor::tags::detail::variant_size_v<Variant>;
-    if constexpr (I >= count) {
         return true;
-    } else if constexpr (J >= count) {
-        return pointer_variant_is_unambiguous<Variant, I + 1U, I + 2U>();
-    } else {
-        using left  = cbor::tags::detail::variant_alternative_t<I, Variant>;
-        using right = cbor::tags::detail::variant_alternative_t<J, Variant>;
-        return !wire_shapes_overlap<left, right>() && pointer_variant_is_unambiguous<Variant, I, J + 1U>();
     }
+};
+
+template <typename Variant> consteval bool pointer_variant_is_unambiguous() {
+    return cbor::tags::detail::with_variant_alternatives<Variant>([]<typename... Ts>() {
+        pointer_variant_shapes<sizeof...(Ts)> shapes;
+        std::size_t                           owner = 0;
+        return (shapes.template add<Ts>(owner++) && ...) && shapes.tags_are_disjoint();
+    });
 }
 
 } // namespace cbor::tags::smart_ptr::detail

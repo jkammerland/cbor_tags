@@ -447,6 +447,11 @@ null / #6.28(T) / #6.29(uint)
 cddl::schema_to<std::shared_ptr<int>>(schema);
 ```
 
+When generating CDDL for a variant, a shared pointer matches `null` and tags
+28 and 29. Other alternatives must avoid those matches. An untagged group
+with one member has the same wire shape as that member, so wrapping a
+competing tag in a one-member tuple still produces an ambiguity.
+
 CDDL describes item shapes. It cannot express whether a tag 29 index exists,
 has the requested pointer type, or refers to a completed entry. Those checks
 remain runtime scope checks.

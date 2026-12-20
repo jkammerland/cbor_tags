@@ -114,6 +114,33 @@ struct MajorIndex {
 constexpr std::uint64_t MaxBucketsForVariantChecking = 20;
 constexpr std::uint64_t MaxTagsForVariantChecking    = 2048;
 
+// Keep exact tags and simple values available to callers that need to
+// distinguish alternatives sharing a major type.
+struct variant_matches {
+    std::array<std::uint64_t, MaxBucketsForVariantChecking> counts{};
+    std::vector<std::uint64_t>                              tags;
+    std::vector<SimpleType>                                 simples;
+
+    constexpr void finalize() {
+        if (!tags.empty()) {
+            ++counts[MajorIndex::Tag];
+        }
+        if (counts[MajorIndex::AnyTagHeader] != 0U) {
+            ++counts[MajorIndex::Tag];
+        }
+
+        if (!simples.empty()) {
+            counts[MajorIndex::SimpleAny]    = 1;
+            counts[MajorIndex::Boolean]      = std::count(simples.begin(), simples.end(), SimpleType::Bool_False);
+            counts[MajorIndex::float16]      = std::count(simples.begin(), simples.end(), SimpleType::Float16);
+            counts[MajorIndex::float32]      = std::count(simples.begin(), simples.end(), SimpleType::Float32);
+            counts[MajorIndex::float64]      = std::count(simples.begin(), simples.end(), SimpleType::Float64);
+            counts[MajorIndex::Null]         = std::count(simples.begin(), simples.end(), SimpleType::Null);
+            counts[MajorIndex::SimpleValued] = std::count(simples.begin(), simples.end(), SimpleType::Simple);
+        }
+    }
+};
+
 template <typename T> struct is_dynamic_tagged_tuple : std::false_type {};
 template <typename T>
     requires IsTaggedTuple<std::remove_cvref_t<T>>
@@ -155,29 +182,10 @@ struct ValidConceptMapping<Variant, Concepts...> {
     }
 
     static constexpr auto counts_fn_outer() {
-        using namespace detail;
-        std::array<uint64_t, detail::MaxBucketsForVariantChecking> result{};
-        std::vector<uint64_t>                                      tags;
-        std::vector<SimpleType>                                    simples;
-        counts_fn_inner(result, tags, simples);
-
-        /* FINILIZE THE TAG AND SIMPLE BINS */
-        if (tags.size() > 0) {
-            result[MajorIndex::Tag]++;
-        }
-        if (result[MajorIndex::AnyTagHeader] > 0) {
-            result[MajorIndex::Tag]++;
-        }
-        if (simples.size() > 0) {
-            result[MajorIndex::SimpleAny]    = 1;
-            result[MajorIndex::Boolean]      = std::count(simples.begin(), simples.end(), SimpleType::Bool_False);
-            result[MajorIndex::float16]      = std::count(simples.begin(), simples.end(), SimpleType::Float16);
-            result[MajorIndex::float32]      = std::count(simples.begin(), simples.end(), SimpleType::Float32);
-            result[MajorIndex::float64]      = std::count(simples.begin(), simples.end(), SimpleType::Float64);
-            result[MajorIndex::Null]         = std::count(simples.begin(), simples.end(), SimpleType::Null);
-            result[MajorIndex::SimpleValued] = std::count(simples.begin(), simples.end(), SimpleType::Simple);
-        }
-        return result;
+        detail::variant_matches matches;
+        counts_fn_inner(matches.counts, matches.tags, matches.simples);
+        matches.finalize();
+        return matches.counts;
     }
 
     static constexpr auto tags_fn_outer() {

@@ -164,6 +164,43 @@ struct ordinary_shareable {
     std::uint64_t  value{};
 };
 
+template <std::size_t Tag> using tagged_uint = std::tuple<static_tag<Tag>, std::uint64_t>;
+
+template <std::size_t PointerTag, std::size_t... Tags> consteval bool disjoint_pointer_tag(std::index_sequence<Tags...>) {
+    using choice = std::variant<tagged_uint<Tags>..., std::unique_ptr<tagged_uint<PointerTag>>>;
+    return smart_ptr::detail::pointer_variant_is_unambiguous<choice>();
+}
+
+// Check 32 alternatives at the default constexpr depth, including a collision in the final pair.
+static_assert(disjoint_pointer_tag<31>(std::make_index_sequence<31>{}));
+static_assert(!disjoint_pointer_tag<30>(std::make_index_sequence<31>{}));
+
+// A nested pointer competes for both its pointee's tag and exact null, but simple is a fallback.
+using nested_pointer = std::variant<bool, std::unique_ptr<tagged_record>>;
+static_assert(smart_ptr::detail::pointer_variant_is_unambiguous<std::variant<nested_pointer, simple>>());
+static_assert(!smart_ptr::detail::pointer_variant_is_unambiguous<std::variant<nested_pointer, as_tag_any>>());
+static_assert(!smart_ptr::detail::pointer_variant_is_unambiguous<std::variant<nested_pointer, std::tuple<std::nullptr_t>>>());
+
+// Each variant checks its own alternatives. An inner collision is local to that choice.
+using nested_tag_collision = std::variant<std::unique_ptr<tagged_record>, tagged_uint<42>>;
+static_assert(!smart_ptr::detail::pointer_variant_is_unambiguous<nested_tag_collision>());
+static_assert(smart_ptr::detail::pointer_variant_is_unambiguous<std::variant<nested_tag_collision, bool>>());
+
+template <typename Pointer, std::size_t Tag> consteval bool check_shared_tag_in_both_orders(bool disjoint) {
+    using group = std::tuple<tagged_uint<Tag>>;
+    return smart_ptr::detail::pointer_variant_is_unambiguous<std::variant<Pointer, group>>() == disjoint &&
+           smart_ptr::detail::pointer_variant_is_unambiguous<std::variant<group, Pointer>>() == disjoint;
+}
+
+// One-member groups preserve the shared pointer's tags 28 and 29 as well as the competing payload's tag.
+using shared_uint = std::shared_ptr<std::uint64_t>;
+static_assert(check_shared_tag_in_both_orders<shared_uint, 28>(false));
+static_assert(check_shared_tag_in_both_orders<shared_uint, 29>(false));
+static_assert(check_shared_tag_in_both_orders<shared_uint, 30>(true));
+static_assert(check_shared_tag_in_both_orders<std::tuple<shared_uint>, 28>(false));
+static_assert(check_shared_tag_in_both_orders<std::tuple<shared_uint>, 29>(false));
+static_assert(check_shared_tag_in_both_orders<std::tuple<shared_uint>, 30>(true));
+
 struct extension_shareable {
     explicit extension_shareable(std::uint64_t initial_value = 0U) : value(initial_value) {}
 
