@@ -10,6 +10,17 @@ enum class status_code : std::uint8_t;
 
 namespace cbor::tags::detail {
 
+// A customization with a deduced return type can itself call another codec.
+// Check its constraints with the complete original transcoder during probing.
+template <typename Self, typename Codec> struct owner_probe_options {
+    using is_options  = void;
+    using return_type = typename Self::expected_type;
+};
+
+template <typename Self, typename Options> struct customization_target : std::type_identity<Self> {};
+template <typename Self, typename Original, typename Codec>
+struct customization_target<Self, owner_probe_options<Original, Codec>> : std::type_identity<Original> {};
+
 template <typename T>
 concept HasStrictIntegerDecodeOption = requires {
     { T::strict_integer_decode } -> std::convertible_to<bool>;

@@ -23,7 +23,7 @@ struct other_overloads<Transcoder<Buffer, Options, Mixins...>, Codec> {
         template <typename> using type = std::conditional_t<std::same_as<Mixin, Codec>, masked_codec<Codec>, Mixin>;
     };
 
-    using type = Transcoder<Buffer, Options, bind<Mixins<self>>::template type...>;
+    using type = Transcoder<Buffer, owner_probe_options<self, Codec>, bind<Mixins<self>>::template type...>;
 };
 
 template <typename Transcoder, typename Codec> using other_overloads_t = typename other_overloads<Transcoder, Codec>::type;
@@ -98,6 +98,9 @@ template <typename Decoder> struct decode_signature {
     using forwarding_result   = status_code;
     using const_header_result = status_code;
 };
+
+template <typename Buffer, typename Self, typename Codec, template <typename> typename... Mixins>
+struct decode_signature<decoder<Buffer, owner_probe_options<Self, Codec>, Mixins...>> : decode_signature<Self> {};
 
 template <typename Self, typename Codec> struct decoder_probe_options : default_options {
     template <typename> using extension = Codec;

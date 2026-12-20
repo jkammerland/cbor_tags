@@ -51,6 +51,10 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     using self_t = encoder<OutputBuffer, Options, Encoders...>;
     using Encoders<self_t>::encode...;
 
+  private:
+    using customization_target = typename detail::customization_target<self_t, Options>::type;
+
+  public:
     using byte_type     = typename OutputBuffer::value_type;
     using size_type     = typename OutputBuffer::size_type;
     using iterator_type = typename detail::iterator_type<OutputBuffer>::type;
@@ -214,7 +218,8 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     }
 
     template <typename T>
-        requires(IsAggregate<T> && !IsClassWithEncodingOverload<self_t, T> && !HasIncompatibleEncodingCustomization<self_t, T>)
+        requires(IsAggregate<T> && !IsClassWithEncodingOverload<customization_target, T> &&
+                 !HasIncompatibleEncodingCustomization<customization_target, T>)
     constexpr void encode(const T &value) {
         const auto fields = to_tuple(value);
 
@@ -231,8 +236,8 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     template <IsUntaggedTuple T> constexpr void encode(const T &value) { aggregate_encode(value); }
 
     template <typename C>
-        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(IsClassWithEncodingOverload<self_t, C>) &&
-                 !HasIncompatibleEncodingCustomization<self_t, C>)
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(IsClassWithEncodingOverload<customization_target, C>) &&
+                 !HasIncompatibleEncodingCustomization<customization_target, C>)
     constexpr void encode(const C &value) {
         constexpr bool has_transcode      = HasTranscodeMethod<self_t, C>;
         constexpr bool has_encode         = HasEncodeMethod<self_t, C>;
@@ -267,7 +272,7 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
     }
 
     template <typename C>
-        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(HasIncompatibleEncodingCustomization<self_t, C>))
+        requires(CBOR_TAGS_DETAIL_CODEC_CONSTRAINT(HasIncompatibleEncodingCustomization<customization_target, C>))
     constexpr void encode(const C &) {
         static_assert(always_false<C>::value,
                       "custom encode/transcode must return a result with has_value() convertible to bool and error() convertible to "
