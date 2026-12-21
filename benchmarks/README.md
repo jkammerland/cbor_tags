@@ -290,7 +290,10 @@ build/resumable-bench/benchmarks/resumable/bench_resumable_allocations
 Each row reports one operation on a `uint32_t` or a vector of 256 integers.
 Ordinary and immediately ready operations use a single span. Suspended
 operations start with half the bytes, then add a second descriptor and resume
-once. The probe checks completion, the encoded bytes and the decoded value.
+once. The `ready-arena` and `suspended-arena` rows repeat the corresponding
+operations with a fixed, 16 KiB monotonic resource for state and codec frames.
+Its null upstream prevents heap fallback. The probe checks completion, the
+encoded bytes and the decoded value.
 
 Counting starts before constructing the factory, descriptors and fresh
 decode destination. It ends after destroying the operation and factory.
@@ -298,7 +301,10 @@ The input value, reference encoding, backing byte buffers and result checks
 are outside the count. The probe counts default-aligned global `new` and
 `new[]` requests on the calling thread, including operation state, coroutine
 frames that allocate, descriptor growth and destination allocations.
-Requested bytes exclude allocator overhead. Direct `malloc` calls, aligned
+The arena rows count the remaining global requests, excluding storage served
+by the arena. See [operation allocation](../doc/resumable.md#allocate-operation-state-and-coroutine-frames)
+for lifetime and exhaustion behavior. Requested bytes exclude allocator overhead.
+Direct `malloc` calls, aligned
 allocation and compiler-elided requests are outside this measurement.
 Record the compiler, standard library and optimization flags with the CSV.
 

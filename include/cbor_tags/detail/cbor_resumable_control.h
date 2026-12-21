@@ -1,11 +1,13 @@
 #pragma once
 
 #include "cbor_tags/cbor.h"
+#include "cbor_tags/detail/cbor_resumable_memory.h"
 
 #include <cassert>
 #include <coroutine>
 #include <exception>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -25,7 +27,7 @@ template <typename T> class [[nodiscard]] resumable {
     struct promise_type;
     using handle_type = std::coroutine_handle<promise_type>;
 
-    struct promise_type {
+    struct promise_type : detail::resumable_frame_storage<T> {
         std::optional<T>        value;
         std::exception_ptr      error;
         std::coroutine_handle<> continuation{std::noop_coroutine()};
@@ -208,6 +210,7 @@ inline status_code resumable_exception_status() noexcept {
  */
 template <typename Context> class [[nodiscard]] resume_operation {
     struct operation_state {
+        std::pmr::memory_resource         *resource;
         resume_control                     control;
         Context                            context;
         resumable<status_code>             work{status_code::success};
@@ -216,22 +219,54 @@ template <typename Context> class [[nodiscard]] resume_operation {
         bool                               finished{};
 
         template <typename... Args>
-        operation_state(typename Context::source_type &source, Args &&...args)
-            : context(source, control), start(resumable_context_access::offset(context)) {
+        operation_state(std::pmr::memory_resource *memory, typename Context::source_type &source, Args &&...args)
+            : resource(memory), context(source, control), start(resumable_context_access::offset(context)) {
             work         = context(std::forward<Args>(args)...);
             control.leaf = resumable_access::handle(work);
         }
     };
 
-    std::unique_ptr<operation_state> state_;
+    struct destroy_state {
+        void operator()(operation_state *state) const noexcept {
+            if (auto *resource = state->resource) {
+                std::destroy_at(state);
+                resource->deallocate(state, sizeof(operation_state), alignof(operation_state));
+            } else {
+                delete state;
+            }
+        }
+    };
+
+    std::unique_ptr<operation_state, destroy_state> state_;
+
+    template <typename... Args>
+    static operation_state *make_state(std::pmr::memory_resource *resource, typename Context::source_type &source, Args &&...args) {
+        // Context construction may itself create a codec task. Nested factories
+        // select their own resource, including the default heap.
+        const resumable_frame_scope scope{resource};
+        if (!resource)
+            return new operation_state(nullptr, source, std::forward<Args>(args)...);
+
+        auto *storage = resource->allocate(sizeof(operation_state), alignof(operation_state));
+        try {
+            return std::construct_at(static_cast<operation_state *>(storage), resource, source, std::forward<Args>(args)...);
+        } catch (...) {
+            resource->deallocate(storage, sizeof(operation_state), alignof(operation_state));
+            throw;
+        }
+    }
 
     static resume_state drive(operation_state &s) {
         if (s.finished || s.control.driving)
             return s.finished ? resume_state::done : Context::waiting_state;
 
         s.control.driving = true;
-        if (auto handle = std::exchange(s.control.leaf, {}))
+
+        // Restore the caller's resource before a waiter can run inline.
+        if (auto handle = std::exchange(s.control.leaf, {})) {
+            const resumable_frame_scope scope{s.resource};
             handle.resume();
+        }
 
         if (s.work.done()) {
             // Reading an output position's offset can throw after the codec
@@ -262,13 +297,18 @@ template <typename Context> class [[nodiscard]] resume_operation {
     }
 
   public:
-    template <typename... Args> resume_operation(typename Context::source_type &source, Args &&...args) {
+    template <typename... Args>
+    resume_operation(typename Context::source_type &source, Args &&...args)
+        : resume_operation(nullptr, source, std::forward<Args>(args)...) {}
+
+    template <typename... Args>
+    resume_operation(std::pmr::memory_resource *resource, typename Context::source_type &source, Args &&...args) {
         // Acquire before constructing a context: an ordinary codec can finish
         // eagerly while the operation state is being constructed.
         source.acquire();
         try {
             source.refresh();
-            state_ = std::make_unique<operation_state>(source, std::forward<Args>(args)...);
+            state_.reset(make_state(resource, source, std::forward<Args>(args)...));
             drive(*state_);
         } catch (...) {
             state_.reset();

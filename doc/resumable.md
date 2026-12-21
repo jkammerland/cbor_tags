@@ -290,6 +290,59 @@ whose bytes are the decoder's input ends the operation with
 For input in several pieces the check covers the piece being read. Keeping the
 destination apart from the other pieces is up to the caller.
 
+## Allocate operation state and coroutine frames
+
+Use `start_with_resource` to supply storage for one operation. For example,
+after receiving a complete message in `wire`, decode its sequence number
+using a fixed buffer for the operation and its codec frames.
+
+```cpp
+#include <cbor_tags/cbor_resumable.h>
+#include <cstddef>
+#include <cstdint>
+#include <memory_resource>
+#include <span>
+
+auto read_sequence(std::span<const std::byte> wire, std::uint32_t &sequence) {
+    std::byte storage[4096];
+    std::pmr::monotonic_buffer_resource arena{storage, sizeof(storage), std::pmr::null_memory_resource()};
+    auto decoder = cbor::tags::make_resumable_decoder(wire);
+    auto operation = decoder.start_with_resource(arena, sequence);
+    if (!operation.done()) {
+        operation.cancel();
+    }
+    return operation.result();
+}
+```
+
+The example cancels an incomplete message because the caller has no more
+input. For streaming input, keep the arena alive across calls to `resume()`.
+The required capacity depends on the compiler, codec and nesting depth.
+With a null upstream, failure to allocate the operation state or initial
+frame throws `std::bad_alloc` and releases the adapter. Exhaustion while
+running the codec ends the operation with `status_code::out_of_memory`.
+
+Both encoder and decoder factories accept `start_with_resource(arena, values...)`.
+Use `make_resumable_validator(source, arena, count, options)` for validation or
+`make_resumable_generator<T>(source, arena)` to use the resource for each
+`next()` request. Ordinary factory calls use the heap.
+
+The operation borrows the resource. Keep it alive until the operation is
+destroyed, including after a move, completion or cancellation. A monotonic
+resource retains storage across requests until released. Destroy all borrowers
+before releasing it. Serialize resource access if the resource requires it.
+
+During context construction and codec execution, new `resumable<status_code>`
+frames on the calling thread use the selected resource. This includes tasks
+created by hooks and callbacks. Keep the resource alive for any such task
+retained separately. A nested factory selects its own resource. Returning to
+the caller or waking an operation waiter restores the surrounding selection.
+
+Application containers, chunk descriptors, other coroutine types and any
+allocations made directly by user code have independent storage policies.
+Selecting a resource for operation state and frames alone cannot bound the
+memory used by a whole message.
+
 ## Borrow decoded strings and items
 
 A resumable decoder can return views into its input instead of copying. Name

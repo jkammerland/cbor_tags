@@ -4,6 +4,8 @@
 #include "cbor_tags/detail/cbor_resumable_decoder.h"
 #include "cbor_tags/detail/cbor_resumable_encoder.h"
 
+#include <memory_resource>
+
 namespace cbor::tags {
 
 namespace detail {
@@ -27,6 +29,11 @@ template <typename Context> struct resumable_factory : resumable_view_types<Cont
     typename Context::source_type &source;
 
     template <typename... T> [[nodiscard]] auto operator()(T &&...values) const { return operation{source, std::forward<T>(values)...}; }
+
+    /** Borrows the resource for operation state and codec frames until destruction. */
+    template <typename... T> [[nodiscard]] auto start_with_resource(std::pmr::memory_resource &resource, T &&...values) const {
+        return operation{&resource, source, std::forward<T>(values)...};
+    }
 };
 
 /**
@@ -47,6 +54,11 @@ template <typename Context> class storage_resumable_factory : public resumable_v
     storage_resumable_factory &operator=(storage_resumable_factory &&)      = delete;
 
     template <typename... T> [[nodiscard]] auto operator()(T &&...values) & { return operation{source_, std::forward<T>(values)...}; }
+
+    /** Borrows the resource for operation state and codec frames until destruction. */
+    template <typename... T> [[nodiscard]] auto start_with_resource(std::pmr::memory_resource &resource, T &&...values) & {
+        return operation{&resource, source_, std::forward<T>(values)...};
+    }
 
     template <typename... T> auto operator()(T &&...) && = delete;
 };
@@ -146,6 +158,14 @@ template <ResumableInputSource Source>
         source, detail::validation_request{.count = count, .options = options}};
 }
 
+/** Borrows the resource for validation state and frames until the operation is destroyed. */
+template <ResumableInputSource Source>
+[[nodiscard]] auto make_resumable_validator(Source &source, std::pmr::memory_resource &resource, std::size_t count = 1,
+                                            validation_options options = {}) {
+    return detail::resume_operation<detail::resumable_validation_context<Source>>{
+        &resource, source, detail::validation_request{.count = count, .options = options}};
+}
+
 /**
  * Decodes a sequence from a borrowed source, keeping one current value and one operation.
  * Each successful decode must consume input. Serialize access to the generator and its source.
@@ -159,11 +179,14 @@ class resumable_generator {
     static_assert(!detail::resumable_context_access::consumes_zero_bytes<context_type, T>(), "Generator values must consume input");
 
     Source                       &source_;
+    std::pmr::memory_resource    *resource_{};
     T                             value_{};
     std::optional<operation_type> operation_;
 
   public:
     explicit resumable_generator(Source &source) : source_(source) {}
+
+    resumable_generator(Source &source, std::pmr::memory_resource &resource) : source_(source), resource_(&resource) {}
 
     resumable_generator(const resumable_generator &)            = delete;
     resumable_generator &operator=(const resumable_generator &) = delete;
@@ -178,7 +201,7 @@ class resumable_generator {
 
         operation_.reset();
         value_ = T{};
-        operation_.emplace(source_, value_);
+        operation_.emplace(resource_, source_, value_);
         return *operation_;
     }
 
@@ -204,5 +227,11 @@ class resumable_generator {
 /** Returns a generator borrowing source. Call next() to start each request. */
 template <typename T, template <typename> typename... Codecs, ResumableInputSource Source> auto make_resumable_generator(Source &source) {
     return resumable_generator<T, Source, default_options, Codecs...>{source};
+}
+
+/** Borrows the resource for every operation started by next(). */
+template <typename T, template <typename> typename... Codecs, ResumableInputSource Source>
+auto make_resumable_generator(Source &source, std::pmr::memory_resource &resource) {
+    return resumable_generator<T, Source, default_options, Codecs...>{source, resource};
 }
 } // namespace cbor::tags

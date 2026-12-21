@@ -1,0 +1,278 @@
+#include "test_util.h"
+
+#include <array>
+#include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_resumable.h>
+#include <cstddef>
+#include <doctest/doctest.h>
+#include <memory_resource>
+#include <new>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+using namespace cbor::tags;
+
+namespace {
+
+// Track each allocation independently of the compiler's choice to elide frames.
+class checked_arena final : public std::pmr::memory_resource {
+    struct request {
+        void       *address{};
+        std::size_t bytes{};
+        std::size_t alignment{};
+    };
+
+    std::array<std::byte, 16384>        storage_;
+    std::pmr::monotonic_buffer_resource arena_{storage_.data(), storage_.size(), std::pmr::null_memory_resource()};
+    std::array<request, 64>             live_{};
+    bool                                valid_{true};
+
+    void *do_allocate(std::size_t bytes, std::size_t alignment) override {
+        if (exhausted || outstanding == live_.size())
+            throw std::bad_alloc{};
+
+        auto *address        = arena_.allocate(bytes, alignment);
+        live_[outstanding++] = {address, bytes, alignment};
+        ++requests;
+        return address;
+    }
+
+    void do_deallocate(void *address, std::size_t bytes, std::size_t alignment) override {
+        for (std::size_t i = 0; i < outstanding; ++i) {
+            if (live_[i].address != address)
+                continue;
+
+            valid_   = valid_ && live_[i].bytes == bytes && live_[i].alignment == alignment;
+            live_[i] = live_[--outstanding];
+            return;
+        }
+        valid_ = false;
+    }
+
+    bool do_is_equal(const std::pmr::memory_resource &other) const noexcept override { return this == &other; }
+
+  public:
+    std::size_t requests{};
+    std::size_t outstanding{};
+    bool        exhausted{};
+
+    bool balanced() const { return valid_ && requests != 0 && outstanding == 0; }
+};
+
+struct fields {
+    int                                   first{};
+    int                                   second{};
+    std::optional<resumable<status_code>> pending{};
+
+    template <typename Context> resumable<status_code> resumable_transcode(Context &context) {
+        const auto status = co_await context(first);
+        if (status != status_code::success)
+            co_return status;
+
+        // Store the task in the caller's object so the nested frame escapes its creator.
+        pending.emplace(context(second));
+        co_return co_await std::move(*pending);
+    }
+};
+
+resumable<status_code> child_task() { co_return status_code::success; }
+
+// Construct a task before the factory invokes the context's call operator.
+template <typename Self> struct eager_codec : codec::decoder_base<Self> {
+    resumable<status_code> pending = child_task();
+};
+
+struct nested_request {
+    checked_arena &outer;
+    checked_arena &inner;
+    int            value{};
+
+    template <typename Context> resumable<status_code> resumable_decode(Context &context) {
+        std::vector<std::byte> bytes;
+        const int              sent = 73;
+        if (!make_encoder(bytes)(sent))
+            co_return status_code::error;
+
+        outer.exhausted    = true;
+        auto       decoder = make_resumable_decoder<eager_codec>(bytes);
+        int        received{};
+        const auto nested = decoder.start_with_resource(inner, received);
+        if (!nested.result() || received != sent)
+            co_return status_code::error;
+
+        outer.exhausted = false;
+        co_return co_await context(value);
+    }
+};
+
+template <typename Factory>
+concept StartsWithResource = requires(Factory &&factory, std::pmr::memory_resource &resource, int &value) {
+    std::forward<Factory>(factory).start_with_resource(resource, value);
+};
+
+using storage         = std::vector<std::byte>;
+using decoder_factory = decltype(make_resumable_decoder(std::declval<storage &>()));
+using encoder_factory = decltype(make_resumable_encoder(std::declval<storage &>()));
+static_assert(StartsWithResource<decoder_factory &> && !StartsWithResource<decoder_factory>);
+static_assert(StartsWithResource<encoder_factory &> && !StartsWithResource<encoder_factory>);
+
+} // namespace
+
+TEST_SUITE("roundtrip/resumable_memory") {
+    TEST_CASE("bounded storage covers ready and suspended codec frames through nested hooks") {
+        fields  sent{17, 1000};
+        storage reference;
+        auto    encode = make_encoder(reference);
+        REQUIRE(encode(sent.first));
+        const auto boundary = reference.size();
+        REQUIRE(encode(sent.second));
+
+        checked_arena arena;
+        storage       wire;
+        wire.reserve(reference.size());
+        auto       output  = make_output_buffer(wire);
+        const auto encoded = [&] {
+            test::detail::allocation_failure_guard guard;
+            auto                                   operation = make_resumable_encoder(output).start_with_resource(arena, sent);
+            return operation.result();
+        }();
+        REQUIRE(encoded);
+        CHECK(wire == reference);
+        CHECK(arena.balanced());
+
+        // Supply the second field after suspension. Even the new child frame must use the arena.
+        storage input;
+        input.reserve(wire.size());
+        auto       decoder = make_resumable_decoder(input);
+        fields     received;
+        const auto decoded = [&] {
+            test::detail::allocation_failure_guard guard;
+            auto                                   operation = decoder.start_with_resource(arena, received);
+            const auto                             split     = wire.begin() + static_cast<std::ptrdiff_t>(boundary);
+            input.insert(input.end(), wire.begin(), split);
+            auto moved = std::move(operation);
+            if (moved.resume() != resume_state::need_input || received.first != sent.first)
+                return false;
+
+            input.insert(input.end(), split, wire.end());
+            return moved.resume() == resume_state::done && moved.result().has_value();
+        }();
+        REQUIRE(decoded);
+        CHECK(received.second == sent.second);
+        CHECK(arena.balanced());
+    }
+
+    TEST_CASE("resource exhaustion before work releases the adapter for a new operation") {
+        storage   wire;
+        const int sent = 93;
+        REQUIRE(make_encoder(wire)(sent));
+
+        auto source  = make_input_source(wire);
+        auto decoder = make_resumable_decoder(source);
+        int  received{};
+        CHECK_THROWS_AS(static_cast<void>(decoder.start_with_resource(*std::pmr::null_memory_resource(), received)), std::bad_alloc);
+
+        checked_arena arena;
+        {
+            auto operation = decoder.start_with_resource(arena, received);
+            REQUIRE(operation.result());
+            CHECK(received == sent);
+        }
+        CHECK(arena.balanced());
+    }
+
+    TEST_CASE("exhaustion in a nested hook ends the operation and releases all frames") {
+        checked_arena arena;
+        storage       input;
+        auto          decoder = make_resumable_decoder(input);
+        fields        received;
+        {
+            auto operation = decoder.start_with_resource(arena, received);
+            REQUIRE_FALSE(operation.done());
+
+            // Completing the first field starts a second child while the arena is full.
+            const int first = 41;
+            REQUIRE(make_encoder(input)(first));
+            arena.exhausted = true;
+            REQUIRE(operation.resume() == resume_state::done);
+            const auto result = operation.result();
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == status_code::out_of_memory);
+            CHECK(received.first == first);
+            CHECK(received.second == 0);
+        }
+        CHECK(arena.balanced());
+    }
+
+    TEST_CASE("move assignment and cancellation release frames through their original resources") {
+        checked_arena left, right;
+        storage       first, second;
+        auto          a = make_resumable_decoder(first);
+        auto          b = make_resumable_decoder(second);
+        fields        x, y;
+        {
+            auto current = a.start_with_resource(left, x);
+            auto next    = b.start_with_resource(right, y);
+            REQUIRE_FALSE(current.done());
+            REQUIRE_FALSE(next.done());
+
+            current = std::move(next);
+            CHECK(left.balanced());
+            REQUIRE(right.outstanding > 0);
+            current.cancel();
+            REQUIRE(current.done());
+            REQUIRE_FALSE(current.result());
+            CHECK(current.result().error() == status_code::cancelled);
+            CHECK(right.outstanding == 1);
+        }
+        CHECK(right.balanced());
+    }
+
+    TEST_CASE("nested operation construction selects its own resource before constructing codecs") {
+        checked_arena  outer, inner;
+        nested_request request{outer, inner};
+        storage        bytes;
+        const int      sent = 64;
+        REQUIRE(make_encoder(bytes)(sent));
+
+        auto decoder = make_resumable_decoder(bytes);
+        {
+            auto operation = decoder.start_with_resource(outer, request);
+            REQUIRE(operation.result());
+            CHECK(request.value == sent);
+        }
+        CHECK(outer.balanced());
+        CHECK(inner.balanced());
+    }
+
+    TEST_CASE("validation and successive generator requests use the supplied resource") {
+        storage   wire;
+        const int first = 7, second = 12;
+        REQUIRE(make_encoder(wire)(first, second));
+
+        checked_arena arena;
+        auto          source = make_input_source(wire);
+        {
+            auto validator = make_resumable_validator(source, arena, 2);
+            REQUIRE(validator.result());
+        }
+        CHECK(arena.balanced());
+
+        const auto before = arena.requests;
+        auto       input  = make_input_source(wire);
+        {
+            auto generator = make_resumable_generator<int>(input, arena);
+            REQUIRE(generator.next().result());
+            CHECK(generator.value() == first);
+            CHECK(arena.requests > before);
+
+            const auto previous = arena.requests;
+            REQUIRE(generator.next().result());
+            CHECK(generator.value() == second);
+            CHECK(arena.requests > previous);
+        }
+        CHECK(arena.balanced());
+    }
+}

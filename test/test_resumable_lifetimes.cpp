@@ -9,6 +9,7 @@
 #include <functional>
 #include <iterator>
 #include <list>
+#include <memory_resource>
 #include <new>
 #include <optional>
 #include <ranges>
@@ -208,6 +209,37 @@ template <typename Context> resumable<status_code> resumable_decode(Context &con
 } // namespace
 
 TEST_SUITE("roundtrip/resumable_lifetimes") {
+    TEST_CASE("an inline waiter can release the arena before creating another task") {
+        std::byte                                          buffer[8192];
+        std::optional<std::pmr::monotonic_buffer_resource> arena{std::in_place, buffer, sizeof(buffer), std::pmr::null_memory_resource()};
+        std::vector<std::byte>                             input;
+        auto                                               decoder = make_resumable_decoder(input);
+        int                                                value{};
+        auto                                               current = std::optional{decoder.start_with_resource(*arena, value)};
+        REQUIRE_FALSE(current->done());
+
+        std::optional<operation_result>       result;
+        std::optional<resumable<status_code>> task;
+        auto                                  waiter = await_result(*current, result, [&] {
+            current.reset();
+
+            // Replace the retired arena with one that rejects every allocation.
+            arena.emplace(std::pmr::null_memory_resource());
+            task.emplace([]() -> resumable<status_code> { co_return status_code::success; }());
+        });
+
+        const int sent = 37;
+        REQUIRE(make_encoder(input)(sent));
+        CHECK(current->resume() == resume_state::done);
+        REQUIRE(waiter.done());
+        waiter.rethrow();
+        REQUIRE(result.has_value());
+        CHECK(*result);
+        CHECK(value == sent);
+        CHECK_FALSE(current);
+        CHECK(task.has_value());
+    }
+
     TEST_CASE("assignment cancels the displaced operation while the waiter can transfer or destroy its replacement") {
         std::vector<std::byte>          first, second;
         throwing_position_input         original{first}, replacement{second};
