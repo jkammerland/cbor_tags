@@ -2,6 +2,7 @@
 
 #include "cbor_tags/cbor_detail.h"
 #include "cbor_tags/cbor_resumable_source.h"
+#include "cbor_tags/detail/cbor_attributes.h"
 #include "cbor_tags/detail/cbor_encode_error.h"
 
 #include <algorithm>
@@ -157,7 +158,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
 
             // Sized chunks detect growth from their offset. Only unsized
             // chunks need the boundary observed when they became exhausted.
-            [[no_unique_address]] std::conditional_t<sized, no_boundary, std::optional<inner_iterator>> boundary;
+            CBOR_TAGS_DETAIL_NO_UNIQUE_ADDRESS std::conditional_t<sized, no_boundary, std::optional<inner_iterator>> boundary;
         };
 
         using inner_bookmark = std::conditional_t<indexed_byte, indexed_bookmark, node_bookmark>;
