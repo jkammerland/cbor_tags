@@ -39,6 +39,13 @@ concept TypedArrayAfterAppendableRange = requires(R &range, std::ranges::range_v
 template <typename R>
 concept TypedArrayAppendableRange = TypedArrayBackAppendableRange<R> || TypedArrayAfterAppendableRange<R>;
 
+// Select a count overload exactly. Implicit narrowing and initializer-list
+// overloads can otherwise leave fewer live elements than a bulk write expects.
+template <typename R>
+concept TypedArrayCountResizableRange = std::ranges::contiguous_range<R> && requires {
+    static_cast<void (std::remove_cvref_t<R>::*)(std::size_t)>(&std::remove_cvref_t<R>::resize);
+};
+
 template <typename R>
 concept TypedArrayDestinationRange = TypedArrayWritableRange<R>;
 
@@ -92,11 +99,13 @@ template <rfc8746::typed_array_byte_order ByteOrder, typename Decoder, TypedArra
     }
 
     // A complete contiguous input can be copied straight into existing storage.
-    constexpr bool resize_contiguous = std::ranges::contiguous_range<R> && requires { range.resize(std::size_t{}); };
+    constexpr bool resize_contiguous = TypedArrayCountResizableRange<R>;
     if constexpr (IsContiguous<typename Decoder::input_buffer_type> && std::ranges::contiguous_range<R> &&
                   (!TypedArrayAppendableRange<R> || resize_contiguous)) {
         if constexpr (TypedArrayAppendableRange<R>) {
             range.resize(static_cast<std::size_t>(count));
+            if (typed_array_range_size(range) != count)
+                return status_code::unexpected_group_size;
         }
         return consume_extension_bstring_payload(dec, byte_count, [&](auto &&payload) {
             if (byte_count == 0U) {
