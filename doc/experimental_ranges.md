@@ -374,39 +374,43 @@ only for contiguous input. Keep the original input alive and unchanged. See
 
 ## Lazy Tag Scanning
 
-Lazy tag scanning is the part that is actually lazy about decoding payloads.
+Use `find_tags` from `<cbor_tags/cbor_lazy_tags.h>` to locate tagged items
+without decoding unrelated values into C++ objects. Each match borrows the
+encoded item inside its tag, including the item's own header. Keep the input
+alive and unchanged while using a match or its payload decoder.
 
-`find_tags` scans nested CBOR structure and returns matches for the requested
-tag numbers. It does not decode unrelated payloads into C++ objects. You
-decode a matched payload only when you ask for it.
+For example, given `100([7, 8])`, the payload starts at the array header.
+Each call on the decoder returned by `match.make_decoder()` starts there.
+Pass the header and both fields in **one call** to read them in sequence.
 
 ```cpp
-auto matches = find_tags<100, 200>(buffer);
+std::vector<std::byte> buffer;
+if (!make_encoder(buffer)(static_tag<100>{}, wrap_as_array{7, 8})) return 1;
 
+auto matches = find_tags<100>(buffer);
+bool found = false;
 for (const auto& match : matches) {
-    if (match.tag() != 100) {
-        continue;
-    }
-
-    MyPayload payload{};
-    if (!match.decode(payload)) return 1;
+    auto read = match.make_decoder();
+    int first{}, second{};
+    if (!read(as_array{2}, first, second)) return 2;
+    if (first != 7 || second != 8) return 3;
+    found = true;
 }
-
-if (matches.failed()) {
-    auto status = matches.status();
-}
+if (matches.failed()) return 4;
+if (!found) return 5;
 ```
 
-Scanning is incremental, not whole-buffer validation. `failed()` reports only
-work the iterator has already performed, so advance through `matches.end()`
-before treating its status as the result for the complete input segment. If a
-caller stops after the first match, malformed or deeply nested trailing data
-has not been scanned yet. The current scanner permits at most 256
-simultaneously open array, map, or tag frames. It returns `status_code::size_limit_exceeded`
-when scanning or locating a matched payload boundary would require another
-frame; that payload scan shares the same frame budget. This is a
-scanner-specific terminal limit, not a core decoder rollback or resumability
-guarantee.
+For a single destination, use `match.decode(value)`. Select optional codecs
+with `match.decode<Codec...>(value)` or `match.make_decoder<Codec...>()`.
+
+Scanning is incremental. `matches.status()` covers only the input visited so
+far. Iterate to the end and check `matches.failed()` to detect scan errors
+after the last match. A failure decoding a payload is reported separately
+by the decode call.
+
+The scanner permits up to 256 simultaneously open array, map and tag frames.
+It returns `status_code::size_limit_exceeded` if it needs another frame.
+Locating the end of a matched payload uses the same frame budget.
 
 Runtime filters are also supported:
 

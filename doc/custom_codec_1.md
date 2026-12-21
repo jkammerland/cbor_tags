@@ -1,25 +1,12 @@
-# Custom Codec 1
+# Schema-bound tagged byte strings (`codec::custom_1`)
 
-`codec::custom_1` is an opt-in codec for cases where both sides already
-share the C++ schema and do not need normal self-describing CBOR fields inside
-the tagged payload.
+Use `codec::custom_1` when the sender and receiver share a C++ schema.
+The tag identifies the schema. A generic CBOR decoder sees a tag around a
+definite-length byte string, written as `#6.<tag>(bstr)` in CDDL. To recover
+individual fields from those bytes, the receiver needs the schema.
 
-The outer value is still CBOR:
-
-```text
-#6.<tag>(bstr)
-```
-
-The byte-string payload is a schema-bound format. It is not standalone CBOR, and
-a generic CBOR decoder can only see the tag and opaque definite-length byte
-string.
-
-Use the normal CBOR codec when data should remain self-describing. Use this
-codec when the tag identifies the schema and generic field inspection is not
-required.
-
-> [!TIP]
-> You may implement any codec in a similar way by making your own extension
+For a type whose fields should remain visible to a generic CBOR decoder,
+use ordinary CBOR or define an [application codec](codec_extensions.md#codec-mixins).
 
 ## Usage
 
@@ -41,23 +28,25 @@ struct Message {
     std::string   label;
 };
 
-std::vector<std::byte> out;
-
 using namespace cbor::tags;
 namespace cc1 = cbor::tags::custom_1;
 
-Message message{.id = 7, .label = "ready"};
-auto enc = make_encoder<codec::custom_1>(out);
-auto encode_result = enc(cc1::as_ref(message));
+int main() {
+    Message message{.id = 7, .label = "ready"};
+    std::vector<std::byte> out;
+    auto enc = make_encoder<codec::custom_1>(out);
+    if (!enc(cc1::as_ref(message))) return 1;
 
-Message decoded{};
-auto dec = make_decoder<codec::custom_1>(out);
-auto decode_result = dec(cc1::as_ref(decoded));
+    Message decoded{};
+    auto dec = make_decoder<codec::custom_1>(out);
+    if (!dec(cc1::as_ref(decoded))) return 2;
+    return decoded.id == message.id && decoded.label == message.label ? 0 : 3;
+}
 ```
 
-`as_ref(value)` requires the type to provide a CBOR tag, using the same tag
-mechanisms as normal tagged values. If the tag should be supplied at the call
-site, pass it explicitly:
+`as_ref(value)` uses the tag declared by the type. To supply the tag at
+the call site, pass it as the first argument to `as_ref`. For example,
+the encoding step above can also use this form.
 
 ```cpp
 if (!enc(cc1::as_ref(static_tag<1001>{}, message))) return 1;
@@ -65,45 +54,35 @@ if (!enc(cc1::as_ref(static_tag<1001>{}, message))) return 1;
 
 ## Lazy Tag Payloads
 
-`find_tags` matches the outer CBOR tag and exposes only the tag payload. For
-`codec::custom_1` values, that payload is the definite-length byte string, not the
-whole `#6.<tag>(bstr)` envelope. Decode it with `as_payload`.
-The payload decoder object also accepts the wrapper directly, so either form can
-decode the current match:
+Use `as_ref` to decode a complete tagged item. With
+[lazy tag scanning](experimental_ranges.md#lazy-tag-scanning), the match
+already identifies the outer tag. Use `as_payload` to read the byte string
+starting at its header.
+
+For example, replace the decoding step in `main` with this check for the
+single message. Each call on `read` starts at the same byte-string header.
 
 ```cpp
 auto matches = find_tags<1001>(out);
-auto it      = matches.begin();
+auto it = matches.begin();
+if (it == matches.end()) return matches.failed() ? 2 : 3;
 
-if (it != matches.end()) {
-    Message decoded_from_match{};
-    auto    payload_ref = cc1::as_payload(decoded_from_match);
-    auto    ok          = it->decode<codec::custom_1>(payload_ref);
-}
+Message decoded{};
+auto read = it->make_decoder<codec::custom_1>();
+if (!read(cc1::as_payload(decoded))) return 4;
+if (decoded.id != message.id || decoded.label != message.label) return 5;
 
-if (it != matches.end()) {
-    Message decoded_from_payload{};
-    auto    payload_decoder = it->make_decoder<codec::custom_1>();
-    auto    ok = payload_decoder(cc1::as_payload(decoded_from_payload));
-}
-
-// Exhaust the scanner before using failed() for the complete input segment.
-for (; it != matches.end(); ++it) {}
-
-if (matches.failed()) {
-    auto status = matches.status();
-}
+++it;
+return it == matches.end() && !matches.failed() ? 0 : 6;
 ```
 
-`find_tags` scans incrementally. Advance to `matches.end()` before treating
-`failed()` as the status for the complete input segment; stopping after the
-first match leaves later malformed or deeply nested data unscanned. Its current
-fixed nesting boundary and terminal scanner contract are documented under
-[Lazy Tag Scanning](experimental_ranges.md#lazy-tag-scanning).
+To decode directly through the match, replace the two lines that create and
+call `read` with a named wrapper.
 
-Use `as_ref(...)` for full buffers that still contain the outer tag. Use
-`as_payload(...)` only when the decoder starts at the tag payload bstr,
-as lazy tag matches do.
+```cpp
+auto payload = cc1::as_payload(decoded);
+if (!it->decode<codec::custom_1>(payload)) return 4;
+```
 
 ## Payload Rules
 
@@ -155,22 +134,10 @@ before decoding.
 
 ## Segmented Encoding
 
-`codec::custom_1` has to know the byte-string payload length before it can write
-the payload header. The encoder now writes the payload once into scratch storage,
-computes that size, then writes the outer tag and byte-string headers before
-replaying the payload.
-
-The normal user-facing API stays the same:
-
-```cpp
-std::vector<std::byte> out;
-auto enc = make_encoder<codec::custom_1>(out);
-
-if (!enc(cc1::as_ref(static_tag<1001>{}, message))) return 1;
-```
-
-Using `byte_segments` as the output buffer lets callers write the separate byte
-segments without first combining them into one buffer:
+The byte-string header must include the payload length. `codec::custom_1`
+encodes the source in one pass into scratch storage, measures the result,
+then writes the tag, byte-string header and payload. Use `byte_segments`
+to send the result without first combining the segments into one buffer.
 
 ```cpp
 #include <cbor_tags/cbor_segments.h>
@@ -194,14 +161,9 @@ for (const auto& segment : segments) {
 }
 ```
 
-The wire format is unchanged. For input ranges that the codec already accepts,
-encoding now performs one payload pass instead of walking once for sizing and
-again for writing.
-
-The normal encoder keeps segment storage owned by the output, so it is safe to
-use after the source object goes out of scope. When the source object is known
-to outlive the I/O operation, use `encode_borrowed_segments(...)` to let
-contiguous payload fields become borrowed segments:
+The ordinary encoder gives the output ownership of the segments. If the
+source storage stays alive and unchanged through the I/O operation, use
+`encode_borrowed_segments(...)` to borrow contiguous payload fields.
 
 ```cpp
 std::vector<float> samples = load_samples();

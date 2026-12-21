@@ -617,23 +617,23 @@ add_dynamic_bounded_size_compile_fail_test(
 add_custom_codec_1_compile_fail_test(
   custom_codec_1_zero_width_dynamic_range_compile_fails
   custom_codec_1_zero_width_dynamic_range_compile_fail.cc
-  "custom_codec_1 dynamically sized ranges cannot contain zero-width values")
+  "codec::custom_1 dynamically sized ranges cannot contain zero-width values")
 add_custom_codec_1_compile_fail_test(
   custom_codec_1_zero_width_dynamic_array_compile_fails
   custom_codec_1_zero_width_dynamic_array_compile_fail.cc
-  "custom_codec_1 dynamically sized ranges cannot contain zero-width values")
+  "codec::custom_1 dynamically sized ranges cannot contain zero-width values")
 add_custom_codec_1_compile_fail_test(
   custom_codec_1_zero_width_dynamic_range_decode_compile_fails
   custom_codec_1_zero_width_dynamic_range_decode_compile_fail.cc
-  "custom_codec_1 dynamically sized ranges cannot contain zero-width values")
+  "codec::custom_1 dynamically sized ranges cannot contain zero-width values")
 add_custom_codec_1_compile_fail_test(
   custom_codec_1_zero_width_dynamic_span_compile_fails
   custom_codec_1_zero_width_dynamic_span_compile_fail.cc
-  "custom_codec_1 dynamically sized ranges cannot contain zero-width values")
+  "codec::custom_1 dynamically sized ranges cannot contain zero-width values")
 add_custom_codec_1_compile_fail_test(
   custom_codec_1_zero_width_dynamic_map_compile_fails
   custom_codec_1_zero_width_dynamic_map_compile_fail.cc
-  "custom_codec_1 dynamically sized maps cannot contain zero-width entries")
+  "codec::custom_1 dynamically sized maps cannot contain zero-width entries")
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
   add_dynamic_bounded_size_compile_fail_test(

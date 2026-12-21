@@ -255,7 +255,7 @@ template <typename T> constexpr std::uint64_t tag_to_uint64(const T &tag) {
     } else if constexpr (std::is_integral_v<type> && std::is_unsigned_v<type>) {
         return static_cast<std::uint64_t>(tag);
     } else {
-        static_assert(dependent_false<T>::value, "custom_codec_1 requires an unsigned CBOR tag");
+        static_assert(dependent_false<T>::value, "codec::custom_1 requires an unsigned CBOR tag");
     }
 }
 
@@ -483,7 +483,7 @@ template <typename Writer, typename T> constexpr void encode_scalar(Writer &writ
         writer.write_byte(static_cast<std::byte>(value.value));
     } else if constexpr (std::is_same_v<type, std::nullptr_t>) {
     } else {
-        static_assert(dependent_false<T>::value, "unsupported custom_codec_1 scalar type");
+        static_assert(dependent_false<T>::value, "unsupported codec::custom_1 scalar type");
     }
 }
 
@@ -566,7 +566,7 @@ template <typename T> constexpr status_code decode_scalar(span_reader &reader, T
         value = nullptr;
         return status_code::success;
     } else {
-        static_assert(dependent_false<T>::value, "unsupported custom_codec_1 scalar type");
+        static_assert(dependent_false<T>::value, "unsupported codec::custom_1 scalar type");
     }
 }
 
@@ -771,7 +771,7 @@ constexpr status_code decode_variant_alternative(std::uint64_t index, span_reade
                     return alternative_type{variant_get<I>(value)};
                 } else {
                     static_assert(dependent_false<alternative_type>::value,
-                                  "custom_codec_1 variant alternatives must be default-initializable or copy-constructible");
+                                  "codec::custom_1 variant alternatives must be default-initializable or copy-constructible");
                 }
             };
             if constexpr (!std::default_initializable<alternative_type>) {
@@ -802,7 +802,7 @@ template <IsVariant Variant> constexpr status_code decode_variant(span_reader &r
 
 template <typename Writer, typename T> constexpr void encode_map(Writer &writer, const T &value) {
     static_assert(!(has_zero_width_compact_encoding_v<typename T::key_type> && has_zero_width_compact_encoding_v<typename T::mapped_type>),
-                  "custom_codec_1 dynamically sized maps cannot contain zero-width entries; use a fixed-size std::array or tuple instead");
+                  "codec::custom_1 dynamically sized maps cannot contain zero-width entries. Use a fixed-size std::array or tuple instead");
     write_varuint(writer, static_cast<std::uint64_t>(std::ranges::size(value)));
     for (const auto &entry : value) {
         encode_value(writer, pair_first(entry));
@@ -812,7 +812,7 @@ template <typename Writer, typename T> constexpr void encode_map(Writer &writer,
 
 template <typename T> constexpr status_code decode_map(span_reader &reader, T &value) {
     static_assert(!(has_zero_width_compact_encoding_v<typename T::key_type> && has_zero_width_compact_encoding_v<typename T::mapped_type>),
-                  "custom_codec_1 dynamically sized maps cannot contain zero-width entries; use a fixed-size std::array or tuple instead");
+                  "codec::custom_1 dynamically sized maps cannot contain zero-width entries. Use a fixed-size std::array or tuple instead");
     std::uint64_t length{};
     auto          status = read_varuint(reader, length);
     if (status != status_code::success) {
@@ -845,9 +845,9 @@ template <typename T> constexpr status_code decode_map(span_reader &reader, T &v
 template <typename Writer, typename T> constexpr void encode_range(Writer &writer, const T &value) {
     using type = std::remove_cvref_t<T>;
     if constexpr (!is_fixed_cardinality_range_v<type>) {
-        static_assert(
-            !has_zero_width_compact_encoding_v<std::ranges::range_value_t<T>>,
-            "custom_codec_1 dynamically sized ranges cannot contain zero-width values; use std::array or a fixed-extent std::span instead");
+        static_assert(!has_zero_width_compact_encoding_v<std::ranges::range_value_t<T>>,
+                      "codec::custom_1 dynamically sized ranges cannot contain zero-width values. Use std::array or a fixed-extent "
+                      "std::span instead");
     }
     if constexpr (std::ranges::sized_range<const T>) {
         write_varuint(writer, static_cast<std::uint64_t>(std::ranges::size(value)));
@@ -947,9 +947,9 @@ template <typename T> constexpr status_code decode_resizable_bulk_range(span_rea
 template <typename T> constexpr status_code decode_range(span_reader &reader, T &value) {
     using type = std::remove_cvref_t<T>;
     if constexpr (!is_fixed_cardinality_range_v<type>) {
-        static_assert(
-            !has_zero_width_compact_encoding_v<std::ranges::range_value_t<T>>,
-            "custom_codec_1 dynamically sized ranges cannot contain zero-width values; use std::array or a fixed-extent std::span instead");
+        static_assert(!has_zero_width_compact_encoding_v<std::ranges::range_value_t<T>>,
+                      "codec::custom_1 dynamically sized ranges cannot contain zero-width values. Use std::array or a fixed-extent "
+                      "std::span instead");
     }
     std::uint64_t length{};
     auto          status = read_varuint(reader, length);
@@ -1045,7 +1045,7 @@ template <typename Writer, typename T> constexpr void encode_value(Writer &write
     } else if constexpr (std::is_aggregate_v<type>) {
         encode_aggregate(writer, value);
     } else {
-        static_assert(dependent_false<T>::value, "unsupported custom_codec_1 type");
+        static_assert(dependent_false<T>::value, "unsupported codec::custom_1 type");
     }
 }
 
@@ -1075,7 +1075,7 @@ template <typename T> constexpr status_code decode_value(span_reader &reader, T 
     } else if constexpr (std::is_aggregate_v<type>) {
         return decode_aggregate(reader, value);
     } else {
-        static_assert(dependent_false<T>::value, "unsupported custom_codec_1 type");
+        static_assert(dependent_false<T>::value, "unsupported codec::custom_1 type");
     }
 }
 
