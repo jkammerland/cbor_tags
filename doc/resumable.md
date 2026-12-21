@@ -317,7 +317,11 @@ auto read_sequence(std::span<const std::byte> wire, std::uint32_t &sequence) {
 
 The example cancels an incomplete message because the caller has no more
 input. For streaming input, keep the arena alive across calls to `resume()`.
-The required capacity depends on the compiler, codec and nesting depth.
+The required capacity depends on the compiler, codec, nesting depth and
+cumulative frame allocations within one request. A long sequence of shallow
+values can exhaust a fixed monotonic arena. A generator retains its completed
+operation until the next `next()` call, so do not release the arena between
+requests while the generator is alive.
 With a null upstream, failure to allocate the operation state or initial
 frame throws `std::bad_alloc` and releases the adapter. Exhaustion while
 running the codec ends the operation with `status_code::out_of_memory`.
@@ -337,6 +341,14 @@ frames on the calling thread use the selected resource. This includes tasks
 created by hooks and callbacks. Keep the resource alive for any such task
 retained separately. A nested factory selects its own resource. Returning to
 the caller or waking an operation waiter restores the surrounding selection.
+
+On a compiler that passes an aligned coroutine allocation request, the frame
+allocator honors it for suspended over-aligned locals. A compiler that supplies
+only the frame size cannot communicate a local's extended alignment. The
+allocator can then guarantee only the platform's default new alignment. With
+Clang, enable `-fcoro-aligned-allocation` for translation units that suspend
+over-aligned values. Test that behavior with the target compiler before using
+those values in production.
 
 Application containers, chunk descriptors, other coroutine types and any
 allocations made directly by user code have independent storage policies.

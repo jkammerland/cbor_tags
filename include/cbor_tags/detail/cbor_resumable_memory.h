@@ -2,6 +2,7 @@
 
 #include "cbor_tags/cbor.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -34,37 +35,57 @@ template <typename T> struct resumable_frame_storage {};
 template <> struct resumable_frame_storage<status_code> {
   private:
     // The promise is already gone at deallocation, possibly on another thread.
-    struct alignas(__STDCPP_DEFAULT_NEW_ALIGNMENT__) header {
+    struct header {
         std::pmr::memory_resource *resource;
+        void                      *allocation;
         std::size_t                bytes;
     };
 
+    static void *allocate(std::size_t size, std::align_val_t requested_alignment) {
+        const auto alignment =
+            std::max({static_cast<std::size_t>(requested_alignment), alignof(header), std::size_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__}});
+        const auto padding = alignment - 1U;
+        if (padding > std::numeric_limits<std::size_t>::max() - sizeof(header) ||
+            size > std::numeric_limits<std::size_t>::max() - sizeof(header) - padding)
+            throw std::bad_alloc{};
+
+        const auto bytes    = sizeof(header) + padding + size;
+        auto      *resource = resumable_frame_scope::current();
+        auto      *storage  = resource ? resource->allocate(bytes, alignof(header)) : ::operator new(bytes);
+        void      *frame    = static_cast<std::byte *>(storage) + sizeof(header);
+        auto       space    = size + padding;
+        std::align(alignment, size, frame, space);
+        std::construct_at(reinterpret_cast<header *>(static_cast<std::byte *>(frame) - sizeof(header)),
+                          header{.resource = resource, .allocation = storage, .bytes = bytes});
+        return frame;
+    }
+
   public:
-    // Keep the pair out of line on GCC. Inlining only one side makes GCC
-    // diagnose a mismatch between the promise and global operators.
+    // Keep the allocation pair out of line on GCC. Inlining one side alone
+    // makes GCC diagnose a mismatch with the underlying global operators.
 #if defined(__GNUC__) && !defined(__clang__)
     [[gnu::noinline]]
 #endif
     static void *operator new(std::size_t size) {
-        if (size > std::numeric_limits<std::size_t>::max() - sizeof(header))
-            throw std::bad_alloc{};
+        return allocate(size, std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__});
+    }
 
-        const auto bytes      = size + sizeof(header);
-        auto      *resource   = resumable_frame_scope::current();
-        auto      *storage    = resource ? resource->allocate(bytes, alignof(header)) : ::operator new(bytes);
-        auto      *allocation = std::construct_at(static_cast<header *>(storage), header{.resource = resource, .bytes = bytes});
-        return allocation + 1;
+#if defined(__GNUC__) && !defined(__clang__)
+    [[gnu::noinline]]
+#endif
+    static void *operator new(std::size_t size, std::align_val_t alignment) {
+        return allocate(size, alignment);
     }
 
 #if defined(__GNUC__) && !defined(__clang__)
     [[gnu::noinline]]
 #endif
     static void operator delete(void *frame) noexcept {
-        auto *allocation = static_cast<header *>(frame) - 1;
+        auto *allocation = std::launder(reinterpret_cast<header *>(static_cast<std::byte *>(frame) - sizeof(header)));
         if (auto *resource = allocation->resource)
-            resource->deallocate(allocation, allocation->bytes, alignof(header));
+            resource->deallocate(allocation->allocation, allocation->bytes, alignof(header));
         else
-            ::operator delete(allocation);
+            ::operator delete(allocation->allocation);
     }
 };
 } // namespace cbor::tags::detail

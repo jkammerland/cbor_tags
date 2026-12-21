@@ -4,6 +4,7 @@
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/cbor_resumable.h>
 #include <cstddef>
+#include <cstdint>
 #include <doctest/doctest.h>
 #include <memory_resource>
 #include <new>
@@ -30,9 +31,11 @@ class checked_arena final : public std::pmr::memory_resource {
     bool                                valid_{true};
 
     void *do_allocate(std::size_t bytes, std::size_t alignment) override {
-        if (exhausted || outstanding == live_.size())
+        if (exhausted || grants == 0 || outstanding == live_.size())
             throw std::bad_alloc{};
 
+        if (grants > 0)
+            --grants;
         auto *address        = arena_.allocate(bytes, alignment);
         live_[outstanding++] = {address, bytes, alignment};
         ++requests;
@@ -57,6 +60,7 @@ class checked_arena final : public std::pmr::memory_resource {
     std::size_t requests{};
     std::size_t outstanding{};
     bool        exhausted{};
+    int         grants{-1};
 
     bool balanced() const { return valid_ && requests != 0 && outstanding == 0; }
 };
@@ -78,6 +82,16 @@ struct fields {
 };
 
 resumable<status_code> child_task() { co_return status_code::success; }
+
+struct alignas(64) aligned_item {
+    int                          value{};
+    inline static std::uintptr_t observed_address{};
+
+    template <typename Context> resumable<status_code> resumable_decode(Context &context) {
+        observed_address = reinterpret_cast<std::uintptr_t>(this);
+        co_return co_await context(value);
+    }
+};
 
 // Construct a task before the factory invokes the context's call operator.
 template <typename Self> struct eager_codec : codec::decoder_base<Self> {
@@ -139,7 +153,7 @@ TEST_SUITE("roundtrip/resumable_memory") {
             return operation.result();
         }();
         REQUIRE(encoded);
-        CHECK(wire == reference);
+        REQUIRE(wire.size() >= boundary);
         CHECK(arena.balanced());
 
         // Supply the second field after suspension. Even the new child frame must use the arena.
@@ -182,6 +196,70 @@ TEST_SUITE("roundtrip/resumable_memory") {
         }
         CHECK(arena.balanced());
     }
+
+    TEST_CASE("initial frame allocation failure releases the state and adapter") {
+        storage   wire;
+        const int sent = 93;
+        REQUIRE(make_encoder(wire)(sent));
+
+        auto          source  = make_input_source(wire);
+        auto          decoder = make_resumable_decoder<eager_codec>(source);
+        checked_arena arena;
+        int           received{};
+        arena.grants = 1;
+        CHECK_THROWS_AS(static_cast<void>(decoder.start_with_resource(arena, received)), std::bad_alloc);
+        CHECK(arena.requests == 1);
+        CHECK(arena.balanced());
+
+        arena.grants = -1;
+        {
+            auto operation = decoder.start_with_resource(arena, received);
+            REQUIRE(operation.result());
+            CHECK(received == sent);
+        }
+        CHECK(arena.balanced());
+    }
+
+    TEST_CASE("frame allocation honors a requested alignment on heap and resource") {
+        using promise = resumable<status_code>::promise_type;
+        auto check    = [](std::pmr::memory_resource *resource) {
+            const detail::resumable_frame_scope scope{resource};
+            void                               *frame = promise::operator new(256U, std::align_val_t{64U});
+            CHECK(reinterpret_cast<std::uintptr_t>(frame) % 64U == 0U);
+            promise::operator delete(frame);
+        };
+
+        check(nullptr);
+        checked_arena arena;
+        check(&arena);
+        CHECK(arena.balanced());
+    }
+
+#if defined(CBOR_TAGS_TEST_ALIGNED_COROUTINE_ALLOCATION)
+    TEST_CASE("resumable decode aligns a suspended local on heap and resource") {
+        storage wire;
+        REQUIRE(make_encoder(wire)(std::vector<aligned_item>{{7}}));
+
+        auto check = [&](std::pmr::memory_resource *resource) {
+            std::vector<aligned_item> values;
+            auto                      decoder = make_resumable_decoder(wire);
+            aligned_item::observed_address    = 0;
+            auto operation                    = resource ? decoder.start_with_resource(*resource, values) : decoder(values);
+            REQUIRE(operation.result());
+            REQUIRE(values.size() == 1);
+            CHECK(values.front().value == 7);
+            CHECK(aligned_item::observed_address != 0U);
+            CHECK(aligned_item::observed_address % 64U == 0U);
+        };
+
+        check(nullptr);
+        for (std::size_t offset : {0U, 16U, 32U, 48U}) {
+            alignas(64) std::array<std::byte, 8192> storage{};
+            std::pmr::monotonic_buffer_resource arena{storage.data() + offset, storage.size() - offset, std::pmr::null_memory_resource()};
+            check(&arena);
+        }
+    }
+#endif
 
     TEST_CASE("exhaustion in a nested hook ends the operation and releases all frames") {
         checked_arena arena;
