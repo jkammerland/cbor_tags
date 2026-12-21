@@ -40,6 +40,11 @@ template <> struct resumable_frame_storage<status_code> {
     };
 
   public:
+    // Keep the pair out of line on GCC. Inlining only one side makes GCC
+    // diagnose a mismatch between the promise and global operators.
+#if defined(__GNUC__) && !defined(__clang__)
+    [[gnu::noinline]]
+#endif
     static void *operator new(std::size_t size) {
         if (size > std::numeric_limits<std::size_t>::max() - sizeof(header))
             throw std::bad_alloc{};
@@ -51,6 +56,9 @@ template <> struct resumable_frame_storage<status_code> {
         return allocation + 1;
     }
 
+#if defined(__GNUC__) && !defined(__clang__)
+    [[gnu::noinline]]
+#endif
     static void operator delete(void *frame) noexcept {
         auto *allocation = static_cast<header *>(frame) - 1;
         if (auto *resource = allocation->resource)
