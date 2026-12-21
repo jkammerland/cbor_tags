@@ -1539,7 +1539,13 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
 
     // Borrow through the working cursor and publish the source position only
     // after the shared scalar loop has finished.
-    template <typename T> status_code leaf_elements(T &value, appender<T> &append, std::uint64_t &remaining) {
+    template <typename T>
+#if defined(__GNUC__) && !defined(__clang__)
+    // Inlining this loop into the coroutine can make GCC emit a separate
+    // decoder call for every integer in the contiguous window.
+    [[gnu::noinline]]
+#endif
+    status_code leaf_elements(T &value, appender<T> &append, std::uint64_t &remaining) {
         while (remaining != 0) {
             const auto window = resumable_source_access::borrow_window(source_, decoder_.reader_.position_);
             if (!window)
