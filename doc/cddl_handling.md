@@ -528,8 +528,10 @@ Include `cbor_tags/codec/shared_ptr.h` to render compatible shared pointer
 types directly as `null / #6.28(T) / #6.29(uint)`. No schema-root wrapper is
 required.
 
-CDDL cannot express whether a tag 29 index exists, has the requested pointee
-type, or refers to a completed entry. Those remain runtime table checks.
+The [shared pointer decoder](smart_pointers.md#cddl) checks at runtime that a
+tag 29 index refers to a completed tag 28 entry with the destination's exact
+smart pointer type.
+
 CDDL can describe pointer-containing choices when their shapes are distinct.
 The runtime shared-pointer codec still requires an explicit application codec
 for any variant containing a shared pointer.

@@ -113,6 +113,25 @@ TEST_CASE("status messages cover every declared status code") {
     CHECK_EQ(status_message(static_cast<status_code>(255)), "Unknown CBOR status code"sv);
 }
 
+TEST_CASE("status messages distinguish a missing tag from a different tag number") {
+    CHECK_EQ(status_message(status_code::no_match_for_tag_on_buffer), "Expected a CBOR tag (major type 6)"sv);
+    CHECK_EQ(status_message(status_code::no_match_for_tag), "CBOR tag number does not match the requested value"sv);
+}
+
+TEST_CASE("size diagnostics cover both ends of a bounded range") {
+    for (const auto count : {1U, 5U}) {
+        CAPTURE(count);
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder(bytes)(std::vector<int>(count, 7)));
+
+        std::vector<int> destination;
+        const auto       result = make_decoder(bytes)(as_bounded_size(destination, 2, 4));
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::size_limit_exceeded);
+        CHECK_EQ(status_message(result.error()), "CBOR size or nesting depth constraint not satisfied"sv);
+    }
+}
+
 TEST_CASE("precise statuses preserve enum ABI and remain terminal") {
     static_assert(std::is_same_v<std::underlying_type_t<status_code>, std::uint8_t>);
     static_assert(static_cast<unsigned>(status_code::success) == 0);

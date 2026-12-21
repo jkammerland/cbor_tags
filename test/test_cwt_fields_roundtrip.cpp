@@ -355,6 +355,24 @@ TEST_SUITE("roundtrip/cwt") {
         CHECK(received == source);
     }
 
+    TEST_CASE("a missing required field leaves decoded fields updated and absent optionals untouched") {
+        const std::string      source = "new";
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt>(bytes)(cwt::fields(cwt::field<1>(source))));
+
+        std::string        issuer = "old";
+        std::string        subject;
+        std::optional<int> optional = 42;
+        auto               fields   = cwt::fields(cwt::field<1>(issuer), cwt::field<2>(subject), cwt::field<3>(optional));
+
+        // The issuer is assigned before the decoder checks for the missing subject.
+        const auto result = make_decoder<codec::cwt>(bytes)(fields);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::error);
+        CHECK_EQ(issuer, "new");
+        CHECK(optional == 42);
+    }
+
     TEST_CASE("custom optional fields decode the underlying type") {
         std::optional<int>     source         = 7;
         auto                   encoded_fields = cwt::fields(cwt::field<1>(source));

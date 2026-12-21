@@ -462,6 +462,6 @@ When generating CDDL for a variant, a shared pointer matches `null` and tags
 with one member has the same wire shape as that member, so wrapping a
 competing tag in a one-member tuple still produces an ambiguity.
 
-CDDL describes item shapes. It cannot express whether a tag 29 index exists,
-has the requested pointer type, or refers to a completed entry. Those checks
-remain runtime scope checks.
+CDDL describes the tag 29 index as `uint`. The decoder looks up the index in
+the current scope at runtime. The tag 28 entry must be complete and have
+exactly the same smart pointer type as the destination.

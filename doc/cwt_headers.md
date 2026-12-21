@@ -138,11 +138,17 @@ int main() {
 
 ## Verification rules
 
+Verification handles critical `alg` (1) and `kid` (4) labels directly.
+The overloads without a callback reject any other label in `crit`.
+To process another critical label, select its field in the header model
+and pass a callback alongside the header output. The example's
+`unsupported_critical` callback rejects every label it receives.
+
 | Step | Contract |
 |---|---|
-| Parse | Use original protected bytes and the selected codecs; reject misplaced or duplicate labels. |
-| Verify | Check the signature before processing critical extensions. |
-| Process critical labels | The callback must reject extensions it does not understand. |
+| Parse | Decode the original protected bytes with the selected codecs. Reject misplaced or duplicate labels. |
+| Verify | The callback runs only after signature verification succeeds. |
+| Process critical labels | The callback receives each critical label other than `alg` and `kid`. It must reject any it does not understand. |
 | Assign output | Parsed headers are assigned only after verification and critical processing succeed. |
 | Check application policy | Check type, issuer, audience, expiry, and overlapping claims as required by the application profile. |
 | Borrow headers | Keep the message and backing bytes alive; output objects must not own the input bytes. |

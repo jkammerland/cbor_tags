@@ -1,17 +1,20 @@
 # Codec Extensions
 
-A codec defines how a type is encoded and decoded. Optional codecs live in
-`cbor::tags::codec`, with matching headers under `cbor_tags/codec/`. Include the
-header and select the codec when creating an encoder or decoder:
+A codec defines how a type is encoded and decoded. For a library codec
+`cbor::tags::codec::<name>`, include `cbor_tags/codec/<name>.h` and select the
+codec when creating an encoder or decoder. For example, `codec::unique_ptr`
+encodes a pointer as its pointee or CBOR null.
 
 ```cpp
 #include "cbor_tags/cbor_decoder.h"
 #include "cbor_tags/cbor_encoder.h"
-#include "cbor_tags/codec/unique_ptr.h"
 #include "cbor_tags/codec/shared_ptr.h"
+#include "cbor_tags/codec/unique_ptr.h"
+
+#include <cstddef>
+#include <vector>
 
 using namespace cbor::tags;
-using namespace cbor::tags::smart_ptr;
 
 std::vector<std::byte> bytes;
 
@@ -19,107 +22,109 @@ auto enc = make_encoder<codec::unique_ptr>(bytes);
 auto dec = make_decoder<codec::unique_ptr>(bytes);
 ```
 
-The same naming rule applies throughout the library: `codec::cwt`,
-`codec::typed_array`, `codec::unique_ptr`, `codec::shared_ptr`,
-`codec::std_expected`, `codec::std_indirect` and `codec::custom_1` use the matching
-`cbor_tags/codec/<name>.h` header. Feature data types live in their feature
-namespace, such as `cwt::claims_view` or `rfc8746::typed_array`.
-See [CWT and COSE](cwt.md) for types that own their data and views that borrow existing data.
-
-Multiple extensions can be installed together when their overloads are designed
-to compose:
+You can select several codecs together when their overloads compose.
 
 ```cpp
-auto enc = make_encoder<codec::unique_ptr, codec::shared_ptr>(bytes);
-auto dec = make_decoder<codec::unique_ptr, codec::shared_ptr>(bytes);
+auto pointer_enc = make_encoder<codec::unique_ptr, codec::shared_ptr>(bytes);
+auto pointer_dec = make_decoder<codec::unique_ptr, codec::shared_ptr>(bytes);
 ```
+
+Feature data types live in their own namespaces. For example,
+`codec::typed_array` handles `rfc8746::typed_array<T>` and `codec::cwt` handles
+`cwt::claims_view`. See [public extension headers](#public-extension-headers)
+for the available codecs.
 
 ## Codec mixins
 
-Extension codecs are class-template mixins over the final encoder or decoder
-type. Encoder-only mixins should inherit `cbor::tags::codec::encoder_base<Self>`,
-decoder-only mixins should inherit `cbor::tags::codec::decoder_base<Self>`, and
-bidirectional codecs should inherit `cbor::tags::codec::base<Self>`. Bring the
-matching base overloads into scope so unsupported overloads remain deleted and
-visible to overload resolution.
+Use a mixin to opt into an application-specific representation. In
+[example 17](../examples/17_custom_codec.cpp), the application encodes
+`Temperature{21}` as tag 60017 around the integer 21. The ordinary encoder
+would write just the integer for this one-field aggregate.
 
-Use a local `base` alias when importing
-both `encode` and `decode`. In example headers, keep namespace aliases inside
-the example's namespace; in standalone examples, declare them near the includes.
+A mixin is a class template whose `Self` is the final encoder or decoder.
+Derive from `cbor::tags::codec::base<Self>` and import both overload sets to
+keep the base overloads visible. Use the public codec operations to compose
+items. The helpers under `cbor_tags/detail/` are internal.
 
-There are two layers to keep separate:
-
-- User-facing customization functions should compose normal CBOR items through
-  the public call operator, for example `return enc(wrap_as_array{a, b});`.
-- Codec implementations may call `enc.encode(...)` and `dec.decode(...)`
-  directly. When passing an already-read header to another value, use
-  `dec.decode_after_header(value, major, additional_info)` so that value's codec
-  can receive the header or read it itself.
-
-Do not add sequencing APIs such as `encode_all`; use `operator()(...)` for
-normal public composition and direct dispatch only inside codec internals.
+- Inside the mixin, `enc.encode(...)` returns `void`. Let exceptions reach the
+  public call operator. It reports `std::bad_alloc` as `status_code::out_of_memory`
+  and unclassified exceptions as `status_code::error`.
+- Each `dec.decode(...)` returns a `status_code`. Check the tag before decoding
+  the payload and propagate any failure.
 
 ```cpp
+#include "cbor_tags/codec.h"
+
+#include <cstddef>
+#include <vector>
+
 namespace ct = cbor::tags;
 
-namespace app::codec {
+namespace app {
+
+struct Temperature {
+    int degrees{};
+};
+
+namespace codec {
 
 template <typename Self>
-struct my_type : ct::codec::base<Self> {
+struct temperature : ct::codec::base<Self> {
     using base = ct::codec::base<Self>;
     using base::decode;
     using base::encode;
 
-    void encode(const ::my_type& value) {
+    void encode(const Temperature& value) {
         auto& enc = static_cast<Self&>(*this);
-        enc.encode(ct::static_tag<100>{});
-        enc.encode(value.payload);
+        enc.encode(ct::static_tag<60017>{});
+        enc.encode(value.degrees);
     }
 
-    [[nodiscard]] ct::status_code
-    decode(::my_type& value, ct::major_type major, std::byte additional_info) {
+    [[nodiscard]] ct::status_code decode(Temperature& value) {
         auto& dec = static_cast<Self&>(*this);
-        const auto tag_status = dec.decode(ct::static_tag<100>{}, major, additional_info);
-        if (tag_status != ct::status_code::success) {
-            return tag_status;
+        const auto status = dec.decode(ct::static_tag<60017>{});
+        if (status != ct::status_code::success) {
+            return status;
         }
-        return dec.decode(value.payload);
+
+        return dec.decode(value.degrees);
     }
 };
 
-} // namespace app::codec
+} // namespace codec
+} // namespace app
 ```
 
-One-way extensions can use the narrower bases:
+Select the mixin on both sides. In application code and member or free
+customizations, use the public call operators and check their `expected` results.
 
 ```cpp
-namespace ct = cbor::tags;
-
-namespace app::codec {
-
-template <typename Self>
-struct my_type_encoder : ct::codec::encoder_base<Self> {
-    using base = ct::codec::encoder_base<Self>;
-    using base::encode;
-
-    void encode(const ::my_type& value) {
-        static_cast<Self&>(*this).encode(value.payload);
+int main() {
+    std::vector<std::byte> bytes;
+    auto enc = ct::make_encoder<app::codec::temperature>(bytes);
+    if (!enc(app::Temperature{21})) {
+        return 1;
     }
-};
 
-template <typename Self>
-struct my_type_decoder : ct::codec::decoder_base<Self> {
-    using base = ct::codec::decoder_base<Self>;
-    using base::decode;
-
-    [[nodiscard]] ct::status_code
-    decode(::my_type& value, ct::major_type major, std::byte additional_info) {
-        return static_cast<Self&>(*this).decode_after_header(value.payload, major, additional_info);
+    app::Temperature received;
+    auto dec = ct::make_decoder<app::codec::temperature>(bytes);
+    if (!dec(received)) {
+        return 1;
     }
-};
 
-} // namespace app::codec
+    return received.degrees == 21 && dec.tell() == bytes.end() ? 0 : 2;
+}
 ```
+
+The direct call `dec(received)` selects `decode(Temperature&)`. If the mixin
+provides only `decode(Temperature&, major, info)`, the built-in aggregate
+decoder handles that call and tries to read the integer field directly.
+See [decoder entry points](#decoder-entry-points) for calls that have already
+read a header or tag.
+
+For an encoder-only mixin, derive from `ct::codec::encoder_base<Self>` and
+import `encode`. For a decoder-only mixin, derive from
+`ct::codec::decoder_base<Self>` and import `decode`.
 
 ## Tag and item observers
 
@@ -142,20 +147,20 @@ See [resumable operations](resumable.md) for when an observer can be retried.
 
 ## Decoder entry points
 
-A decode mixin can take a value at three points:
+Choose an overload according to how much of the item the decoder has read.
 
-- `decode(T& value)`: the decoder stands on the value's first byte.
-- `decode(T& value, major_type major, std::byte additional_info)`: the first byte
-  has been read and split into its major type and additional information.
-- `decode(T& value, std::uint64_t tag)`: the tag has been read, as for a tagged
-  alternative of a variant.
+| Mixin overload | Decoder position | Responsibility |
+| --- | --- | --- |
+| `decode(T& value)` | Before the initial byte | Read the entire item. |
+| `decode(T& value, major_type major, std::byte additional_info)` | After the initial byte | Validate the major type and additional information, then consume the rest of the item. |
+| `decode(T& value, std::uint64_t tag)` | After the tag number | Check the tag and decode its payload. |
 
 `decode(T&)` is enough on its own. Inside an optional or a variant, and for the
 elements of an indefinite-length container, the decoder has read the first byte
 or tag by the time it selects a value. It calls the codec's form for that point
 when available, or steps back and calls `decode(T&)`. Transparent owning wrappers
 such as `std::unique_ptr` and `std::indirect` also dispatch to the payload's codec.
-Each wrapper's type restrictions still apply; for example, unique-pointer variant
+Each wrapper's type restrictions still apply. For example, unique-pointer variant
 alternatives require codec-independent wire shapes. A variant chooses its
 alternative from the major type in the first byte, so a codec for an alternative
 keeps the major type that `T` has without the codec.
@@ -167,7 +172,7 @@ variant's alternative. Encoders call the inner variant's codec in that place as
 well, so a codec that has to read what it writes belongs on the outer variant.
 Explicit resumable hooks still own their dispatch.
 
-For example, a sensor codec can read integer centi-degrees into a `float`:
+For example, a sensor codec can read integer centi-degrees into a `float`.
 
 ```cpp
 template <typename Self>
@@ -184,13 +189,13 @@ struct centi_degrees : cbor::tags::codec::decoder_base<Self> {
     }
 };
 
-// bytes contains the integer 2150; temperature becomes 21.5F.
+// The integer 2150 in bytes decodes to 21.5F.
 std::optional<float> temperature;
 auto dec = cbor::tags::make_decoder<centi_degrees>(bytes);
 auto result = dec(temperature);
 ```
 
-`centi_degrees` reads an integer, not a `float`. A codec's `decode(T&)` must not
+`centi_degrees` delegates to the integer decoder. A codec's `decode(T&)` must not
 ask the decoder for a `T` at the byte it started on, for example through a
 `std::optional<T>` or a variant with `T` among its alternatives. The decoder would
 step back and call the codec again, so that read ends with `status_code::error`.
@@ -231,7 +236,7 @@ the wrong shared reference index. Truncated input returns
 ## Custom Decoder Success Contract
 
 This contract applies to member and free `decode`/`transcode`
-customizations as well as opt-in decoder mixins:
+customizations as well as opt-in decoder mixins.
 
 - Success means that the customization accepted and consumed the complete CBOR
   representation assigned to it. For an ordinary custom type, that is exactly
@@ -241,26 +246,25 @@ customizations as well as opt-in decoder mixins:
   at the payload it owns (after any framework-managed tag) and must consume it
   through the decoder. Returning success without decoding that payload is a
   customization bug.
-- A codec overload receiving `(value, major, additional_info)` runs after the
-  initial byte has already been consumed. It must validate that header and
-  consume the remaining payload. A valid one-byte item may require no
-  additional read inside this overload; the already-consumed header is still
-  its CBOR representation.
+- For a mixin, count any bytes already consumed at its
+  [entry point](#decoder-entry-points). For example, when a valid one-byte
+  item fits entirely in the initial byte, `decode(value, major, additional_info)`
+  can validate and decode it without reading another byte.
 - On malformed, incomplete, or non-matching input, return and propagate the
   corresponding non-success status. Do not report success to make the caller
   retry or advance.
 
-The library does not infer, repair, or sandbox the semantics of user-provided
-customization code. For example, this zero-item decoder violates the contract:
+For a type `my_type` with a field named `payload`, this free customization
+violates the contract because it reports success without reading the payload.
 
 ```cpp
 template <typename Decoder>
 auto decode(Decoder&, my_type&&) {
-    return typename Decoder::expected_type{}; // Invalid: no CBOR item decoded.
+    return typename Decoder::expected_type{};
 }
 ```
 
-Delegate to the decoder so success represents an actual item:
+Delegate to the decoder so success represents an actual item.
 
 ```cpp
 template <typename Decoder>
@@ -269,20 +273,11 @@ auto decode(Decoder& dec, my_type&& value) {
 }
 ```
 
-Decode overloads receive the already-read initial byte split into `major` and
-`additional_info`. Validate both, consume exactly the payload for the type, and
-return `status_code` for malformed CBOR. Encode overloads may throw for API
-misuse that cannot be represented by `status_code`; the public encoder catches
-exceptions and returns `status_code::error`.
+## Borrowed wrappers
 
-The built-in extension implementations also use small helpers under
-`include/cbor_tags/detail/` for operations the public call operator cannot
-express, such as reading a size from an already-consumed header or appending
-generated payload bytes after a byte-string header. Those helpers are internal
-project infrastructure, not public extension-author API.
-
-Borrowed wrapper helpers should be lvalue-only when they store references to
-user memory:
+When a wrapper stores a reference to user memory, keep the owner alive and
+its storage stable for the lifetime of the wrapper. Reject temporary owners
+by deleting the rvalue overload of the factory function.
 
 ```cpp
 template <typename T>
@@ -292,26 +287,21 @@ template <typename T>
 my_root<T> as_my_root(my_session&, const T&&) = delete;
 ```
 
-Current public extension headers:
+## Public extension headers
 
-- `cbor_tags/codec/cwt.h`: CWT claims and COSE messages, with owning types and views.
-  See [CWT and COSE](cwt.md).
-- `cbor_tags/codec/custom_1.h`: schema-bound `tag(bstr)` payload
-  codec. See [Custom Codec 1](custom_codec_1.md).
-- `cbor_tags/codec/unique_ptr.h`: unique ownership as `T / null`.
-- `cbor_tags/codec/shared_ptr.h`: shared ownership through tags 28/29 with
-  codec-owned or user-owned reference tables.
-- `cbor_tags/codec/std_expected.h`: opt-in serialization of C++23
-  `std::expected<T, E>` as `[has_value, payload]`. Non-void `T` and `E` must each
-  encode and decode one complete CBOR item. Use `std::expected<void, E>` for a
-  payload-free success, encoded with a null payload. To give a custom type a
-  one-item representation, provide encode/decode customizations or an explicit
-  codec mixin.
-- `cbor_tags/codec/std_indirect.h`: opt-in serialization of C++26 `std::indirect<T>`
-  as its held value. See [C++26 Value Wrappers](cxx26_value_wrappers.md).
-- `cbor_tags/codec/typed_array.h`: RFC 8746 typed-array helpers.
-  See [RFC 8746 Typed Arrays](rfc8746_typed_arrays.md).
-- `cbor_tags/extensions/cbor_visualization.h`: CDDL, annotation, and diagnostic
-  rendering helpers.
-- `cbor_tags/extensions/cddl_traits.h`: traits for describing custom extension
-  types in generated CDDL.
+| Header | Purpose |
+| --- | --- |
+| `cbor_tags/codec/cwt.h` | [CWT and COSE](cwt.md) claims and messages, with owning types and views |
+| `cbor_tags/codec/custom_1.h` | [Schema-bound tagged byte strings](custom_codec_1.md) |
+| `cbor_tags/codec/unique_ptr.h` | [Unique ownership](smart_pointers.md#unique-ownership) as `T / null` |
+| `cbor_tags/codec/shared_ptr.h` | [Shared ownership](smart_pointers.md#shared-ownership) through tags 28 and 29 with codec-owned or user-owned reference tables |
+| `cbor_tags/codec/std_expected.h` | C++23 `std::expected<T, E>` as `[has_value, payload]` |
+| `cbor_tags/codec/std_indirect.h` | [C++26 `std::indirect<T>`](cxx26_value_wrappers.md) as its held value |
+| `cbor_tags/codec/typed_array.h` | [RFC 8746 typed arrays](rfc8746_typed_arrays.md) |
+| `cbor_tags/extensions/cbor_visualization.h` | CDDL, annotation and diagnostic rendering |
+| `cbor_tags/extensions/cddl_traits.h` | Traits for describing custom extension types in generated CDDL |
+
+For `codec::std_expected`, non-void `T` and `E` must each encode and decode one
+complete CBOR item. Use `std::expected<void, E>` for a payload-free success,
+encoded with a null payload. To give a custom type a one-item representation,
+provide encode/decode customizations or an explicit codec mixin.

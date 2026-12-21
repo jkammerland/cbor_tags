@@ -604,6 +604,11 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
         check_reads<std::vector<level>, offset_numbers>("9f071903e8ff", {level::low, level::high});
     }
 
+    TEST_CASE("a direct aggregate decode uses the first-byte codec before reflecting fields") {
+        // Reflection would assign 7 to x. The codec reads y first.
+        check_reads<position, y_first>("820703", position{3, 7});
+    }
+
     TEST_CASE("a decode(T &) codec reads a struct right inside an optional") {
         check_reads<std::optional<position>, y_first>("820703", position{3, 7});
     }

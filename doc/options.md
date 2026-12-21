@@ -93,17 +93,14 @@ auto dec = make_decoder_with_options<strict_integer_decoder_options, my_extensio
 
 ## Strict Integer Decode
 
-By default, decoding CBOR integers into fixed-width native integer types slices
-through the target type.
+By default, decoding permits integer narrowing. For example, decoding the
+unsigned value 256 into `std::uint8_t` stores 0. Unsigned conversions use
+modulo arithmetic. Signed conversions preserve the low bits on the supported
+two's-complement toolchains.
 
-For unsigned targets this follows the normal modulo conversion. For signed
-targets the library uses the target implementation's native signed conversion
-behavior; on the supported two's-complement toolchains this preserves the low
-bits.
-
-Use `strict_integer_decoder_options` when integer representability should be
-validated during decode. With strict integer decoding enabled, out-of-range
-native integer targets fail instead of slicing.
+Use `strict_integer_decoder_options` to reject values that the destination
+cannot represent. The decoder checks the range before assigning the integer.
+See the [strict integer example](../examples/10_strict_integer_decoding.cpp).
 
 ```cpp
 std::uint32_t value{};
@@ -326,6 +323,6 @@ struct my_decoder_options {
 };
 ```
 
-If `strict_integer_decode` is omitted, the decoder uses the default slicing
-integer policy. If `check_input_output_aliasing` is omitted, runtime alias
+If `strict_integer_decode` is omitted, the decoder permits integer
+narrowing. If `check_input_output_aliasing` is omitted, runtime alias
 checks remain enabled.

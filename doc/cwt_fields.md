@@ -47,12 +47,12 @@ int main() {
 
 | Choice | Behavior |
 |---|---|
-| Plain destination | Its label must be present. Owning strings and containers that support replacement with the same allocator and container settings receive new contents on success. Fixed-capacity containers and associative containers with separate storage allocators decode in place. |
-| Optional destination | Missing labels clear it after successful decoding; a present value decodes the underlying type. |
+| Plain destination | Its label must be present. Owning strings and containers that support replacement with the same allocator and container settings receive new contents when that field decodes successfully. Fixed-capacity containers and associative containers with separate storage allocators decode in place. |
+| Optional destination | A present value decodes as the underlying type. A missing label clears the optional only after the whole map decodes successfully. |
 | Unknown label | Its value is skipped and omitted on re-encoding. |
 | Duplicate label | Rejected, including unknown input labels; duplicate schema labels fail compilation. |
 | Nested field groups | Flatten into one map. |
-| Decode failure | Terminal; the reader and already-decoded fields are not rolled back. |
+| Decode failure | Failure is terminal. Bound fields may already have changed. The decoder does not rewind or roll back those changes. |
 | Borrowed text | Keep the input buffer alive and unchanged. |
 
 Keep the referenced variables alive while using the field group. Owning destinations support noncontiguous input.

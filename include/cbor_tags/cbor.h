@@ -89,9 +89,7 @@ constexpr std::string_view status_message(status_code s) {
     case status_code::contiguous_view_on_non_contiguous_data: return "Attempt to create a contiguous view on non-contiguous data";
     case status_code::invalid_utf8_sequence: return "Invalid UTF-8 sequence in text string";
     case status_code::begin_no_match_decoding: return "Unexpected error at start of CBOR decoding: invalid initial byte";
-    case status_code::no_match_for_tag:
-        return "Unexpected CBOR tag: no matching decoder found, incase of dynamic tags, they must be correctly assigned before decoding(or "
-               "encoding)";
+    case status_code::no_match_for_tag: return "CBOR tag number does not match the requested value";
     case status_code::no_match_for_tag_simple_on_buffer: return "CBOR major type 7 value does not match the requested type";
     case status_code::no_match_for_uint_on_buffer: return "Unexpected value for CBOR major type 0: unsigned integer decode failed";
     case status_code::no_match_for_nint_on_buffer: return "Unexpected value for CBOR major type 1: negative integer decode failed";
@@ -101,12 +99,12 @@ constexpr std::string_view status_message(status_code s) {
     case status_code::no_match_for_tstr_on_buffer: return "Unexpected value for CBOR major type 3: text string decode failed";
     case status_code::no_match_for_array_on_buffer: return "Unexpected value for CBOR major type 4: array decode failed";
     case status_code::no_match_for_map_on_buffer: return "Unexpected value for CBOR major type 5: incorrect major type for map";
-    case status_code::no_match_for_tag_on_buffer: return "Unexpected value for CBOR major type 6: incorrect major type for tag";
+    case status_code::no_match_for_tag_on_buffer: return "Expected a CBOR tag (major type 6)";
     case status_code::no_match_for_simple_on_buffer: return "Unexpected value for CBOR major type 7: simple value decode failed";
     case status_code::no_match_for_optional_on_buffer: return "Unexpected CBOR format: optional value decode failed";
     case status_code::no_match_in_variant_on_buffer: return "Unexpected CBOR format: no matching variant type found";
     case status_code::end_no_match_decoding: return "Unexpected error at end of CBOR decoding: invalid terminal state";
-    case status_code::size_limit_exceeded: return "CBOR item size limit exceeded";
+    case status_code::size_limit_exceeded: return "CBOR size or nesting depth constraint not satisfied";
     case status_code::invalid_additional_info: return "Invalid CBOR additional information";
     case status_code::malformed_structure: return "Malformed CBOR item structure";
     case status_code::input_output_aliasing: return "CBOR input and output storage overlap";
@@ -311,7 +309,7 @@ template <typename... T> struct Options {
     using return_type = typename ReturnTypeHelper<T...>::type;
     using error_type  = typename ReturnTypeHelper<T...>::type::error_type;
 
-    // When true, decoding a CBOR integer into a narrower native integer target rejects instead of slicing.
+    // Check representability before converting to the destination integer type.
     static constexpr bool strict_integer_decode = contains<strict_integer_decoding, T...>();
     // When true, mutable string decode checks common input/output storage overlap at runtime.
     static constexpr bool check_input_output_aliasing = !contains<assume_no_input_output_aliasing, T...>();

@@ -354,7 +354,7 @@ TEST_CASE("float16 should cover infinity nan and subnormal conversions") {
     CHECK_EQ(float16_t{65520.0F}.value, std::uint16_t{0x7C00});
 }
 
-TEST_CASE("decoder should slice unsigned integer overflow") {
+TEST_CASE("default decoding narrows an out-of-range unsigned integer") {
     std::vector<std::byte> buffer;
     auto                   enc = make_encoder(buffer);
     REQUIRE(enc(static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U));
@@ -368,7 +368,7 @@ TEST_CASE("decoder should slice unsigned integer overflow") {
     CHECK_EQ(decoded, 0U);
 }
 
-TEST_CASE("decoder should slice signed positive integer overflow") {
+TEST_CASE("default decoding narrows a positive integer above the signed maximum") {
     std::vector<std::byte> buffer{std::byte{0x18}, std::byte{0x80}}; // uint(128)
 
     auto dec = make_decoder(buffer);
@@ -380,7 +380,7 @@ TEST_CASE("decoder should slice signed positive integer overflow") {
     CHECK_EQ(decoded, std::numeric_limits<std::int8_t>::min());
 }
 
-TEST_CASE("decoder should slice signed negative integer underflow") {
+TEST_CASE("default decoding narrows a negative integer below the signed minimum") {
     std::vector<std::byte> buffer{std::byte{0x38}, std::byte{0x80}}; // -129
 
     auto dec = make_decoder(buffer);
@@ -430,7 +430,7 @@ TEST_CASE("strict integer decoder option should reject signed negative integer u
     CHECK_EQ(result.error(), status_code::no_match_for_int_on_buffer);
 }
 
-TEST_CASE("minimal decoder options use default integer slicing") {
+TEST_CASE("minimal decoder options allow integer narrowing") {
     std::vector<std::byte> buffer;
     auto                   enc = make_encoder(buffer);
     REQUIRE(enc(static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U));

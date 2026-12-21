@@ -426,6 +426,27 @@ TEST_CASE("lazy tag scanner supports runtime predicates and decodes only matchin
     CHECK_EQ(decoded, "abc");
 }
 
+TEST_CASE("each call on a lazy payload decoder starts at the tagged item's first byte") {
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder(bytes)(static_tag<100>{}, wrap_as_array{7, 8}));
+
+    auto matches = find_tags<100>(bytes);
+    auto it      = matches.begin();
+    REQUIRE(it != matches.end());
+    auto read = it->make_decoder();
+
+    // Reading the header alone leaves the complete array available on the next call.
+    REQUIRE(read(as_array{2}));
+    int first{}, second{};
+    REQUIRE(read(as_array{2}, first, second));
+    CHECK_EQ(first, 7);
+    CHECK_EQ(second, 8);
+
+    ++it;
+    CHECK(it == matches.end());
+    CHECK_FALSE(matches.failed());
+}
+
 TEST_CASE("lazy tag payload decoder accepts opt-in codec mixins") {
     std::vector<std::int32_t> values{1, -2, 3};
     std::vector<std::byte>    buffer;

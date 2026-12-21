@@ -82,11 +82,10 @@ point cannot span chunks.
 
 ### Integer conversion
 
-By default, decoding an integer into a narrower C++ destination uses the
-documented slicing behavior. This is a C++ value-mapping policy rather than a
-different CBOR wire encoding. Use `strict_integer_decoder_options` when the
-decoded value must be representable by the destination type. See
-[Encoder And Decoder Options](options.md#strict-integer-decode).
+The decoder permits integer narrowing by default. To require the value to fit
+the C++ destination type, use
+[`strict_integer_decoder_options`](options.md#strict-integer-decode).
+This option affects conversion on decode. The CBOR representation stays the same.
 
 ### Maps and duplicate keys
 

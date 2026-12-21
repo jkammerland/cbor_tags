@@ -508,10 +508,10 @@ int main() {
 }
 ```
 
-Callbacks receive begin, scalar-value, payload, and end notifications. Both
-definite and indefinite containers produce matching begin/end notifications;
-payloads are borrowed from the input. A successful call leaves the decoder at
-the next item.
+On a successful walk, `enter` and `leave` surround each array, map, tag and
+string. Both scalars and borrowed string contents arrive as `value` events.
+The callback argument type distinguishes them. The decoder stops at the
+next item.
 
 `validate_item(decoder)` checks one item's structure, simple-value encodings,
 and text UTF-8 without producing events for the caller. Ordinary walking keeps
@@ -1277,7 +1277,7 @@ signature APIs, supported standards, and examples.
 Additional docs:
 
 - [CBOR Conformance](doc/conformance.md)
-- [Custom Codec 1](doc/custom_codec_1.md)
+- [Schema-bound tagged byte strings (`codec::custom_1`)](doc/custom_codec_1.md)
 - [Encoder And Decoder Options](doc/options.md)
 - [Codec Extensions](doc/codec_extensions.md)
 - [CWT and COSE owning and borrowed models](doc/cwt.md)
@@ -1358,7 +1358,7 @@ ctest --test-dir build/interop-tests --output-on-failure
 
 The benchmarks can be run by configuring with `-DCBOR_TAGS_BUILD_BENCHMARKS=ON`.
 This creates targets for the encoder, decoder, ranges, RFC 8746 typed arrays,
-and the `custom_codec_1` comparison suite.
+and the `codec::custom_1` comparison suite.
 
 ```bash
 cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DCBOR_TAGS_BUILD_BENCHMARKS=ON

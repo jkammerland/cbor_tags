@@ -1357,6 +1357,24 @@ TEST_CASE("shared pointer identity includes the exact pointer type") {
     CHECK_EQ(to_hex(bytes), "d81c07d81c07");
 }
 
+TEST_CASE("shared references require the same pointer type even with an identical pointee type") {
+    const auto             source = std::make_shared<std::uint64_t>(7U);
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::shared_ptr>(bytes)(source, source));
+
+    auto                           decoder = make_decoder<codec::shared_ptr>(bytes);
+    std::shared_ptr<std::uint64_t> first;
+    REQUIRE(decoder(first));
+    REQUIRE(first);
+    CHECK_EQ(*first, 7U);
+
+    smart_ptr_test::shared_handle<std::uint64_t> other;
+    const auto                                   result = decoder(other);
+    REQUIRE_FALSE(result);
+    CHECK_EQ(result.error(), status_code::error);
+    CHECK_FALSE(other);
+}
+
 TEST_CASE("shared pointer copies and moves use the codec reference table") {
     auto pointer = std::make_shared<std::uint64_t>(9U);
     auto copied  = pointer;
