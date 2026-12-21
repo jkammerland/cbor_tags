@@ -171,7 +171,7 @@ TEST_SUITE("cbor_wire/encoded_item_views") {
 
     TEST_CASE("a full table rejects a replayed raw shareable before borrowing its bytes") {
         struct full_table : smart_ptr::shared_ptr_decode_scope {
-            expected<void, status_code> insert_untracked() { return unexpected<status_code>{status_code::size_limit_exceeded}; }
+            expected<void, status_code> insert_untracked() { return cbor::tags::unexpected<status_code>{status_code::size_limit_exceeded}; }
         } table;
 
         const auto input   = to_bytes("d81c19012c");

@@ -388,7 +388,7 @@ TEST_SUITE("cbor_wire/resumable") {
             auto encoder   = make_resumable_encoder<raw_view_test::observe_item>(output);
             auto operation = encoder(item);
             REQUIRE(operation.done());
-            CHECK(operation.result() == unexpected<status_code>{status_code::unsupported_operation});
+            CHECK(operation.result() == cbor::tags::unexpected<status_code>{status_code::unsupported_operation});
             CHECK(operation.committed_bytes() == 0);
             CHECK(output.empty());
             CHECK(input.peek() == 'a');
@@ -426,7 +426,7 @@ TEST_SUITE("cbor_wire/resumable") {
 
     TEST_CASE("encoded item views report a rejected tag exactly once") {
         const auto wire      = encode_one(make_tag_pair(static_tag<1000>{}, 7));
-        const auto rejection = unexpected<status_code>{status_code::unsupported_operation};
+        const auto rejection = cbor::tags::unexpected<status_code>{status_code::unsupported_operation};
         raw_view_test::rejected_tags.clear();
 
         SUBCASE("ordinary decoder") {
