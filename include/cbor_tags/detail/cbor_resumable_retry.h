@@ -1,6 +1,8 @@
 #pragma once
 
+#include "cbor_tags/cbor_raw_views.h"
 #include "cbor_tags/detail/cbor_item_shape.h"
+#include "cbor_tags/detail/cbor_raw_view_encoder.h"
 
 #include <concepts>
 #include <ranges>
@@ -164,8 +166,30 @@ template <typename Transcoder, typename T, typename... Codecs> consteval bool re
     return ((!encoder_selects_codec<Transcoder, T &&, Codecs>() || resumable_retry_declared<T, Codecs, true>()) && ...);
 }
 
+// In unevaluated calls, prefer these constrained signatures over the matching
+// raw overloads. A better match, such as a byte string or header, still wins.
+template <typename Encoder> struct raw_view_overload_probe : Encoder {
+    using Encoder::encode;
+    template <EncodedByteViewRange R> basic_encoded_item_view<R>  encode(const basic_encoded_item_view<R> &);
+    template <EncodedByteViewRange R> basic_encoded_array_view<R> encode(const basic_encoded_array_view<R> &);
+    template <EncodedByteViewRange R> basic_encoded_map_view<R>   encode(const basic_encoded_map_view<R> &);
+};
+
+template <typename Encoder, typename Argument>
+using raw_view_result_t = decltype(std::declval<raw_view_overload_probe<Encoder> &>().encode(std::declval<Argument>()));
+
+template <typename Encoder, typename Argument> struct forwarded_item : std::type_identity<std::remove_cvref_t<Argument>> {};
+
+template <typename Encoder, typename Argument>
+    requires(!IsEncodedItemView<Argument> && CanEncodeArgument<cbor_raw_view_encoder<Encoder>, Argument> &&
+             IsEncodedItemView<raw_view_result_t<Encoder, Argument>>)
+struct forwarded_item<Encoder, Argument> : std::type_identity<raw_view_result_t<Encoder, Argument>> {};
+
+template <typename Encoder, typename Argument> using forwarded_item_t = typename forwarded_item<Encoder, Argument>::type;
+
 template <typename Transcoder, typename Argument, typename Codec> consteval bool resumable_codec_encode_retry_allowed() {
-    return (!encoder_selects_codec<Transcoder, Argument, Codec>() && !RetryEncodeObserver<Codec>) ||
+    using item = forwarded_item_t<Transcoder, Argument>;
+    return (!encoder_selects_codec<Transcoder, Argument, Codec>() && !RetryEncodeObserver<Codec> && !ObservesEncodedItem<Codec, item>) ||
            resumable_retry_declared<Argument, Codec, true>();
 }
 
@@ -295,8 +319,9 @@ template <typename Transcoder, typename... Codecs> struct resumable_encode_retry
             }
         } else if constexpr (IsAnyHeader<U> || is_static_tag_t<U>::value || is_dynamic_tag_t<U>) {
             return true;
-        } else if constexpr (IsEncodedItemView<U>) {
-            return std::ranges::forward_range<const typename U::range_type>;
+        } else if constexpr (IsEncodedItemView<forwarded_item_t<Transcoder, argument_type>>) {
+            using item = forwarded_item_t<Transcoder, argument_type>;
+            return std::ranges::forward_range<const typename item::range_type>;
         } else if constexpr (IsString<U>) {
             return std::ranges::forward_range<const U>;
         } else if constexpr (IsOptional<U>) {

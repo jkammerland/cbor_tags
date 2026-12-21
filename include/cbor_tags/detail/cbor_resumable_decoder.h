@@ -23,8 +23,12 @@ struct observed_tag_access {
         return decoder.observe_tag_once(tag_end);
     }
 
+    template <typename Decoder> static auto raw_view(Decoder &decoder) { return decoder.raw_view_tag_observer(); }
+
     // Keep the no-observer path free of replay state.
-    template <typename Decoder, bool = HasDecodedCborTagObserver<Decoder>> struct candidate {
+    template <typename Decoder> static constexpr bool has_observer = Decoder::has_tag_observer;
+
+    template <typename Decoder, bool = has_observer<Decoder>> struct candidate {
         explicit candidate(Decoder &) noexcept {}
 
         template <typename Action> void run(Action action) const { action(); }
@@ -255,7 +259,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 }
 
                 auto status = status_code::success;
-                if (!scan.resume(cursor, end, status))
+                if (!scan.resume(cursor, end, status, 0, observed_tag_access::raw_view(decoder_)))
                     return status;
 
                 using view_size = std::ranges::range_size_t<typename T::range_type>;

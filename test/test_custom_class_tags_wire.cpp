@@ -1,5 +1,7 @@
+#include "range_payload_fixtures.h"
 #include "test_util.h"
 
+#include <array>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/cbor_message.h>
@@ -9,6 +11,7 @@
 #include <cstdint>
 #include <doctest/doctest.h>
 #include <optional>
+#include <ranges>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -92,6 +95,37 @@ struct adl_record {
 };
 
 constexpr auto cbor_tag(const adl_record &) { return static_tag<7>{}; }
+
+template <typename Child> struct range_record {
+    Child child;
+};
+
+template <typename Child> constexpr auto cbor_tag(const range_record<Child> &) { return static_tag<8>{}; }
+
+template <typename T> using viewed_record = range_record<std::ranges::ref_view<std::array<T, 1>>>;
+using marker_array                        = range_record<std::vector<static_tag<7>>>;
+
+template <typename Self> struct complete_marker : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    void encode(const static_tag<7> &) { static_cast<Self &>(*this).encode(42U); }
+};
+
+template <typename Self> struct complete_marker_hook : codec::encoder_base<Self> {
+    using codec::encoder_base<Self>::encode;
+
+    resumable<status_code> resumable_encode(const static_tag<7> &) { co_return co_await static_cast<Self &>(*this)(42U); }
+};
+
+template <typename Self> struct mutable_marker : codec::base<Self> {
+    using codec::base<Self>::decode;
+    using codec::base<Self>::encode;
+
+    unsigned number{};
+
+    void        encode(static_tag<7> &) { static_cast<Self &>(*this).encode(42U); }
+    status_code decode(static_tag<7> &) { return static_cast<Self &>(*this).decode(number); }
+};
 
 struct specialized_record {
     unsigned first{};
@@ -243,6 +277,93 @@ template <> constexpr auto cbor_tag<specialized_tagged>() { return static_tag<10
 static_assert(IsClassWithTagOverload<specialized_tagged>);
 
 TEST_SUITE("cbor_wire/custom_class_tags") {
+    TEST_CASE("an externally tagged range view accepts elements that supply a complete item") {
+        std::vector<std::byte> bytes;
+
+        SUBCASE("built-in integer") {
+            std::array values{42U};
+            REQUIRE(make_encoder(bytes)(viewed_record<unsigned>{std::views::all(values)}));
+        }
+
+        SUBCASE("a codec supplies the item for a marker") {
+            std::array values{static_tag<7>{}};
+            REQUIRE(make_encoder<complete_marker>(bytes)(viewed_record<static_tag<7>>{std::views::all(values)}));
+        }
+
+        SUBCASE("a resumable hook supplies the item for a marker") {
+            std::array values{static_tag<7>{}};
+            auto       enc    = make_resumable_encoder<complete_marker_hook>(bytes);
+            auto       result = enc(viewed_record<static_tag<7>>{std::views::all(values)});
+            REQUIRE(result.done());
+            REQUIRE(result.result());
+        }
+
+        CHECK_EQ(to_hex(bytes), "c881182a");
+    }
+
+    TEST_CASE("an indefinite array validates the projection selected by its borrowed range") {
+        const auto immutable = std::array{42} | std::views::transform(range_payload::project_integer<true>{});
+        auto       writable  = std::array{7} | std::views::transform(range_payload::project_integer<false>{});
+
+        const range_record     first{as_indefinite{immutable}};
+        const range_record     second{as_indefinite{writable}};
+        std::vector<std::byte> bytes;
+
+        SUBCASE("ordinary") { REQUIRE(make_encoder(bytes)(first, second)); }
+        SUBCASE("resumable") {
+            auto enc    = make_resumable_encoder(bytes);
+            auto result = enc(first, second);
+            REQUIRE(result.done());
+            REQUIRE(result.result());
+        }
+
+        CHECK_EQ(to_hex(bytes), "c89f182affc89f07ff");
+    }
+
+    TEST_CASE("a resumable tagged array accepts complete items materialized from proxies") {
+        std::vector<bool>      values{true, false};
+        const range_record     source{std::views::all(values)};
+        std::vector<std::byte> bytes;
+
+        auto enc    = make_resumable_encoder(bytes);
+        auto result = enc(source);
+        REQUIRE(result.done());
+        REQUIRE(result.result());
+        CHECK_EQ(to_hex(bytes), "c882f5f4");
+    }
+
+    TEST_CASE("a resumable array traverses a materialized view as mutable") {
+        auto                   items = std::views::single(7) | std::views::transform(range_payload::project_integer<false>{});
+        const range_record     source{range_payload::one_proxy(items)};
+        std::vector<std::byte> bytes;
+
+        auto enc    = make_resumable_encoder(bytes);
+        auto result = enc(source);
+        REQUIRE(result.done());
+        REQUIRE(result.result());
+        CHECK_EQ(to_hex(bytes), "c8818107");
+    }
+
+    TEST_CASE("array payload validation follows the element binding used by each codec") {
+        // A ref_view can yield mutable references, but the array encoder binds each element as const.
+        using view    = decltype(viewed_record<static_tag<7>>::child);
+        using encoder = decltype(make_encoder<mutable_marker>(std::declval<std::vector<std::byte> &>()));
+        static_assert(!detail::codec_payload_encodes_one_item<encoder, view>());
+
+        // Decoding supplies a mutable destination, including after an indefinite array reads its child's header.
+        for (auto wire : {"c881182a", "c89f182aff"}) {
+            CAPTURE(wire);
+            const auto   input = to_bytes(wire);
+            auto         dec   = make_decoder<mutable_marker>(input);
+            marker_array decoded;
+
+            REQUIRE(dec(decoded));
+            CHECK_EQ(decoded.child.size(), 1U);
+            CHECK_EQ(dec.number, 42U);
+            CHECK(dec.tell() == input.cend());
+        }
+    }
+
     TEST_CASE_TEMPLATE("a reflected decoder checks the external tag before reading field zero", Record, member_encoded, numeric_record) {
         const Record           source{9};
         std::vector<std::byte> bytes;

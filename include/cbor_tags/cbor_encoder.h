@@ -124,11 +124,36 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
         detail::append_cbor_major_argument(appender_, data_, value, majorType);
     }
 
-    /** Writes a tag header after notifying any tag observer. The caller supplies the tagged value separately. */
+  private:
+    friend struct detail::tag_observer_access;
+
+    template <typename Owner = void> constexpr void notify_tag_observers(std::uint64_t tag) {
+        auto notify = [tag]<typename Codec>(Codec &codec) {
+            if constexpr (detail::HasEncodedCborTagObserver<Codec, Owner>) {
+                auto number = tag;
+                codec.observe_encoded_cbor_tag(number);
+            }
+        };
+        (notify(static_cast<Encoders<self_t> &>(*this)), ...);
+    }
+
+  public:
+    // Each observer gets its own cursor so a scan cannot consume another observer's input.
+    template <typename Iterator>
+        requires CBOR_TAGS_DETAIL_CODEC_CONSTRAINT
+    ((detail::HasEncodedCborItemObserver<Encoders<self_t>, Iterator> || ...)) constexpr void observe_encoded_cbor_item(Iterator first,
+                                                                                                                       Iterator last) {
+        auto notify = [&]<typename Codec>(Codec &codec) {
+            if constexpr (detail::HasEncodedCborItemObserver<Codec, Iterator>)
+                codec.observe_encoded_cbor_item(Iterator{first}, Iterator{last});
+        };
+        (notify(static_cast<Encoders<self_t> &>(*this)), ...);
+    }
+
+    /** Writes a tag header after notifying any tag observers. The caller supplies the tagged value separately. */
     constexpr void encode_tag_argument(std::uint64_t value) {
-        if constexpr (detail::HasEncodedCborTagObserver<self_t>) {
-            static_cast<self_t &>(*this).observe_encoded_cbor_tag(value);
-        }
+        if constexpr ((detail::HasEncodedCborTagObserver<Encoders<self_t>> || ...))
+            notify_tag_observers(value);
 
         encode_major_and_size(value, static_cast<byte_type>(0xC0));
     }

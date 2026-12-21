@@ -123,6 +123,20 @@ template <typename R> struct is_encoded_map_view<basic_encoded_map_view<R>> : st
 template <typename T>
 concept IsEncodedMapView = is_encoded_map_view<std::remove_cvref_t<T>>::value;
 
+namespace detail {
+
+// Match the iterators passed by each forwarding overload when checking
+// which installed observers can run during a retry.
+template <typename Item> struct encoded_item_iterator;
+template <IsEncodedItemView Item> struct encoded_item_iterator<Item> {
+    using type = std::ranges::iterator_t<const typename Item::range_type>;
+};
+
+template <typename Encoder, typename Item>
+concept ObservesEncodedItem = HasEncodedCborItemObserver<Encoder, typename encoded_item_iterator<std::remove_cvref_t<Item>>::type>;
+
+} // namespace detail
+
 } // namespace cbor::tags
 
 template <typename R>

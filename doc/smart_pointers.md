@@ -107,6 +107,11 @@ decoding a view or skipping an unknown CWT field, the decoder reserves each
 index without creating a pointee. A typed reference to a skipped object fails
 with `status_code::error`. References to later objects retain their indices.
 
+When a codec hands a tag to `decode_after_tag`, the selected decoder can
+read the same header as a typed pointer. That pointer owns the original
+index, so a later tag 29 resolves to the same object. The same rule applies
+when a variant selects a codec that reads its own tag.
+
 When forwarding an encoded item, array, or map view or an
 `encoded_item_segments` object, the shared pointer encoder scans the item for
 tag 28 before copying or borrowing the bytes. Wrapping segments with `as_bstr`
@@ -399,6 +404,11 @@ their wire shapes do not overlap. Nested variants participate in the same
 check. For example, with `using inner = std::variant<std::unique_ptr<unsigned>, std::string>`,
 `std::variant<inner, bool>` is unambiguous. Replacing `bool` with `unsigned`
 or `std::nullptr_t` would duplicate a wire shape of the pointer.
+
+Use `static_tag<N>` when a tag distinguishes an alternative. The decoder
+constructs a fresh alternative, so it cannot use a caller-supplied
+`dynamic_tag` for selection. A one-member untagged group exposes its
+member's tag to the same check.
 
 Automatic unique-pointer variant dispatch also requires every alternative's
 outer wire shape to be independent of an installed custom codec. If a codec

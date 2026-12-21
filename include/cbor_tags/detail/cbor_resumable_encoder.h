@@ -461,8 +461,9 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return false;
         else
             return is_static_tag_t<U>::value || is_dynamic_tag_t<U> || IsAnyHeader<U> ||
-                   !(IsArrayRangeWrapper<U> || IsMapRangeWrapper<U> || IsStringRangeWrapper<U> || IsEncodedItemView<U> || IsString<U> ||
-                     IsMap<U> || IsArray<U> || IsOptional<U> || IsVariant<U> || IsTaggedTuple<U> || IsUntaggedTuple<U> || IsAggregate<U>);
+                   !(IsArrayRangeWrapper<U> || IsMapRangeWrapper<U> || IsStringRangeWrapper<U> ||
+                     IsEncodedItemView<forwarded_item_t<encoder_type, T &>> || IsString<U> || IsMap<U> || IsArray<U> || IsOptional<U> ||
+                     IsVariant<U> || IsTaggedTuple<U> || IsUntaggedTuple<U> || IsAggregate<U>);
     }
 
     // Structural traversal must not bypass a plain mixin selected by ordinary dispatch.
@@ -525,9 +526,10 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             return container<true, true>(value.range_);
         else if constexpr (IsStringRangeWrapper<U>)
             return string_range(value.range_, value.chunk_size_, IsBstrRangeWrapper<U> ? std::byte{0x40} : std::byte{0x60});
-        else if constexpr (IsEncodedItemView<U>)
-            return raw_view(value);
-        else if constexpr (IsString<U>)
+        else if constexpr (IsEncodedItemView<forwarded_item_t<encoder_type, ordinary_argument &>>) {
+            using view = forwarded_item_t<encoder_type, ordinary_argument &>;
+            return raw_view(static_cast<const view &>(value));
+        } else if constexpr (IsString<U>)
             return string(value);
         else if constexpr (IsMap<U>)
             return container<true>(value);
@@ -746,6 +748,18 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
     template <typename T> resumable<status_code> raw_view(T &value) {
+        // Observe the complete item once, before the first payload write.
+        // Later windows resume only the remaining bytes.
+        if constexpr (ObservesEncodedItem<encoder_type, T>) {
+            auto observe = [this, &value] {
+                notify_encoded_view(encoder_, value);
+                return status_code::success;
+            };
+            const auto status = write_once(observe);
+            if (status != status_code::success)
+                co_return status;
+        }
+
         auto bytes = value.bytes();
         co_return co_await payload(bytes);
     }

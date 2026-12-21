@@ -449,7 +449,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
             if constexpr (indexed) {
                 outer_ = source_->chunk_count_ - 1;
             } else {
-                outer_ = std::prev(std::ranges::end(*source_->storage_));
+                outer_ = std::ranges::prev(std::ranges::end(*source_->storage_));
             }
 
             set_chunk_end();
@@ -488,7 +488,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
                     inner_.offset.reset();
                 inner_.previous.reset();
                 if (*inner_.current != std::ranges::begin(chunk()))
-                    inner_.previous = std::prev(*inner_.current);
+                    inner_.previous = std::ranges::prev(*inner_.current);
             }
         }
 
@@ -514,7 +514,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
                 // Do not revisit the preceding element on unchanged refresh
                 // or end probes. Unsized chunks need a changed boundary.
                 if (grew && inner_.previous)
-                    inner_.current = std::next(*inner_.previous);
+                    inner_.current = std::ranges::next(*inner_.previous);
                 else
                     inner_.current = boundary;
             }
@@ -567,7 +567,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
                     ++outer_;
                 } else {
                     assert(outer_.has_value());
-                    const auto next = std::next(*outer_);
+                    const auto next = std::ranges::next(*outer_);
                     if (next == std::ranges::end(*source_->storage_))
                         return nullptr;
                     outer_ = next;
@@ -602,7 +602,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
                     ++outer_;
                 } else {
                     assert(outer_.has_value());
-                    const auto next = std::next(*outer_);
+                    const auto next = std::ranges::next(*outer_);
                     if (next == std::ranges::end(*source_->storage_))
                         return;
                     outer_ = next;
@@ -707,7 +707,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
             if constexpr (indexed)
                 return last_chunk_ ? *last_chunk_ + 1 : std::size_t{};
             else
-                return last_chunk_ ? std::next(*last_chunk_) : std::ranges::begin(*storage_);
+                return last_chunk_ ? std::ranges::next(*last_chunk_) : std::ranges::begin(*storage_);
         }();
         const auto at_end = [&] {
             if constexpr (indexed)

@@ -313,9 +313,13 @@ template <typename Storage> [[nodiscard]] inline std::vector<std::byte> flatten_
     return segments.flatten();
 }
 
+template <> struct detail::encoded_item_iterator<encoded_item_segments> {
+    using type = detail::byte_segment_byte_iterator<byte_segments>;
+};
+
 template <typename Encoder> auto encode(Encoder &enc, const encoded_item_segments &item) {
-    using iterator = detail::byte_segment_byte_iterator<byte_segments>;
-    if constexpr (detail::HasEncodedCborItemObserver<Encoder, iterator>) {
+    if constexpr (detail::ObservesEncodedItem<Encoder, encoded_item_segments>) {
+        using iterator       = detail::encoded_item_iterator<encoded_item_segments>::type;
         const auto &segments = item.segments();
         enc.observe_encoded_cbor_item(iterator{segments.begin(), segments.end()}, iterator{segments.end(), segments.end()});
     }
