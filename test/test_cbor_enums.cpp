@@ -83,7 +83,7 @@ TEST_CASE("CBOR - optional enum") {
     CHECK_EQ(g, g2);
 }
 
-TEST_CASE("CBOR - enum decode slices through the underlying type") {
+TEST_CASE("enum decoding narrows integers to the underlying type by default") {
     {
         std::vector<std::byte> data;
         auto                   enc = make_encoder(data);

@@ -106,12 +106,15 @@ input ownership and destination behavior.
 | `trailing_input` | [`decode_exact<T>`](options.md#message-helpers) found unread bytes after the requested value. |
 | `input_output_aliasing` | Detected overlap between input and a mutable text- or byte-string destination. Use separate storage. |
 | `unsupported_operation` | The requested operation is unsupported for the selected type, such as `as_indefinite` on an integer. |
-| `size_limit_exceeded` | An item exceeds a size or depth limit for the requested operation. |
+| `size_limit_exceeded` | A size falls below its minimum or exceeds its maximum, or nesting exceeds the depth limit. An [indefinite header](decoder_resource_limits.md#header-descriptors) alone also cannot establish a nontrivial size bound. |
 | `unexpected_group_size` | An array, map, or payload has the wrong size for a fixed-size destination. |
 | `out_of_memory` | Allocation failed or the destination cannot hold the requested size. |
-| `no_match_for_*` | The input does not match the requested type or tag. A variant may try another compatible alternative. |
+| `no_match_for_tag_on_buffer` | The decoder expected a tag (major type 6) and found another major type. |
+| `no_match_for_tag` | The decoder read a tag, but its number did not match the requested tag. |
+| Other `no_match_for_*` codes | The input does not match the requested type. |
 | `cancelled` | A [resumable operation](resumable.md#await-completion-or-cancel) was cancelled, or destroyed while pending. |
 | `capacity_exceeded` | A resumable operation needs more bytes at once than its bounded source or output buffer can hold, as its `at_capacity()` reported. See [reclaiming sources and output buffers](resumable.md#implement-a-reclaiming-source-or-output-buffer). |
 
+On a type or tag mismatch a variant may try another compatible alternative.
 Malformed input stops variant decoding. These results describe the requested
-item; successful typed decoding does not validate trailing input.
+item. Successful typed decoding leaves trailing input unchecked.
