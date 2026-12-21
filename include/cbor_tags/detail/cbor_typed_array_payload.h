@@ -111,9 +111,10 @@ template <typename BitType> [[nodiscard]] BitType byteswap_bits(BitType value) n
     }
 }
 
+// Volatile elements require individual loads or stores in either byte order.
 template <typename T, typename Word>
 concept BulkSwappableElement =
-    (std::is_arithmetic_v<T> || std::same_as<T, float16_t>) &&
+    !std::is_volatile_v<T> && (std::is_arithmetic_v<T> || std::same_as<T, float16_t>) &&
     (std::same_as<Word, std::uint16_t> || std::same_as<Word, std::uint32_t> || std::same_as<Word, std::uint64_t>);
 
 // Wire payloads can be unaligned. Fixed-width copies let the compiler vectorize
@@ -188,9 +189,9 @@ void write_endian_payload_to(std::span<std::byte> output, std::span<const T> val
     if (values.empty()) {
         return;
     }
-    if constexpr (native_matches_byte_order<ByteOrder>) {
+    if constexpr (native_matches_byte_order<ByteOrder> && !std::is_volatile_v<T>) {
         std::memcpy(output.data(), values.data(), values.size_bytes());
-    } else if constexpr (BulkSwappableElement<value_type, bit_type>) {
+    } else if constexpr (BulkSwappableElement<T, bit_type>) {
         copy_swapped_payload<bit_type>(output, std::as_bytes(values));
     } else {
         auto *cursor = output.data();
@@ -228,19 +229,20 @@ template <typename T, typed_array_byte_order ByteOrder, typename AssignPayload>
 template <typed_array_byte_order ByteOrder, typename T>
     requires IsTypedArrayElementFor<T, ByteOrder>
 void read_endian_payload_to(std::span<T> values, std::span<const std::byte> payload) {
-    using bit_type = typename typed_array_traits<T, ByteOrder>::bit_type;
-    static_assert(sizeof(T) == sizeof(bit_type));
+    using value_type = std::remove_cv_t<T>;
+    using bit_type   = typename typed_array_traits<value_type, ByteOrder>::bit_type;
+    static_assert(sizeof(value_type) == sizeof(bit_type));
 
     if (payload.empty()) {
         return;
     }
-    if constexpr (native_matches_byte_order<ByteOrder>) {
+    if constexpr (native_matches_byte_order<ByteOrder> && !std::is_volatile_v<T>) {
         std::memcpy(values.data(), payload.data(), payload.size());
     } else if constexpr (BulkSwappableElement<T, bit_type>) {
         copy_swapped_payload<bit_type>(std::as_writable_bytes(values), payload);
     } else {
         for (auto &value : values) {
-            value   = from_endian<ByteOrder, T>(payload.first(sizeof(T)));
+            value   = from_endian<ByteOrder, value_type>(payload.first(sizeof(T)));
             payload = payload.subspan(sizeof(T));
         }
     }

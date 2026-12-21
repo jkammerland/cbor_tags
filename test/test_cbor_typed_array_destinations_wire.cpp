@@ -264,6 +264,26 @@ template <typename T, typed_array_byte_order Order, typename Word> void check_en
 
 TEST_SUITE("cbor_wire/typed_array_destinations") {
 
+    TEST_CASE("typed array segment copies read volatile elements in both byte orders") {
+        const std::array<volatile std::uint32_t, 2>   values{0x01234567U, 0x89abcdefU};
+        const std::span<const volatile std::uint32_t> input{values};
+
+        CHECK_EQ(to_hex(flatten_segments(encode_typed_array_segments_copy_be(input))), "d842480123456789abcdef");
+        CHECK_EQ(to_hex(flatten_segments(encode_typed_array_segments_copy(input))), "d8464867452301efcdab89");
+    }
+
+    TEST_CASE("typed array views read volatile payload bytes in both byte orders") {
+        using payload_type = std::span<const volatile std::byte>;
+        const std::vector<std::uint32_t> expected{0x01234567U, 0x89abcdefU};
+        const auto                       big    = to_bytes("0123456789abcdef");
+        const auto                       little = to_bytes("67452301efcdab89");
+
+        const typed_array_view_be<std::uint32_t, payload_type> big_view{payload_type{big}};
+        const typed_array_view<std::uint32_t, payload_type>    little_view{payload_type{little}};
+        CHECK_EQ(big_view.copy_values(), expected);
+        CHECK_EQ(little_view.copy_values(), expected);
+    }
+
     TEST_CASE("typed arrays preserve unaligned endian blocks and partial tails") {
         check_endian_blocks<std::int16_t, typed_array_byte_order::big>(73, std::uint16_t{0xa120});
         check_endian_blocks<std::int16_t, typed_array_byte_order::little>(77, std::uint16_t{0xa120});
