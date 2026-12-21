@@ -23,6 +23,15 @@ template <typename R>
 concept TypedArrayPayloadRange =
     std::ranges::view<R> && std::copy_constructible<R> && std::ranges::forward_range<const R> && tags::detail::ByteLikeRange<const R>;
 
+// Bulk materialization creates a vector of the final size before filling it.
+// Keep element-wise construction for custom values with stricter requirements.
+template <typename T, typename R>
+concept BulkCopyableTypedArrayView =
+    std::ranges::contiguous_range<const R> && std::ranges::sized_range<const R> &&
+    tags::detail::RangeByteLike<std::ranges::range_reference_t<const R>> &&
+    !std::is_volatile_v<std::remove_reference_t<std::ranges::range_reference_t<const R>>> && !std::same_as<T, bool> &&
+    (std::is_trivially_default_constructible_v<T> || std::same_as<T, float128_t>) && std::is_trivially_move_assignable_v<T>;
+
 template <typename Decoder, typename R>
 concept DecodableTypedArrayPayloadRange =
     TypedArrayPayloadRange<R> &&
