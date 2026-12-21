@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <cbor_tags/cbor_decoder.h>
+#include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/codec/typed_array.h>
 #include <cstddef>
 #include <cstdint>
@@ -210,9 +211,67 @@ template <typename Container> void check_circular_buffer_destination() {
 }
 #endif
 
+template <typename T, typed_array_byte_order Order, typename Word> void check_endian_blocks(std::uint8_t tag, Word pattern) {
+    // Exercise both sides of the bulk threshold and an odd final group.
+    constexpr auto block = 128U / sizeof(T);
+    for (const auto count : {block - 1, block, block + 3}) {
+        CAPTURE(count);
+        CAPTURE(tag);
+
+        // A preceding integer places the payload at byte offset five.
+        std::vector<std::byte> expected{std::byte{1}, std::byte{0xd8}, std::byte{tag}, std::byte{0x58},
+                                        static_cast<std::byte>(count * sizeof(T))};
+        std::vector<T>         source;
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto bits = static_cast<Word>(pattern + index);
+            source.push_back(std::bit_cast<T>(bits));
+            for (std::size_t byte = 0; byte < sizeof(T); ++byte) {
+                const auto shift = Order == typed_array_byte_order::big ? sizeof(T) - 1 - byte : byte;
+                expected.push_back(static_cast<std::byte>(bits >> (shift * 8U)));
+            }
+        }
+
+        std::vector<std::byte> encoded;
+        REQUIRE(make_encoder<codec::typed_array>(encoded)(1, typed_array_ref<T, Order>{source}));
+        CHECK_EQ(encoded, expected);
+
+        // Compare representations so the floating-point NaN payloads are observable.
+        const auto            input    = std::span<const std::byte>{expected}.subspan(1);
+        const auto            original = std::as_bytes(std::span{source});
+        typed_array<T, Order> owned;
+        REQUIRE(make_decoder<codec::typed_array>(input)(owned));
+        CHECK(std::ranges::equal(std::as_bytes(owned.span()), original));
+
+        typed_array_view<T, std::span<const std::byte>, Order> view;
+        REQUIRE(make_decoder<codec::typed_array>(input)(view));
+        const auto copy = view.copy_values();
+        CHECK(std::ranges::equal(std::as_bytes(std::span{copy}), original));
+
+        std::vector<T> storage(count + 2, T{1});
+        auto           destination = std::span{storage}.subspan(1, count);
+        if constexpr (Order == typed_array_byte_order::big) {
+            REQUIRE(make_decoder<codec::typed_array>(input)(as_typed_array_be(destination)));
+        } else {
+            REQUIRE(make_decoder<codec::typed_array>(input)(as_typed_array(destination)));
+        }
+        CHECK(std::ranges::equal(std::as_bytes(destination), original));
+        CHECK_EQ(storage.front(), T{1});
+        CHECK_EQ(storage.back(), T{1});
+    }
+}
+
 } // namespace
 
 TEST_SUITE("cbor_wire/typed_array_destinations") {
+
+    TEST_CASE("typed arrays preserve unaligned endian blocks and partial tails") {
+        check_endian_blocks<std::int16_t, typed_array_byte_order::big>(73, std::uint16_t{0xa120});
+        check_endian_blocks<std::int16_t, typed_array_byte_order::little>(77, std::uint16_t{0xa120});
+        check_endian_blocks<float, typed_array_byte_order::big>(81, std::uint32_t{0x7fc12345});
+        check_endian_blocks<float, typed_array_byte_order::little>(85, std::uint32_t{0x7fc12345});
+        check_endian_blocks<double, typed_array_byte_order::big>(82, std::uint64_t{0x7ff8123456789abc});
+        check_endian_blocks<double, typed_array_byte_order::little>(86, std::uint64_t{0x7ff8123456789abc});
+    }
 
     TEST_CASE("typed array destinations decode independently specified endian payloads") {
         SUBCASE("little endian int32 and trailing item") {

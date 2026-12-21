@@ -2,12 +2,12 @@
 
 #include "cbor_tags/cbor.h"
 #include "cbor_tags/detail/cbor_extension_decode.h"
+#include "cbor_tags/detail/cbor_typed_array_payload.h"
 
 #include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -77,8 +77,8 @@ template <TypedArrayDestinationRange R> [[nodiscard]] status_code typed_array_de
     return status_code::success;
 }
 
-template <bool NativeEndian, typename Decoder, TypedArrayDestinationRange R, typename DecodeValue>
-[[nodiscard]] status_code decode_typed_array_range(Decoder &dec, R &range, std::uint64_t byte_count, DecodeValue decode_value) {
+template <rfc8746::typed_array_byte_order ByteOrder, typename Decoder, TypedArrayDestinationRange R>
+[[nodiscard]] status_code decode_typed_array_range(Decoder &dec, R &range, std::uint64_t byte_count) {
     using value_type  = std::ranges::range_value_t<R>;
     const auto count  = byte_count / sizeof(value_type);
     auto       status = typed_array_destination_size_status(range, count);
@@ -103,14 +103,8 @@ template <bool NativeEndian, typename Decoder, TypedArrayDestinationRange R, typ
                 return status_code::success;
             }
             const auto *bytes = reinterpret_cast<const std::byte *>(std::ranges::data(payload));
-            if constexpr (NativeEndian) {
-                std::memcpy(std::ranges::data(range), bytes, static_cast<std::size_t>(byte_count));
-            } else {
-                for (auto &value : range) {
-                    value = decode_value(std::span<const std::byte>{bytes, sizeof(value_type)});
-                    bytes += sizeof(value_type);
-                }
-            }
+            rfc8746::detail::read_endian_payload_to<ByteOrder>(std::span{std::ranges::data(range), static_cast<std::size_t>(count)},
+                                                               {bytes, static_cast<std::size_t>(byte_count)});
             return status_code::success;
         });
     } else {
@@ -136,7 +130,7 @@ template <bool NativeEndian, typename Decoder, TypedArrayDestinationRange R, typ
                     }
                     byte = static_cast<std::byte>(dec.read_uint8());
                 }
-                write_value(decode_value(std::span<const std::byte>{bytes}));
+                write_value(rfc8746::detail::from_endian<ByteOrder, value_type>(bytes));
             }
             return status_code::success;
         };
