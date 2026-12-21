@@ -8,6 +8,7 @@
 #include "cbor_tags/cbor_reflection.h"
 #include "cbor_tags/cbor_simple.h"
 #include "cbor_tags/cbor_sinks.h"
+#include "cbor_tags/detail/cbor_attributes.h"
 #include "cbor_tags/detail/cbor_decode_elements.h"
 #include "cbor_tags/detail/cbor_decode_error.h"
 #include "cbor_tags/detail/cbor_item.h"
@@ -2054,19 +2055,20 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                           std::forward<Tuple>(fields));
     }
 
-    static constexpr bool has_tag_observer = (detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...);
-    static constexpr bool has_deferred_tag = (detail::DefersDecodedTag<Decoders<self_t>> || ...);
-
     // Decoders without a tag observer need no replay state or storage.
     struct no_tag_observer {};
-
-    [[no_unique_address]] std::conditional_t<has_tag_observer, std::optional<size_type>, no_tag_observer> reread_tag_end_{};
-
     struct no_tag_count {};
-    [[no_unique_address]] std::conditional_t<has_tag_observer, std::size_t, no_tag_count> observed_tags_{};
-
     struct no_deferred_tag {};
-    [[no_unique_address]] std::conditional_t<has_deferred_tag, bool, no_deferred_tag> collecting_{};
+
+    static constexpr bool has_tag_observer = (detail::HasDecodedCborTagObserver<Decoders<self_t>> || ...);
+    static constexpr bool has_deferred_tag = (detail::DefersDecodedTag<Decoders<self_t>> || ...);
+    using tag_replay_state                 = std::conditional_t<has_tag_observer, std::optional<size_type>, no_tag_observer>;
+    using tag_count_state                  = std::conditional_t<has_tag_observer, std::size_t, no_tag_count>;
+    using collection_state                 = std::conditional_t<has_deferred_tag, bool, no_deferred_tag>;
+
+    CBOR_TAGS_DETAIL_NO_UNIQUE_ADDRESS tag_replay_state reread_tag_end_{};
+    CBOR_TAGS_DETAIL_NO_UNIQUE_ADDRESS tag_count_state  observed_tags_{};
+    CBOR_TAGS_DETAIL_NO_UNIQUE_ADDRESS collection_state collecting_{};
 
     friend struct detail::tag_observer_access;
 

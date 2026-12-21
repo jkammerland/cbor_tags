@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cbor_tags/cbor_decoder.h"
+#include "cbor_tags/detail/cbor_attributes.h"
 #include "cbor_tags/detail/cbor_resumable_concepts.h"
 #include "cbor_tags/detail/cbor_resumable_control.h"
 #include "cbor_tags/detail/cbor_resumable_leaf.h"
@@ -1308,9 +1309,9 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     // Keep a tentative hook and its suspended child alive while another
     // alternative sees the same tag. Only the enclosing choice waits for input.
     struct pending_tag_read {
-        [[no_unique_address]] observed_tag_access::candidate<decoder_type> tags;
-        resumable<status_code>                                             work;
-        std::coroutine_handle<>                                            leaf;
+        CBOR_TAGS_DETAIL_NO_UNIQUE_ADDRESS observed_tag_access::candidate<decoder_type> tags;
+        resumable<status_code>                                                          work;
+        std::coroutine_handle<>                                                         leaf;
 
         pending_tag_read(decoder_type &decoder, resumable<status_code> read)
             : tags{decoder}, work(std::move(read)), leaf(resumable_access::handle(work)) {}
