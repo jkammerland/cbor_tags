@@ -344,6 +344,28 @@ template <typename Self, typename Argument> struct resumable_retry_traits<static
 namespace {
 using marker_test::explicit_tokens;
 
+// Adapters can reuse the built-in bulk iterator while exposing only the
+// remaining extent or relying solely on their end iterator.
+struct remaining_only_source : ct::input_source<std::vector<std::byte>> {
+    using input_source::input_source;
+
+  private:
+    using input_source::size;
+};
+
+struct iterator_only_source : remaining_only_source {
+    using remaining_only_source::remaining_only_source;
+
+  private:
+    using remaining_only_source::remaining_size;
+};
+
+static_assert(ct::detail::HasBulkUnsignedRead<remaining_only_source::iterator>);
+static_assert(!std::ranges::sized_range<const remaining_only_source>);
+static_assert(ct::detail::HasRemainingInputSize<remaining_only_source, remaining_only_source::iterator>);
+static_assert(!std::ranges::sized_range<const iterator_only_source>);
+static_assert(!ct::detail::HasRemainingInputSize<iterator_only_source, iterator_only_source::iterator>);
+
 // Once the retry frame exists, a short argument needs no further allocation.
 // Run assertions after the guard releases the test framework's allocator.
 ct::resume_state resume_without_allocation(auto &operation) {
@@ -751,6 +773,41 @@ TEST_SUITE("cbor_wire/resumable") {
         check_tag_mismatch<tuple, marker_test::reject_tag>("d90064", ct::status_code::size_limit_exceeded);
         check_tag_mismatch<std::optional<marker_test::reading>>("d865", ct::status_code::no_match_for_tag);
         check_tag_mismatch<std::variant<marker_test::reading, int>>("d865", ct::status_code::no_match_in_variant_on_buffer);
+    }
+
+    TEST_CASE_TEMPLATE("unsized adapters with a bulk iterator retain split lengths", Source, remaining_only_source, iterator_only_source) {
+        auto                   bytes = to_bytes("5900");
+        Source                 source{bytes};
+        std::vector<std::byte> value;
+        auto                   operation = ct::make_resumable_decoder(source)(value);
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(to_hex(operation.remaining_input()) == "5900");
+        CHECK(value.empty());
+
+        bytes.insert(bytes.end(), {std::byte{1}, std::byte{7}});
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == 4);
+        CHECK(to_hex(value) == "07");
+    }
+
+    TEST_CASE_TEMPLATE("unsized adapters with a bulk iterator retain split floats", Source, remaining_only_source, iterator_only_source) {
+        auto   bytes = to_bytes("fa3fc0");
+        Source source{bytes};
+        float  value     = 42.0f;
+        auto   operation = ct::make_resumable_decoder(source)(value);
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(to_hex(operation.remaining_input()) == "fa3fc0");
+        CHECK(value == 42.0f);
+
+        bytes.insert(bytes.end(), {std::byte{}, std::byte{}, std::byte{9}});
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == 5);
+        CHECK(value == 1.5f);
+        CHECK(to_hex(operation.remaining_input()) == "09");
     }
 
     TEST_CASE("an unsized source suspends within a length without allocating") {
