@@ -1794,6 +1794,15 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
                                                    (has_range_extent || detail::HasRemainingInputSize<InputBuffer, iterator_t>);
     static constexpr bool precheck_scalar_extent = has_range_extent || can_read_bulk_unsigned;
 
+    // An unsized bulk adapter can report an exact remaining extent without a
+    // prewalk. If it is short, consume that prefix once before reporting failure.
+    constexpr void consume_short_unsized_scalar() {
+        if constexpr (!has_range_extent) {
+            while (!reader_.empty(data_))
+                static_cast<void>(reader_.read(data_));
+        }
+    }
+
     // Direct readers throw on malformed or incomplete arguments. Structural
     // retries use the same parser and suspend on an incomplete status.
     static constexpr void require_argument(status_code status) {
@@ -1830,8 +1839,10 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         const auto payload_size = detail::cbor_argument_payload_size(info);
         if constexpr (precheck_scalar_extent) {
-            if (reader_.empty(data_, payload_size - 1U))
+            if (reader_.empty(data_, payload_size - 1U)) {
+                consume_short_unsized_scalar();
                 return status_code::incomplete;
+            }
         }
 
         if constexpr (IsContiguous<InputBuffer>) {
@@ -1886,6 +1897,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         constexpr auto byte_count = sizeof(UInt);
         if constexpr (precheck_scalar_extent) {
             if (reader_.empty(data_, byte_count - 1U)) {
+                consume_short_unsized_scalar();
                 throw parse_incomplete_exception("Unexpected end of input");
             }
         }

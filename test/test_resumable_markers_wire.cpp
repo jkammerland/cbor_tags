@@ -802,6 +802,30 @@ TEST_SUITE("cbor_wire/resumable") {
         check("fa3fc0", 42.0f);
     }
 
+    TEST_CASE_TEMPLATE("one-shot scalar reads reach the end of unsized bulk adapters", Source, remaining_only_source,
+                       iterator_only_source) {
+        static_assert(!std::ranges::sized_range<const Source>);
+        static_assert(ct::detail::HasBulkUnsignedRead<typename Source::iterator>);
+
+        auto check = [](std::string_view hex, auto initial) {
+            CAPTURE(hex);
+            auto       bytes = to_bytes(hex);
+            Source     source{bytes};
+            auto       decoder = ct::make_decoder(source);
+            auto       value   = initial;
+            const auto result  = decoder(value);
+
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == ct::status_code::incomplete);
+            CHECK(value == initial);
+            CHECK(decoder.byte_offset() == bytes.size());
+            CHECK(decoder.tell() == source.end());
+        };
+
+        check("1900", 42U);
+        check("fa3fc0", 42.0f);
+    }
+
     TEST_CASE_TEMPLATE("unsized adapters with a bulk iterator retain split lengths", Source, remaining_only_source, iterator_only_source) {
         auto                   bytes = to_bytes("5900");
         Source                 source{bytes};
