@@ -344,14 +344,16 @@ template <typename Self, typename Argument> struct resumable_retry_traits<static
 namespace {
 using marker_test::explicit_tokens;
 
-// Adapters can reuse the built-in bulk iterator while exposing only the
+// Adapters can reuse a built-in iterator while exposing only the
 // remaining extent or relying solely on their end iterator.
-struct remaining_only_source : ct::input_source<std::vector<std::byte>> {
-    using input_source::input_source;
+template <typename Storage> struct source_without_size : ct::input_source<Storage> {
+    using ct::input_source<Storage>::input_source;
 
   private:
-    using input_source::size;
+    using ct::input_source<Storage>::size;
 };
+
+using remaining_only_source = source_without_size<std::vector<std::byte>>;
 
 struct iterator_only_source : remaining_only_source {
     using remaining_only_source::remaining_only_source;
@@ -773,6 +775,31 @@ TEST_SUITE("cbor_wire/resumable") {
         check_tag_mismatch<tuple, marker_test::reject_tag>("d90064", ct::status_code::size_limit_exceeded);
         check_tag_mismatch<std::optional<marker_test::reading>>("d865", ct::status_code::no_match_for_tag);
         check_tag_mismatch<std::variant<marker_test::reading, int>>("d865", ct::status_code::no_match_in_variant_on_buffer);
+    }
+
+    TEST_CASE("one-shot scalar reads consume the available prefix on unsized list input") {
+        using source_type = source_without_size<std::list<std::byte>>;
+        static_assert(!std::ranges::sized_range<const source_type>);
+        static_assert(!ct::detail::HasBulkUnsignedRead<source_type::iterator>);
+        static_assert(ct::detail::HasRemainingInputSize<source_type, source_type::iterator>);
+
+        auto check = [](std::string_view hex, auto initial) {
+            CAPTURE(hex);
+            const auto           wire = to_bytes(hex);
+            std::list<std::byte> bytes{wire.begin(), wire.end()};
+            source_type          source{bytes};
+            auto                 decoder = ct::make_decoder(source);
+            auto                 value   = initial;
+            const auto           result  = decoder(value);
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == ct::status_code::incomplete);
+            CHECK(value == initial);
+            CHECK(decoder.byte_offset() == bytes.size());
+            CHECK(decoder.tell() == source.end());
+        };
+
+        check("1900", 42U);
+        check("fa3fc0", 42.0f);
     }
 
     TEST_CASE_TEMPLATE("unsized adapters with a bulk iterator retain split lengths", Source, remaining_only_source, iterator_only_source) {

@@ -1787,11 +1787,12 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
   private:
     template <typename, typename, template <typename> typename...> friend class detail::resumable_decode_context;
 
-    // An adapter can expose a bulk iterator without supplying an extent.
-    // Bulk scalar reads require an exact availability check before traversal.
-    static constexpr bool has_scalar_extent =
-        IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer> || detail::HasRemainingInputSize<InputBuffer, iterator_t>;
-    static constexpr bool can_read_bulk_unsigned = has_scalar_extent && detail::HasBulkUnsignedRead<decltype(reader_type::position_)>;
+    // Bulk iterators require a checked extent. Other unsized input consumes
+    // the available prefix byte by byte, preserving the one-shot failure offset.
+    static constexpr bool has_range_extent       = IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer>;
+    static constexpr bool can_read_bulk_unsigned = detail::HasBulkUnsignedRead<decltype(reader_type::position_)> &&
+                                                   (has_range_extent || detail::HasRemainingInputSize<InputBuffer, iterator_t>);
+    static constexpr bool precheck_scalar_extent = has_range_extent || can_read_bulk_unsigned;
 
     // Direct readers throw on malformed or incomplete arguments. Structural
     // retries use the same parser and suspend on an incomplete status.
@@ -1828,7 +1829,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             return status_code::invalid_additional_info;
 
         const auto payload_size = detail::cbor_argument_payload_size(info);
-        if constexpr (has_scalar_extent) {
+        if constexpr (precheck_scalar_extent) {
             if (reader_.empty(data_, payload_size - 1U))
                 return status_code::incomplete;
         }
@@ -1856,7 +1857,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             // Unsized ranges consume a prefix once, without a lookahead walk.
             std::uint64_t argument{};
             for (std::uint8_t i = 0; i < payload_size; ++i) {
-                if constexpr (!has_scalar_extent) {
+                if constexpr (!precheck_scalar_extent) {
                     if (reader_.empty(data_))
                         return status_code::incomplete;
                 }
@@ -1883,7 +1884,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 #endif
     constexpr UInt read_fixed_uint() {
         constexpr auto byte_count = sizeof(UInt);
-        if constexpr (has_scalar_extent) {
+        if constexpr (precheck_scalar_extent) {
             if (reader_.empty(data_, byte_count - 1U)) {
                 throw parse_incomplete_exception("Unexpected end of input");
             }
@@ -1894,7 +1895,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         UInt value{};
         for (std::size_t index = 0; index < byte_count; ++index) {
-            if constexpr (!has_scalar_extent) {
+            if constexpr (!precheck_scalar_extent) {
                 if (reader_.empty(data_)) {
                     throw parse_incomplete_exception("Unexpected end of input");
                 }
