@@ -288,14 +288,6 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if (major != expected || (require_indefinite && info != std::byte{31}))
                 return major_type_mismatch_status(expected);
 
-            // Avoid throwing for a split argument when the source knows its
-            // remaining extent. Other sources must traverse the bytes only once.
-            if constexpr (HasRemainingInputSize<Source, typename Source::position_type>) {
-                const auto bytes = cbor_argument_payload_size(cbor_byte_to_u8(info));
-                if (bytes != 0 && decoder_.reader_.empty(source_, bytes - 1U))
-                    return status_code::incomplete;
-            }
-
             return decode_argument(info);
         });
     }
@@ -304,7 +296,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         return retry_incomplete([this, &header, require_indefinite] {
             constexpr auto expected = static_cast<major_type>(get_major_3_bit_tag<Header>() >> 5);
             const auto     status =
-                read_header(expected, [&](std::byte info) { return decoder_.decode_size_header(header, info); }, require_indefinite);
+                read_header(expected, [&](std::byte info) { return decoder_.try_read_size_header(header, info); }, require_indefinite);
             return finish_attempt(status);
         });
     }
@@ -892,7 +884,12 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         static_assert((TagObserverRetryAllowed<Tag, Codecs<decoder_type>> && ...),
                       "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in");
 
-        return read_header(major_type::Tag, [&](std::byte info) { return decoder_.decode_tag_argument(info, tag); });
+        return read_header(major_type::Tag, [&](std::byte info) {
+            const auto status = decoder_.try_read_unsigned(info, tag);
+            if (status != status_code::success)
+                return status;
+            return decoder_.template observe_tag_argument<true>(tag);
+        });
     }
 
     template <typename Tag> resumable<status_code> match_tag(Tag expected) {

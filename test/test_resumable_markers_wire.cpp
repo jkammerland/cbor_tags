@@ -1,5 +1,6 @@
 #include "test_util.h"
 
+#include <array>
 #include <cbor_tags/cbor_resumable.h>
 #include <cbor_tags/cbor_resumable_ring.h>
 #include <cstddef>
@@ -7,6 +8,7 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -241,6 +243,14 @@ template <typename Self> struct log_tags : ct::codec::decoder_base<Self> {
     }
 };
 
+template <typename Self> struct reject_tag : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code observe_decoded_cbor_tag(std::uint64_t tag) {
+        return tag == 100 ? ct::status_code::size_limit_exceeded : ct::status_code::success;
+    }
+};
+
 struct tagged_field {
     ct::static_tag<100> cbor_tag;
     int                 value{};
@@ -307,6 +317,10 @@ template <typename T, typename Self> struct resumable_retry_traits<T, marker_tes
 };
 
 template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::log_tags<Self>> {
+    static constexpr bool decode = true;
+};
+
+template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::reject_tag<Self>> {
     static constexpr bool decode = true;
 };
 
@@ -425,6 +439,31 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE(operation.result());
         CHECK(*operation.result() == 26);
         CHECK(values == std::vector<int>(24, 1));
+    }
+
+    TEST_CASE("complete structural headers check each argument extent once") {
+        struct counted_ring : ct::input_ring<8> {
+            mutable std::array<std::size_t, 9> queries{};
+
+            std::size_t remaining_size(iterator from) const noexcept {
+                ++queries[from.offset()];
+                return ct::input_ring<8>::remaining_size(from);
+            }
+        } input;
+
+        // Tag 1000 and a non-minimal two-byte string length each have a
+        // separate argument, followed by one payload byte and a trailing item.
+        const auto wire = to_bytes("d903e85900010709");
+        REQUIRE(input.append(wire) == wire.size());
+        std::tuple<ct::static_tag<1000>, std::vector<std::byte>> value;
+        auto                                                     operation = ct::make_resumable_decoder(input)(value);
+        REQUIRE(operation.done());
+        REQUIRE(operation.result());
+        CHECK(input.queries[1] == 1);
+        CHECK(input.queries[4] == 1);
+        CHECK(to_hex(std::get<1>(value)) == "07");
+        CHECK(operation.committed_bytes() == 7);
+        CHECK(to_hex(operation.remaining_input()) == "09");
     }
 
     TEST_CASE("a mismatched container header preserves the ordinary decoder error") {
@@ -702,13 +741,40 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(std::get<1>(std::get<record>(value)) == 7);
     }
 
-    TEST_CASE("structural tag mismatches preserve the ordinary decoder status") {
+    TEST_CASE("structural tag errors preserve the ordinary decoder status") {
         using tuple = std::tuple<ct::static_tag<100>, int>;
 
         check_tag_mismatch<tuple>("07", ct::status_code::no_match_for_tag_on_buffer);
+        check_tag_mismatch<tuple>("5b", ct::status_code::no_match_for_tag_on_buffer);
+        check_tag_mismatch<tuple>("df", ct::status_code::invalid_additional_info);
         check_tag_mismatch<tuple>("d865", ct::status_code::no_match_for_tag);
+        check_tag_mismatch<tuple, marker_test::reject_tag>("d90064", ct::status_code::size_limit_exceeded);
         check_tag_mismatch<std::optional<marker_test::reading>>("d865", ct::status_code::no_match_for_tag);
         check_tag_mismatch<std::variant<marker_test::reading, int>>("d865", ct::status_code::no_match_in_variant_on_buffer);
+    }
+
+    TEST_CASE("an unsized source suspends within a length without allocating") {
+        std::list<std::byte>  bytes{std::byte{0x5b}};
+        std::ranges::subrange input{bytes.begin(), bytes.end()};
+        static_assert(!std::ranges::sized_range<decltype(input)>);
+
+        std::vector<std::byte> value;
+        auto                   decoder   = ct::make_resumable_decoder(input);
+        auto                   operation = decoder(value);
+        REQUIRE_FALSE(operation.done());
+
+        // The last byte of a non-minimal eight-byte argument is still missing.
+        bytes.insert(bytes.end(), 7, std::byte{});
+        REQUIRE(resume_without_allocation(operation) == ct::resume_state::need_input);
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(value.empty());
+
+        bytes.insert(bytes.end(), {std::byte{1}, std::byte{7}, std::byte{9}});
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == 10);
+        CHECK(to_hex(value) == "07");
+        CHECK(to_hex(operation.remaining_input()) == "09");
     }
 
     TEST_CASE("a split byte string length waits without allocating across a ring wrap") {
