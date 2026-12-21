@@ -15,7 +15,7 @@ struct Temperature {
 
 namespace codec {
 
-// This codec encodes and decodes Temperature as one CBOR integer.
+// The application protocol identifies a temperature with tag 60017.
 template <typename Self> struct temperature : cbor::tags::codec::base<Self> {
     using base = cbor::tags::codec::base<Self>;
     using base::decode;
@@ -23,12 +23,19 @@ template <typename Self> struct temperature : cbor::tags::codec::base<Self> {
 
     void encode(const Temperature &value) {
         auto &encoder = static_cast<Self &>(*this);
+        encoder.encode(static_tag<60017>{});
         encoder.encode(value.degrees);
     }
 
-    status_code decode(Temperature &value, major_type major, std::byte additional_info) {
+    // Take the whole item so a direct call checks the tag before reading the field.
+    status_code decode(Temperature &value) {
         auto &decoder = static_cast<Self &>(*this);
-        return decoder.decode(value.degrees, major, additional_info);
+        const auto status = decoder.decode(static_tag<60017>{});
+        if (status != status_code::success) {
+            return status;
+        }
+
+        return decoder.decode(value.degrees);
     }
 };
 
@@ -36,7 +43,7 @@ template <typename Self> struct temperature : cbor::tags::codec::base<Self> {
 }
 
 /**
-temperature = int
+temperature = #6.60017(int)
 */
 int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
@@ -51,29 +58,41 @@ int main() {
         return 1;
     }
 
-    // Declare receivers for the ordinary integer and application value.
+    // Read the tag and integer with the ordinary decoder.
     int decoded_integer{};
+    auto ordinary = make_decoder(buffer);
+    if (!ordinary(static_tag<60017>{}, decoded_integer)) {
+        return 1;
+    }
+
+    // Check the payload and complete consumption independently of the mixin.
+    if (decoded_integer != source.degrees || ordinary.tell() != buffer.end()) {
+        return 2;
+    }
+
+    // Let the application codec decode the same item into Temperature.
     app::Temperature received;
-
-    // Decode the same data as an ordinary integer.
-    auto integer_decoder = make_decoder(buffer);
-    if (!integer_decoder(decoded_integer)) {
-        return 2;
-    }
-
-    // Check the integer representation and complete consumption.
-    if (decoded_integer != source.degrees || integer_decoder.tell() != buffer.end()) {
-        return 2;
-    }
-
-    // Use the same codec to decode the integer into Temperature.
     auto decoder = make_decoder<app::codec::temperature>(buffer);
     if (!decoder(received)) {
         return 1;
     }
 
-    // Check the application value reconstructed from the integer.
+    // Check the reconstructed value and complete consumption.
     if (received.degrees != source.degrees || decoder.tell() != buffer.end()) {
+        return 2;
+    }
+
+    // Write the same integer without a tag using the ordinary encoder.
+    std::vector<std::byte> untagged;
+    auto ordinary_encoder = make_encoder(untagged);
+    if (!ordinary_encoder(source.degrees)) {
+        return 1;
+    }
+
+    // The application codec requires the tag even for a direct call.
+    auto untagged_decoder = make_decoder<app::codec::temperature>(untagged);
+    auto result = untagged_decoder(received);
+    if (result || result.error() != status_code::no_match_for_tag_on_buffer) {
         return 2;
     }
     return 0;

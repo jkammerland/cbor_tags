@@ -35,7 +35,7 @@ example is standalone and uses standard-library storage.
 | [14_item_visitor.cpp](14_item_visitor.cpp) | Visit one item | Print value bytes at their nesting depth, separating groups and omitting container headers. |
 | [15_typed_array.cpp](15_typed_array.cpp) | Opt into typed arrays | RFC 8746 arrays decode into owning typed arrays, reusable numeric sequences, or exact-size spans. |
 | [16_unique_pointer.cpp](16_unique_pointer.cpp) | Opt into unique pointers | A pointee encodes as its value; an empty pointer encodes null. |
-| [17_custom_codec.cpp](17_custom_codec.cpp) | Write an application codec | An explicit codec represents Temperature as one integer rather than an aggregate array. |
+| [17_custom_codec.cpp](17_custom_codec.cpp) | Write an application codec | A codec writes `Temperature` as a tagged integer and checks the tag before reading the degrees. |
 | [18_cddl_schema.cpp](18_cddl_schema.cpp) | Generate a schema | Generate and print the same record schema introduced in example 04. |
 | [19_experimental_ranges.cpp](19_experimental_ranges.cpp) | Encode a filtered range | Avoid an intermediate container while still writing CBOR bytes. |
 | [20_experimental_byte_view.cpp](20_experimental_byte_view.cpp) | Borrow a decoded byte payload | A decoded span points into the encoded input rather than copying its payload. |
