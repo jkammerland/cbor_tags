@@ -895,6 +895,97 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(received == payload);
     }
 
+    TEST_CASE("indefinite strings reject invalid chunk headers before reading an argument") {
+        // The first chunk is committed. A nested indefinite string or a
+        // text chunk cannot continue a byte string, even with no length bytes.
+        for (auto initial : {std::byte{0x5f}, std::byte{0x79}}) {
+            for (const bool use_sink : {false, true}) {
+                auto                   input   = to_bytes("5f4107");
+                auto                   decoder = ct::make_resumable_decoder(input);
+                std::vector<std::byte> received;
+                auto                   sink = ct::as_bstr_sink(
+                    [&](std::span<const std::byte> bytes) { received.insert(received.end(), bytes.begin(), bytes.end()); });
+
+                auto operation = use_sink ? decoder(sink) : decoder(received);
+                REQUIRE_FALSE(operation.done());
+                REQUIRE(to_hex(received) == "07");
+
+                input.push_back(initial);
+                REQUIRE(operation.resume() == ct::resume_state::done);
+                REQUIRE_FALSE(operation.result());
+                CHECK(operation.result().error() == ct::status_code::malformed_structure);
+                CHECK(operation.committed_bytes() == 3);
+                CHECK(to_hex(operation.remaining_input()) == to_hex(initial));
+                CHECK(to_hex(received) == "07");
+            }
+        }
+    }
+
+    TEST_CASE("a split string chunk length leaves the sink untouched until complete") {
+        auto        input   = to_bytes("7f7900");
+        auto        decoder = ct::make_resumable_decoder(input);
+        std::string received;
+        std::size_t calls{};
+        auto        operation = decoder(ct::as_tstr_sink([&](std::string_view text) {
+            ++calls;
+            received.append(text);
+        }));
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 1);
+        CHECK(to_hex(operation.remaining_input()) == "7900");
+        REQUIRE(resume_without_allocation(operation) == ct::resume_state::need_input);
+        CHECK(received.empty());
+        CHECK(calls == 0);
+
+        const auto tail = to_bytes("0141ff01");
+        input.insert(input.end(), tail.begin(), tail.end());
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == 6);
+        CHECK(received == "A");
+        CHECK(calls == 1);
+        CHECK(to_hex(operation.remaining_input()) == "01");
+    }
+
+    TEST_CASE("a break commits before reporting an undersized string") {
+        auto        input   = to_bytes("7f6141");
+        auto        decoder = ct::make_resumable_decoder(input);
+        std::string received;
+        auto        operation = decoder(ct::as_bounded_size<2, 4>(received));
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 3);
+        CHECK(received == "A");
+
+        input.insert(input.end(), {std::byte{0xff}, std::byte{9}});
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE_FALSE(operation.result());
+        CHECK(operation.result().error() == ct::status_code::size_limit_exceeded);
+        CHECK(operation.committed_bytes() == 4);
+        CHECK(to_hex(operation.remaining_input()) == "09");
+    }
+
+    TEST_CASE("a rejected sink piece leaves its split header committed without replaying earlier chunks") {
+        auto                   input   = to_bytes("5f41015900");
+        auto                   decoder = ct::make_resumable_decoder(input);
+        std::vector<std::byte> delivered;
+        auto                   operation = decoder(ct::as_bstr_sink([&](std::span<const std::byte> bytes) {
+            delivered.insert(delivered.end(), bytes.begin(), bytes.end());
+            return delivered.size() == 1 ? ct::status_code::success : ct::status_code::unexpected_group_size;
+        }));
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 3);
+        CHECK(to_hex(delivered) == "01");
+
+        const auto tail = to_bytes("0102ff09");
+        input.insert(input.end(), tail.begin(), tail.end());
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE_FALSE(operation.result());
+        CHECK(operation.result().error() == ct::status_code::unexpected_group_size);
+        CHECK(operation.committed_bytes() == 6);
+        CHECK(to_hex(operation.remaining_input()) == "02ff09");
+        CHECK(to_hex(delivered) == "0102");
+    }
+
     TEST_CASE("sink headers and indefinite delimiters bypass explicit token codecs") {
         const auto             wire = to_bytes("9f01ffbf0203ff7f6141ff5f4104ff");
         std::vector<int>       numbers;

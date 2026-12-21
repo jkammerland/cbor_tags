@@ -278,26 +278,43 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
 
     // Structural headers belong to the parser. Only explicit destinations
     // should call codecs for the corresponding public header tokens.
-    template <typename Decode> status_code read_header(major_type expected, Decode decode_argument, bool require_indefinite = false) {
+    template <typename Decode> status_code read_header(Decode decode) {
         return attempt_decode([&] {
             if (empty())
                 return status_code::incomplete;
 
-            // Reject mismatches immediately, even when the argument is split.
             const auto [major, info] = decoder_.read_initial_byte();
-            if (major != expected || (require_indefinite && info != std::byte{31}))
-                return major_type_mismatch_status(expected);
-
-            return decode_argument(info);
+            return decode(major, info);
         });
     }
 
     template <typename Header> resumable<status_code> size_header(Header &header, bool require_indefinite = false) {
         return retry_incomplete([this, &header, require_indefinite] {
-            constexpr auto expected = static_cast<major_type>(get_major_3_bit_tag<Header>() >> 5);
-            const auto     status =
-                read_header(expected, [&](std::byte info) { return decoder_.try_read_size_header(header, info); }, require_indefinite);
-            return finish_attempt(status);
+            return finish_attempt(read_header([&](major_type major, std::byte info) {
+                // A definite length cannot match, even if its argument is split.
+                constexpr auto expected = static_cast<major_type>(get_major_3_bit_tag<Header>() >> 5);
+                if (major != expected || (require_indefinite && info != std::byte{31}))
+                    return major_type_mismatch_status(expected);
+                return decoder_.try_read_size_header(header, info);
+            }));
+        });
+    }
+
+    // Read each chunk's initial byte once. Only a definite chunk of the same
+    // string type or the final break is valid here.
+    template <typename Header> resumable<status_code> string_chunk_header(Header &chunk, bool &ended) {
+        return retry_incomplete([this, &chunk, &ended] {
+            return finish_attempt(read_header([&](major_type major, std::byte info) {
+                if (major == major_type::Simple && info == std::byte{31}) {
+                    ended = true;
+                    return status_code::success;
+                }
+
+                constexpr auto expected = static_cast<major_type>(get_major_3_bit_tag<Header>() >> 5);
+                if (major != expected || info == std::byte{31})
+                    return status_code::malformed_structure;
+                return decoder_.try_read_size_header(chunk, info);
+            }));
         });
     }
 
@@ -434,25 +451,13 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         if (!header.indefinite)
             co_return co_await sink_payload(sink, header.size);
 
-        // Indefinite strings are definite chunks of the same type up to a break
-        const auto chunk_major = IsTstrSink<Sink> ? std::byte{0x60} : std::byte{0x40};
         for (;;) {
-            status = co_await available();
-            if (status != status_code::success)
-                co_return status;
-            const auto initial = static_cast<std::byte>(*decoder_.reader_.position_);
-            if (initial == std::byte{0xff}) {
-                commit_marker();
-                co_return status_code::success;
-            }
-
-            if ((initial & std::byte{0xe0}) != chunk_major || (initial & std::byte{0x1f}) == std::byte{31})
-                co_return status_code::malformed_structure;
-
             header_type chunk{};
-            status = co_await size_header(chunk);
-            if (status != status_code::success)
+            bool        ended{};
+            status = co_await string_chunk_header(chunk, ended);
+            if (status != status_code::success || ended)
                 co_return status;
+
             status = co_await sink_payload(sink, chunk.size);
             if (status != status_code::success)
                 co_return status;
@@ -884,7 +889,10 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         static_assert((TagObserverRetryAllowed<Tag, Codecs<decoder_type>> && ...),
                       "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in");
 
-        return read_header(major_type::Tag, [&](std::byte info) {
+        return read_header([&](major_type major, std::byte info) {
+            if (major != major_type::Tag)
+                return major_type_mismatch_status(major_type::Tag);
+
             const auto status = decoder_.try_read_unsigned(info, tag);
             if (status != status_code::success)
                 return status;
@@ -1711,28 +1719,15 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
 
         std::uint64_t count{};
         while (header.indefinite || count < header.size) {
-            if (header.indefinite) {
-                status = co_await available();
-                if (status != status_code::success)
-                    co_return status;
-            }
-
-            if (header.indefinite && static_cast<std::byte>(*decoder_.reader_.position_) == std::byte{0xff}) {
-                commit_marker();
-                co_return count < minimum ? status_code::size_limit_exceeded : status_code::success;
-            }
-
             if constexpr (IsString<T>) {
-                const auto initial        = static_cast<std::byte>(*decoder_.reader_.position_);
-                const auto expected_major = IsTextString<T> ? std::byte{0x60} : std::byte{0x40};
-                if ((initial & std::byte{0xe0}) != expected_major || (initial & std::byte{0x1f}) == std::byte{31})
-                    co_return status_code::malformed_structure;
                 header_type chunk{};
-                status = co_await size_header(chunk);
+                bool        ended{};
+                status = co_await string_chunk_header(chunk, ended);
                 if (status != status_code::success)
                     co_return status;
-                if (chunk.indefinite)
-                    co_return status_code::malformed_structure;
+                if (ended)
+                    co_return count < minimum ? status_code::size_limit_exceeded : status_code::success;
+
                 if (chunk.size > maximum - count)
                     co_return status_code::size_limit_exceeded;
                 if constexpr (AppendReservable<T> && HasGeometricAppendReservation<appender<T>, T>) {
@@ -1746,6 +1741,17 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 status = co_await payload(value, chunk.size, append);
                 count += chunk.size;
             } else {
+                if (header.indefinite) {
+                    status = co_await available();
+                    if (status != status_code::success)
+                        co_return status;
+                }
+
+                if (header.indefinite && static_cast<std::byte>(*decoder_.reader_.position_) == std::byte{0xff}) {
+                    commit_marker();
+                    co_return count < minimum ? status_code::size_limit_exceeded : status_code::success;
+                }
+
                 if (count == maximum)
                     co_return status_code::size_limit_exceeded;
                 if constexpr (IsMap<T>) {
