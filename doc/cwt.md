@@ -116,8 +116,7 @@ if (bytes) {
 Borrowed decoding accepts definite text/byte fields within definite or indefinite
 claim maps and COSE messages. Fragmented indefinite text/bytes require an owning
 model; a single view cannot represent their separate chunks. Noncontiguous input
-returns `contiguous_view_on_non_contiguous_data`. As with owning models, errors
-preserve the destination and leave the decoder cursor terminal.
+returns `contiguous_view_on_non_contiguous_data`.
 
 Choose the protected-header destination in the same way:
 
@@ -173,15 +172,24 @@ public third-party dependencies. Conan's aggregate target is `cbor::all`.
 - Claim maps and COSE messages accept definite or indefinite lengths. Messages
   require exact field counts and closing breaks; `COSE_Sign` requires at least
   one signature. `Sig_structure` encoding uses definite arrays.
-- Complete CWT/COSE decodes replace the destination only on success. Failure
-  preserves it; the decoder cursor remains terminal, without rollback.
+- If decoding an owning or borrowed model fails, that model stays unchanged.
+  With [`cwt::fields`](cwt_fields.md#field-rules), bound fields may already
+  have changed. In both cases, failure is terminal. The decoder does not
+  rewind or undo earlier writes.
 - Duplicate integer or text claim labels are rejected, including unknown and
   noncanonical spellings. Unknown integer and text claims are consumed and discarded.
 - Integer dates must fit `int64_t`; floating dates of any width must be finite.
-- Header labels accept integers or text. Duplicate labels within each map, unsupported/empty `crit`,
-  absent critical targets and trailing protected-header bytes are rejected. Supported critical targets are `alg` (1) and `kid` (4).
+- Header labels are integers or text and must be unique within each map.
+  If present, `crit` must be a nonempty list of distinct labels. It cannot
+  include its own label (2). Each listed field must be present in that map
+  and selected by the header model.
+  `decode_protected_header` rejects trailing bytes.
 
 ## Signing and verification
+
+By default, verification accepts only `alg` (1) and `kid` (4) as critical
+labels. For other selected labels in `crit`, use the
+[verification overloads with a callback](cwt_headers.md#verification-rules).
 
 See [COSE signing and verification](cose_signing.md) for the backend contract and
 signing policy. The optional [OpenSSL ESP256 backend](cwt_openssl.md) provides
