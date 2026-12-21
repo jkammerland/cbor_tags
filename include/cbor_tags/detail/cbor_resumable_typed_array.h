@@ -104,7 +104,8 @@ template <typename R> class typed_array_writer {
     [[nodiscard]] std::size_t size() const noexcept { return written_; }
 
     // bytes holds count whole elements
-    template <bool NativeOrder, typename Convert> void append(std::span<const std::byte> bytes, std::size_t count, Convert &convert) {
+    template <bool NativeOrder, typename Convert>
+    [[nodiscard]] status_code append(std::span<const std::byte> bytes, std::size_t count, Convert &convert) {
         constexpr bool copy = NativeOrder && std::is_trivially_copyable_v<value_type>;
         constexpr bool grow =
             resizes && (copy ? std::is_default_constructible_v<value_type>
@@ -112,6 +113,8 @@ template <typename R> class typed_array_writer {
         if constexpr (grow) {
             // Grow once per window instead of once per element
             range_.resize(written_ + count);
+            if (typed_array_range_size(range_) != written_ + count)
+                return status_code::unexpected_group_size;
             fill<copy>(std::ranges::data(range_) + written_, bytes, count, convert);
         } else if constexpr (fixed_contiguous) {
             fill<copy>(std::ranges::data(range_) + written_, bytes, count, convert);
@@ -120,10 +123,11 @@ template <typename R> class typed_array_writer {
                 push(convert(bytes.subspan(index * sizeof(value_type), sizeof(value_type))));
             }
 
-            return;
+            return status_code::success;
         }
 
         written_ += count;
+        return status_code::success;
     }
 
     void push(value_type value) {
@@ -144,7 +148,7 @@ template <typename R> class typed_array_writer {
   private:
     static constexpr bool appendable       = TypedArrayAppendableRange<R>;
     static constexpr bool fixed_contiguous = !appendable && std::ranges::contiguous_range<R>;
-    static constexpr bool resizes = appendable && std::ranges::contiguous_range<R> && requires(R &range) { range.resize(std::size_t{}); };
+    static constexpr bool resizes          = appendable && TypedArrayCountResizableRange<R>;
 
     template <bool Copy, typename Convert>
     static void fill(value_type *destination, std::span<const std::byte> bytes, std::size_t count, Convert &convert) {
@@ -202,9 +206,11 @@ resumable<status_code> resumable_decode_typed_array(Context &context, R &range, 
         if (window) {
             // Complete elements go straight into their final destination storage.
             if (boundary_size == 0U && available->size() >= element_size) {
-                const auto count = std::min(element_count - values.size(), available->size() / element_size);
-                const auto bytes = count * element_size;
-                values.template append<NativeOrder>(available->first(bytes), count, convert);
+                const auto count  = std::min(element_count - values.size(), available->size() / element_size);
+                const auto bytes  = count * element_size;
+                const auto status = values.template append<NativeOrder>(available->first(bytes), count, convert);
+                if (status != status_code::success)
+                    co_return status;
                 resumable_source_access::consume_window(source, reader.position_, bytes);
                 reader.current_offset_ += bytes;
                 resumable_context_access::commit(context);
