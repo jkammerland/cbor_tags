@@ -20,6 +20,7 @@
 #include <ranges>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -31,6 +32,20 @@
 #endif
 
 namespace typed_array_destination_test {
+
+struct explicit_value {
+    std::uint32_t value;
+
+    explicit explicit_value(std::uint32_t input) : value(input) {}
+};
+
+struct immutable_value {
+    std::uint32_t value;
+
+    immutable_value()                                   = default;
+    immutable_value(const immutable_value &)            = default;
+    immutable_value &operator=(const immutable_value &) = delete;
+};
 
 struct deep_const_view : std::ranges::view_interface<deep_const_view> {
     std::list<std::int32_t> *values;
@@ -84,6 +99,14 @@ template <> inline constexpr bool std::ranges::enable_borrowed_range<typed_array
 using namespace cbor::tags;
 using namespace cbor::tags::rfc8746;
 using cbor::tags::test::detail::allocation_failure_guard;
+
+template <typed_array_byte_order Order>
+struct cbor::tags::rfc8746::typed_array_traits<typed_array_destination_test::explicit_value, Order>
+    : typed_array_traits<std::uint32_t, Order> {};
+
+template <typed_array_byte_order Order>
+struct cbor::tags::rfc8746::typed_array_traits<typed_array_destination_test::immutable_value, Order>
+    : typed_array_traits<std::uint32_t, Order> {};
 
 namespace {
 
@@ -198,6 +221,10 @@ template <typename T> void check_values(std::span<const T> observed, std::span<c
 template <typed_array_byte_order Order, typename T> void check_destinations(const std::vector<T> &source) {
     const auto bytes = encoded_values<Order>(source);
 
+    typed_array_view<T, std::span<const std::byte>, Order> view;
+    REQUIRE(make_decoder<codec::typed_array>(bytes)(view));
+    check_values<T>(view.copy_values(), source);
+
     std::vector<T> vector_output(8);
     vector_output.reserve(16);
     const auto *original_data     = vector_output.data();
@@ -279,7 +306,7 @@ template <typed_array_byte_order Order> void check_asymmetric_capability_view() 
 
 TEST_SUITE("roundtrip/typed_array_destinations") {
 
-    TEST_CASE("mutable typed array destinations roundtrip representative element representations") {
+    TEST_CASE("typed array destinations and copied views roundtrip representative element representations") {
         check_destinations<typed_array_byte_order::little>(std::vector<std::int16_t>{-3, 0, 257});
         check_destinations<typed_array_byte_order::big>(std::vector<std::int16_t>{-3, 0, 257});
         check_destinations<typed_array_byte_order::little>(std::vector<std::uint64_t>{0, 1, 0xFFEEDDCCBBAA9988ULL});
@@ -306,6 +333,43 @@ TEST_SUITE("roundtrip/typed_array_destinations") {
         }
         check_destinations<typed_array_byte_order::little>(std::vector<float128_t>{quad, {}, quad});
         check_destinations<typed_array_byte_order::big>(std::vector<float128_t>{quad, {}, quad});
+    }
+
+    TEST_CASE("typed array views copy custom elements without default construction or assignment") {
+        using namespace typed_array_destination_test;
+        static_assert(!std::default_initializable<explicit_value>);
+        static_assert(std::is_trivially_default_constructible_v<immutable_value>);
+        static_assert(!std::is_move_assignable_v<immutable_value>);
+
+        const std::vector<std::uint32_t> source{1, 0xABCDEF12U, 2};
+        const auto                       little = encoded_values(source);
+        const auto                       big    = encoded_values<typed_array_byte_order::big>(source);
+
+        typed_array_view<explicit_value> explicit_view;
+        REQUIRE(make_decoder<codec::typed_array>(little)(explicit_view));
+        CHECK(std::ranges::equal(explicit_view.copy_values(), source, {}, &explicit_value::value));
+
+        typed_array_view_be<immutable_value> immutable_view;
+        REQUIRE(make_decoder<codec::typed_array>(big)(immutable_view));
+        CHECK(std::ranges::equal(immutable_view.copy_values(), source, {}, &immutable_value::value));
+    }
+
+    TEST_CASE("typed array view copies retain their values and reject changed payload sizes") {
+        std::vector<std::uint8_t> source{1, 2, 3};
+        using payload_type = std::ranges::ref_view<decltype(source)>;
+        const typed_array_view<std::uint8_t, payload_type> view{source};
+
+        const auto copy = view.copy_values();
+        CHECK_EQ(copy, source);
+
+        source.clear();
+        CHECK_EQ(copy, (std::vector<std::uint8_t>{1, 2, 3}));
+        CHECK_THROWS_AS((void)view.copy_values(), std::invalid_argument);
+    }
+
+    TEST_CASE("typed array views copy empty payloads in both byte orders") {
+        CHECK(typed_array_view<double>{}.copy_values().empty());
+        CHECK(typed_array_view_be<double>{}.copy_values().empty());
     }
 
     TEST_CASE("mutable typed array vectors retain their allocator and allocate only when growth is needed") {
