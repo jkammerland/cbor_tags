@@ -83,6 +83,67 @@ struct fields {
 
 resumable<status_code> child_task() { co_return status_code::success; }
 
+struct alignment_conversion {
+    inline static int conversions{};
+
+    operator std::align_val_t() const {
+        ++conversions;
+        return std::align_val_t{64};
+    }
+};
+
+struct deleted_alignment_conversion {
+    operator std::align_val_t() const = delete;
+};
+
+resumable<status_code> task_with_alignment_argument(alignment_conversion) { co_return status_code::success; }
+
+resumable<status_code> task_with_deleted_alignment_argument(deleted_alignment_conversion) { co_return status_code::success; }
+
+enum class cleanup_mode { complete, cancel, destroy };
+
+struct cleanup_child {
+    std::optional<resumable<status_code>> &pending;
+    int                                    value{};
+
+    template <typename Context> resumable<status_code> resumable_decode(Context &context) {
+        struct save_task_on_exit {
+            std::optional<resumable<status_code>> &pending;
+
+            ~save_task_on_exit() { pending.emplace(child_task()); }
+        } guard{pending};
+
+        co_return co_await context(value);
+    }
+};
+
+struct cleanup_parent {
+    checked_arena                        *inner;
+    cleanup_mode                          mode;
+    std::optional<resumable<status_code>> pending;
+    int                                   value{};
+
+    template <typename Context> resumable<status_code> resumable_decode(Context &context) {
+        std::vector<std::byte> input;
+        auto                   decoder = make_resumable_decoder(input);
+        cleanup_child          child{pending};
+        {
+            auto operation = inner ? decoder.start_with_resource(*inner, child) : decoder(child);
+            if (operation.done())
+                co_return status_code::error;
+
+            if (mode == cleanup_mode::complete) {
+                if (!make_encoder(input)(73) || operation.resume() != resume_state::done || !operation.result() || child.value != 73)
+                    co_return status_code::error;
+            } else if (mode == cleanup_mode::cancel) {
+                operation.cancel();
+            }
+        }
+
+        co_return co_await context(value);
+    }
+};
+
 struct alignas(64) aligned_item {
     int                          value{};
     inline static std::uintptr_t observed_address{};
@@ -135,6 +196,47 @@ static_assert(StartsWithResource<encoder_factory &> && !StartsWithResource<encod
 } // namespace
 
 TEST_SUITE("roundtrip/resumable_memory") {
+    TEST_CASE("coroutine arguments do not select aligned frame allocation through a conversion") {
+        alignment_conversion::conversions = 0;
+        auto convertible                  = task_with_alignment_argument({});
+        CHECK_FALSE(convertible.done());
+        CHECK(alignment_conversion::conversions == 0);
+
+        auto deleted = task_with_deleted_alignment_argument({});
+        CHECK_FALSE(deleted.done());
+    }
+
+    TEST_CASE("nested cleanup tasks retain their resource after completion and cancellation") {
+        for (const auto mode : {cleanup_mode::complete, cleanup_mode::cancel, cleanup_mode::destroy}) {
+            for (const bool use_inner_arena : {false, true}) {
+                CAPTURE(static_cast<int>(mode));
+                CAPTURE(use_inner_arena);
+                checked_arena  outer, inner;
+                cleanup_parent request{use_inner_arena ? &inner : nullptr, mode};
+                storage        input;
+                REQUIRE(make_encoder(input)(64));
+
+                auto decoder = make_resumable_decoder(input);
+                {
+                    auto operation = decoder.start_with_resource(outer, request);
+                    REQUIRE(operation.result());
+                    CHECK(request.value == 64);
+                }
+
+                REQUIRE(request.pending.has_value());
+                CHECK_FALSE(request.pending->done());
+                CHECK(outer.balanced());
+                CHECK(inner.outstanding == (use_inner_arena ? 1U : 0U));
+
+                request.pending.reset();
+                if (use_inner_arena)
+                    CHECK(inner.balanced());
+                else
+                    CHECK(inner.requests == 0);
+            }
+        }
+    }
+
     TEST_CASE("bounded storage covers ready and suspended codec frames through nested hooks") {
         fields  sent{17, 1000};
         storage reference;

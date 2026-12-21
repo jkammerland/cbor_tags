@@ -228,6 +228,8 @@ template <typename Context> class [[nodiscard]] resume_operation {
 
     struct destroy_state {
         void operator()(operation_state *state) const noexcept {
+            // Destructors of codec frames may create another status task.
+            const resumable_frame_scope scope{state->resource};
             if (auto *resource = state->resource) {
                 std::destroy_at(state);
                 resource->deallocate(state, sizeof(operation_state), alignof(operation_state));
@@ -441,6 +443,7 @@ template <typename Context> class [[nodiscard]] resume_operation {
     static void end(operation_state &s, status_code status) noexcept {
         // Retire every suspended handle before destroying its owning frames.
         // Input retains its committed source position; the dead reader needs no reset.
+        const resumable_frame_scope scope{s.resource};
         s.control.leaf = {};
         s.work         = resumable<status_code>{status};
         if constexpr (Context::waiting_state == resume_state::need_output)
@@ -479,10 +482,13 @@ template <typename Context> class [[nodiscard]] resume_operation {
 
             // Abandoned partial output must not become part of the next item.
             // Destroy suspended frames before restoring their retry boundary.
-            state_->work = resumable<status_code>{status_code::cancelled};
-            if constexpr (Context::waiting_state == resume_state::need_output)
-                resumable_context_access::rollback(state_->context);
-            state_.reset();
+            {
+                const resumable_frame_scope scope{state_->resource};
+                state_->work = resumable<status_code>{status_code::cancelled};
+                if constexpr (Context::waiting_state == resume_state::need_output)
+                    resumable_context_access::rollback(state_->context);
+                state_.reset();
+            }
             source.release();
         }
     }

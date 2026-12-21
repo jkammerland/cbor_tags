@@ -3,6 +3,7 @@
 #include "cbor_tags/cbor.h"
 
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -70,10 +71,14 @@ template <> struct resumable_frame_storage<status_code> {
         return allocate(size, std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__});
     }
 
+    // The compiler passes an alignment prvalue. A coroutine's own arguments
+    // are lvalues and must not select this overload through a conversion.
+    template <typename Alignment>
+        requires std::same_as<Alignment, std::align_val_t>
 #if defined(__GNUC__) && !defined(__clang__)
     [[gnu::noinline]]
 #endif
-    static void *operator new(std::size_t size, std::align_val_t alignment) {
+    static void *operator new(std::size_t size, Alignment &&alignment) {
         return allocate(size, alignment);
     }
 
