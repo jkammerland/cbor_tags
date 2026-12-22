@@ -3,17 +3,24 @@
 #include <array>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/cbor_resumable.h>
+#include <cbor_tags/codec/typed_array.h>
+#include <coroutine>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <doctest/doctest.h>
-#include <memory_resource>
+#include <limits>
 #include <new>
 #include <optional>
 #include <span>
+#include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 using namespace cbor::tags;
+
+#if CBOR_TAGS_HAS_MEMORY_RESOURCE
 
 namespace {
 
@@ -83,7 +90,8 @@ struct fields {
 
 resumable<status_code> child_task() { co_return status_code::success; }
 
-// Adapter callbacks retain tasks beyond the operation that invokes them.
+// Adapter callbacks know nothing of the operation's memory. The tasks they
+// keep must not depend on it.
 template <typename Base> struct callback_adapter : Base {
     std::array<std::optional<resumable<status_code>>, 6> &tasks;
     bool                                                  fail_refresh{};
@@ -147,6 +155,19 @@ resumable<status_code> task_with_alignment_argument(alignment_conversion) { co_r
 
 resumable<status_code> task_with_deleted_alignment_argument(deleted_alignment_conversion) { co_return status_code::success; }
 
+// The same arguments in a coroutine whose frame does come from the arena.
+template <typename Decoder> resumable<status_code> read_with_alignment_argument(alignment_conversion, Decoder &decoder, int &value) {
+    co_return co_await decoder(value);
+}
+
+struct alignment_argument_hook {
+    int value{};
+
+    template <typename Context> resumable<status_code> resumable_decode(Context &context) {
+        co_return co_await read_with_alignment_argument({}, context, value);
+    }
+};
+
 enum class cleanup_mode { complete, cancel, destroy };
 
 struct cleanup_child {
@@ -174,20 +195,23 @@ struct cleanup_parent {
         std::vector<std::byte> input;
         auto                   decoder = make_resumable_decoder(input);
         cleanup_child          child{pending};
-        {
-            auto operation = inner ? decoder.start_with_resource(*inner, child) : decoder(child);
-            if (operation.done())
-                co_return status_code::error;
-
-            if (mode == cleanup_mode::complete) {
-                if (!make_encoder(input)(73) || operation.resume() != resume_state::done || !operation.result() || child.value != 73)
-                    co_return status_code::error;
-            } else if (mode == cleanup_mode::cancel) {
-                operation.cancel();
-            }
-        }
-
+        const bool             finished =
+            inner ? finish(decoder.start_with_resource(*inner, child), input, child) : finish(decoder(child), input, child);
+        if (!finished)
+            co_return status_code::error;
         co_return co_await context(value);
+    }
+
+  private:
+    // Ends the operation in the requested way. Its frames are gone on return.
+    template <typename Operation> bool finish(Operation operation, std::vector<std::byte> &input, const cleanup_child &child) {
+        if (operation.done())
+            return false;
+        if (mode == cleanup_mode::complete)
+            return make_encoder(input)(73) && operation.resume() == resume_state::done && operation.result() && child.value == 73;
+        if (mode == cleanup_mode::cancel)
+            operation.cancel();
+        return true;
     }
 };
 
@@ -199,11 +223,6 @@ struct alignas(64) aligned_item {
         observed_address = reinterpret_cast<std::uintptr_t>(this);
         co_return co_await context(value);
     }
-};
-
-// Construct a task before the factory invokes the context's call operator.
-template <typename Self> struct eager_codec : codec::decoder_base<Self> {
-    resumable<status_code> pending = child_task();
 };
 
 struct nested_request {
@@ -218,7 +237,7 @@ struct nested_request {
             co_return status_code::error;
 
         outer.exhausted    = true;
-        auto       decoder = make_resumable_decoder<eager_codec>(bytes);
+        auto       decoder = make_resumable_decoder(bytes);
         int        received{};
         const auto nested = decoder.start_with_resource(inner, received);
         if (!nested.result() || received != sent)
@@ -240,73 +259,91 @@ using encoder_factory = decltype(make_resumable_encoder(std::declval<storage &>(
 static_assert(StartsWithResource<decoder_factory &> && !StartsWithResource<decoder_factory>);
 static_assert(StartsWithResource<encoder_factory &> && !StartsWithResource<encoder_factory>);
 
+// Only coroutines of an operation with a resource get the allocating promise.
+using plain_context    = detail::resumable_decode_context<input_source<storage>, default_options, codec::typed_array>;
+using resource_context = detail::resource_context<plain_context>::type;
+template <typename... Arguments> using promise_for = std::coroutine_traits<resumable<status_code>, Arguments...>::promise_type;
+static_assert(std::same_as<promise_for<plain_context &, int &>, resumable<status_code>::promise_type>);
+static_assert(std::same_as<promise_for<codec::typed_array<plain_context> &, int &>, resumable<status_code>::promise_type>);
+static_assert(std::same_as<promise_for<int, std::string &>, resumable<status_code>::promise_type>);
+static_assert(std::same_as<promise_for<resource_context &, int &>, detail::resource_promise>);
+static_assert(std::same_as<promise_for<int &, resource_context &>, detail::resource_promise>);
+static_assert(std::same_as<promise_for<codec::typed_array<resource_context> &, int &>, detail::resource_promise>);
+
+// The lookup must not need complete types, closures are not complete there.
+struct declared_only;
+static_assert(std::same_as<promise_for<declared_only &, int &>, resumable<status_code>::promise_type>);
+
+// A generator without a resource has no room for one.
+using plain_generator = decltype(make_resumable_generator<int>(std::declval<input_source<storage> &>()));
+using arena_generator =
+    decltype(make_resumable_generator<int>(std::declval<input_source<storage> &>(), std::declval<std::pmr::memory_resource &>()));
+static_assert(sizeof(plain_generator) < sizeof(arena_generator));
+
+// Borrowed views and options are the ones the factory names.
+static_assert(std::same_as<resource_context::tstr_view_t, plain_context::tstr_view_t>);
+static_assert(std::same_as<resource_context::options, default_options>);
+
 } // namespace
 
 TEST_SUITE("roundtrip/resumable_memory") {
-    TEST_CASE("adapter callbacks retain tasks from their operation resource") {
-        for (const bool use_resource : {false, true}) {
-            for (const bool encode : {false, true}) {
-                CAPTURE(use_resource);
-                CAPTURE(encode);
-                checked_arena                                        outer, inner;
-                std::array<std::optional<resumable<status_code>>, 6> tasks;
-                storage                                              bytes;
-
-                {
-                    // Model a nested operation while the caller has selected an arena.
-                    const detail::resumable_frame_scope caller{&outer};
-                    int                                 value = 73;
-                    if (encode) {
-                        callback_adapter<output_buffer<storage>> source{bytes, tasks};
-                        auto                                     factory = make_resumable_encoder(source);
-                        auto operation = use_resource ? factory.start_with_resource(inner, value) : factory(value);
-                        REQUIRE(operation.result());
-                        CHECK(operation.committed_bytes() == bytes.size());
-                        static_cast<void>(operation.remaining_output());
-                    } else {
-                        callback_adapter<input_source<storage>> source{bytes, tasks};
-                        auto                                    factory = make_resumable_decoder(source);
-                        auto operation = use_resource ? factory.start_with_resource(inner, value) : factory(value);
-                        REQUIRE_FALSE(operation.done());
-                        REQUIRE(make_encoder(bytes)(37));
-                        REQUIRE(operation.resume() == resume_state::done);
-                        REQUIRE(operation.result());
-                        CHECK(value == 37);
-                        CHECK(operation.committed_bytes() == bytes.size());
-                        CHECK(std::ranges::empty(operation.remaining_input()));
-                    }
+    TEST_CASE("tasks kept by adapter callbacks outlive the operation's resource") {
+        for (const bool encode : {false, true}) {
+            CAPTURE(encode);
+            std::array<std::optional<resumable<status_code>>, 6> tasks;
+            storage                                              bytes;
+            {
+                checked_arena arena;
+                int           value = 73;
+                if (encode) {
+                    callback_adapter<output_buffer<storage>> source{bytes, tasks};
+                    auto                                     factory   = make_resumable_encoder(source);
+                    auto                                     operation = factory.start_with_resource(arena, value);
+                    REQUIRE(operation.result());
+                    static_cast<void>(operation.remaining_output());
+                } else {
+                    callback_adapter<input_source<storage>> source{bytes, tasks};
+                    auto                                    factory   = make_resumable_decoder(source);
+                    auto                                    operation = factory.start_with_resource(arena, value);
+                    REQUIRE_FALSE(operation.done());
+                    REQUIRE(make_encoder(bytes)(37));
+                    REQUIRE(operation.resume() == resume_state::done);
+                    REQUIRE(operation.result());
+                    CHECK(value == 37);
+                    CHECK(std::ranges::empty(operation.remaining_input()));
                 }
 
-                std::size_t retained{};
-                for (auto &task : tasks)
-                    retained += task.has_value();
-                CHECK(retained == (encode ? 5U : 6U));
-                CHECK(outer.requests == 0);
-                CHECK(inner.outstanding == (use_resource ? retained : 0U));
-                for (auto &task : tasks)
-                    task.reset();
-                if (use_resource)
-                    CHECK(inner.balanced());
+                CHECK(arena.balanced());
             }
+
+            // The arena is gone, the tasks are not.
+            std::size_t retained{};
+            for (auto &task : tasks) {
+                if (!task)
+                    continue;
+                ++retained;
+                CHECK_FALSE(task->done());
+                task.reset();
+            }
+            CHECK(retained == (encode ? 5U : 6U));
         }
     }
 
-    TEST_CASE("adapter refresh failure releases through its selected resource") {
+    TEST_CASE("a failing adapter refresh releases the operation and its resource") {
         for (const bool fail_start : {false, true}) {
-            checked_arena                                        outer, inner;
+            checked_arena                                        arena;
             std::array<std::optional<resumable<status_code>>, 6> tasks;
             storage                                              bytes;
             callback_adapter<input_source<storage>>              source{bytes, tasks};
             auto                                                 decoder = make_resumable_decoder(source);
             int                                                  value{};
             {
-                const detail::resumable_frame_scope caller{&outer};
                 if (fail_start) {
                     source.fail_refresh = true;
-                    CHECK_THROWS_AS(static_cast<void>(decoder.start_with_resource(inner, value)), std::runtime_error);
+                    CHECK_THROWS_AS(static_cast<void>(decoder.start_with_resource(arena, value)), std::runtime_error);
                     CHECK(source.releases == 1);
                 } else {
-                    auto operation      = decoder.start_with_resource(inner, value);
+                    auto operation      = decoder.start_with_resource(arena, value);
                     source.fail_refresh = true;
                     CHECK_THROWS_AS(operation.resume(), std::runtime_error);
                     CHECK_FALSE(operation.done());
@@ -314,15 +351,12 @@ TEST_SUITE("roundtrip/resumable_memory") {
                     operation.cancel();
                 }
             }
-            CHECK(outer.requests == 0);
-            for (auto &task : tasks)
-                task.reset();
-            CHECK(inner.balanced());
+            CHECK(arena.outstanding == 0);
 
             source.fail_refresh = false;
             REQUIRE(make_encoder(bytes)(7));
             {
-                auto operation = decoder.start_with_resource(inner, value);
+                auto operation = decoder.start_with_resource(arena, value);
                 REQUIRE(operation.result());
             }
             CHECK(value == 7);
@@ -346,8 +380,6 @@ TEST_SUITE("roundtrip/resumable_memory") {
         }
         CHECK(value == 12);
         CHECK(source.releases == 1);
-        for (auto &task : tasks)
-            task.reset();
         CHECK(arena.balanced());
     }
 
@@ -359,9 +391,23 @@ TEST_SUITE("roundtrip/resumable_memory") {
 
         auto deleted = task_with_deleted_alignment_argument({});
         CHECK_FALSE(deleted.done());
+
+        checked_arena           arena;
+        storage                 input;
+        alignment_argument_hook hook;
+        auto                    decoder = make_resumable_decoder(input);
+        {
+            auto operation = decoder.start_with_resource(arena, hook);
+            REQUIRE(make_encoder(input)(21));
+            REQUIRE(operation.resume() == resume_state::done);
+            REQUIRE(operation.result());
+        }
+        CHECK(hook.value == 21);
+        CHECK(alignment_conversion::conversions == 0);
+        CHECK(arena.balanced());
     }
 
-    TEST_CASE("nested cleanup tasks retain their resource after completion and cancellation") {
+    TEST_CASE("a task made during cleanup uses neither operation's resource") {
         for (const auto mode : {cleanup_mode::complete, cleanup_mode::cancel, cleanup_mode::destroy}) {
             for (const bool use_inner_arena : {false, true}) {
                 CAPTURE(static_cast<int>(mode));
@@ -381,9 +427,6 @@ TEST_SUITE("roundtrip/resumable_memory") {
                 REQUIRE(request.pending.has_value());
                 CHECK_FALSE(request.pending->done());
                 CHECK(outer.balanced());
-                CHECK(inner.outstanding == (use_inner_arena ? 1U : 0U));
-
-                request.pending.reset();
                 if (use_inner_arena)
                     CHECK(inner.balanced());
                 else
@@ -435,6 +478,53 @@ TEST_SUITE("roundtrip/resumable_memory") {
         CHECK(arena.balanced());
     }
 
+    TEST_CASE("a value arriving byte by byte uses nothing but the resource") {
+        using samples = rfc8746::typed_array<std::uint16_t>;
+        const fields  sent{70000, -5};
+        const samples sent_samples{{1, 2, 513}};
+        storage       wire;
+        REQUIRE(make_encoder<codec::typed_array>(wire)(sent.first, sent.second, 2.5, sent_samples));
+
+        storage input;
+        input.reserve(wire.size());
+        checked_arena arena;
+        fields        received;
+        double        number{};
+        samples       received_samples;
+        received_samples.values().reserve(sent_samples.values().size());
+        auto       decoder  = make_resumable_decoder<codec::typed_array>(input);
+        const auto finished = [&] {
+            test::detail::allocation_failure_guard guard;
+            auto                                   operation = decoder.start_with_resource(arena, received, number, received_samples);
+            for (const auto byte : wire) {
+                input.push_back(byte);
+                operation.resume();
+            }
+            return operation.done() && operation.result().has_value();
+        }();
+        REQUIRE(finished);
+        CHECK(received.first == sent.first);
+        CHECK(received.second == sent.second);
+        CHECK(number == 2.5);
+        CHECK(received_samples.values() == sent_samples.values());
+        CHECK(arena.balanced());
+
+        // A validator and an encoder that wait everywhere.
+        input.clear();
+        auto       source    = make_input_source(input);
+        const auto validated = [&] {
+            test::detail::allocation_failure_guard guard;
+            auto                                   operation = make_resumable_validator(source, arena, 4);
+            for (const auto byte : wire) {
+                input.push_back(byte);
+                operation.resume();
+            }
+            return operation.done() && operation.result().has_value();
+        }();
+        CHECK(validated);
+        CHECK(arena.balanced());
+    }
+
     TEST_CASE("resource exhaustion before work releases the adapter for a new operation") {
         storage   wire;
         const int sent = 93;
@@ -455,12 +545,10 @@ TEST_SUITE("roundtrip/resumable_memory") {
     }
 
     TEST_CASE("initial frame allocation failure releases the state and adapter") {
-        storage   wire;
-        const int sent = 93;
-        REQUIRE(make_encoder(wire)(sent));
-
-        auto          source  = make_input_source(wire);
-        auto          decoder = make_resumable_decoder<eager_codec>(source);
+        // Without input the first frame is needed while the operation starts.
+        storage       input;
+        auto          source  = make_input_source(input);
+        auto          decoder = make_resumable_decoder(source);
         checked_arena arena;
         int           received{};
         arena.grants = 1;
@@ -471,25 +559,28 @@ TEST_SUITE("roundtrip/resumable_memory") {
         arena.grants = -1;
         {
             auto operation = decoder.start_with_resource(arena, received);
+            REQUIRE(make_encoder(input)(93));
+            REQUIRE(operation.resume() == resume_state::done);
             REQUIRE(operation.result());
-            CHECK(received == sent);
+            CHECK(received == 93);
         }
         CHECK(arena.balanced());
     }
 
-    TEST_CASE("frame allocation honors a requested alignment on heap and resource") {
-        using promise = resumable<status_code>::promise_type;
-        auto check    = [](std::pmr::memory_resource *resource) {
-            const detail::resumable_frame_scope scope{resource};
-            void                               *frame = promise::operator new(256U, std::align_val_t{64U});
-            CHECK(reinterpret_cast<std::uintptr_t>(frame) % 64U == 0U);
-            promise::operator delete(frame);
-        };
-
-        check(nullptr);
+    TEST_CASE("frame allocation honors a requested alignment") {
         checked_arena arena;
-        check(&arena);
+        for (const std::size_t size : {1U, 255U, 256U}) {
+            for (const std::size_t alignment : {__STDCPP_DEFAULT_NEW_ALIGNMENT__ * std::size_t{1}, std::size_t{64}}) {
+                void *frame = detail::resource_frame::allocate(arena, size, std::align_val_t{alignment});
+                CHECK(reinterpret_cast<std::uintptr_t>(frame) % alignment == 0U);
+                std::memset(frame, 0xff, size);
+                detail::resource_frame::deallocate(frame, size);
+            }
+        }
         CHECK(arena.balanced());
+
+        constexpr auto huge = std::numeric_limits<std::size_t>::max() - 8U;
+        CHECK_THROWS_AS(static_cast<void>(detail::resource_frame::allocate(arena, huge)), std::bad_alloc);
     }
 
 #if defined(CBOR_TAGS_TEST_ALIGNED_COROUTINE_ALLOCATION)
@@ -497,11 +588,11 @@ TEST_SUITE("roundtrip/resumable_memory") {
         storage wire;
         REQUIRE(make_encoder(wire)(std::vector<aligned_item>{{7}}));
 
-        auto check = [&](std::pmr::memory_resource *resource) {
+        auto check = [&](auto start) {
             std::vector<aligned_item> values;
             auto                      decoder = make_resumable_decoder(wire);
             aligned_item::observed_address    = 0;
-            auto operation                    = resource ? decoder.start_with_resource(*resource, values) : decoder(values);
+            const auto operation              = start(decoder, values);
             REQUIRE(operation.result());
             REQUIRE(values.size() == 1);
             CHECK(values.front().value == 7);
@@ -509,11 +600,11 @@ TEST_SUITE("roundtrip/resumable_memory") {
             CHECK(aligned_item::observed_address % 64U == 0U);
         };
 
-        check(nullptr);
+        check([](auto &decoder, auto &values) { return decoder(values); });
         for (std::size_t offset : {0U, 16U, 32U, 48U}) {
             alignas(64) std::array<std::byte, 8192> storage{};
             std::pmr::monotonic_buffer_resource arena{storage.data() + offset, storage.size() - offset, std::pmr::null_memory_resource()};
-            check(&arena);
+            check([&](auto &decoder, auto &values) { return decoder.start_with_resource(arena, values); });
         }
     }
 #endif
@@ -611,3 +702,5 @@ TEST_SUITE("roundtrip/resumable_memory") {
         CHECK(arena.balanced());
     }
 }
+
+#endif

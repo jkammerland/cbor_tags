@@ -68,8 +68,9 @@ template <typename Options> struct resumable_leaf_encoder : encoder<std::span<st
     }
 };
 
-template <typename Source, typename Options, template <typename> typename... Codecs>
-class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_encode_context<Source, Options, Codecs...>>>... {
+template <typename Source, typename ContextOptions, template <typename> typename... Codecs>
+class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_encode_context<Source, ContextOptions, Codecs...>>>... {
+    using Options   = typename context_options<ContextOptions>::type;
     using self_type = resumable_encode_context;
     using encoder_type =
         encoder<Source, Options, cbor_header_encoder, cbor_indefinite_encoder, cbor_optional_encoder, cbor_variant_encoder, Codecs...>;
@@ -87,6 +88,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     using source_type                           = Source;
     using options                               = Options;
+    static constexpr bool         has_resource  = context_options<ContextOptions>::has_resource;
     static constexpr resume_state waiting_state = resume_state::need_output;
 
     resumable_encode_context(Source &source, resume_control &control) : source_(source), control_(control), encoder_(source) {
@@ -195,6 +197,13 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     auto remaining_output() const { return source_.remaining_output(); }
 
     auto wait() noexcept { return control_.wait(); }
+
+    // Coroutines that take this context get their frames from here.
+    tags::detail::frame_resource *frame_resource() const noexcept
+        requires has_resource
+    {
+        return static_cast<const resource_control &>(control_).resource;
+    }
 
     void commit() { source_.commit(); }
 

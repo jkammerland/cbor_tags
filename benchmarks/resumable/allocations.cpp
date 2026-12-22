@@ -69,9 +69,7 @@ bool calibrated() {
     return sample.count == 2 && sample.bytes == 18;
 }
 
-template <typename Factory, typename Value, typename Byte>
-bool run(Factory &factory, Value &value, std::span<Byte> bytes, std::vector<std::span<Byte>> &parts, std::pmr::memory_resource *resource) {
-    auto operation = resource ? factory.start_with_resource(*resource, value) : factory(value);
+template <typename Operation, typename Byte> bool finish(Operation operation, std::span<Byte> bytes, std::vector<std::span<Byte>> &parts) {
     if (!parts.empty()) {
         if (operation.done())
             return false;
@@ -86,6 +84,11 @@ bool run(Factory &factory, Value &value, std::span<Byte> bytes, std::vector<std:
 
     const auto result = operation.result();
     return result && *result == bytes.size() && operation.committed_bytes() == bytes.size();
+}
+
+template <typename Factory, typename Value, typename Byte>
+bool run(Factory &factory, Value &value, std::span<Byte> bytes, std::vector<std::span<Byte>> &parts, std::pmr::memory_resource *resource) {
+    return resource ? finish(factory.start_with_resource(*resource, value), bytes, parts) : finish(factory(value), bytes, parts);
 }
 
 template <mode Mode, typename Value, typename Byte> bool transfer(Value &value, std::span<Byte> buffer, bool use_arena = false) {

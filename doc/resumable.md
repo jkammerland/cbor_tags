@@ -292,71 +292,106 @@ destination apart from the other pieces is up to the caller.
 
 ## Allocate operation state and coroutine frames
 
-Use `start_with_resource` to supply storage for one operation. For example,
-after receiving a complete message in `wire`, decode its sequence number
-using a fixed buffer for the operation and its codec frames.
+An operation that has to wait keeps its progress in coroutine frames, which
+normally come from the heap. `start_with_resource` takes that memory from a
+`std::pmr::memory_resource` instead. This decodes readings from a stream with
+8 KiB for the whole operation:
 
 ```cpp
 #include <cbor_tags/cbor_resumable.h>
+#include <cbor_tags/cbor_resumable_ring.h>
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
 #include <span>
+#include <vector>
 
+struct reading {
+    std::uint32_t sensor{};
+    double        value{};
+};
+
+class reading_stream {
+    alignas(std::max_align_t) std::byte memory_[8192];
+    std::pmr::monotonic_buffer_resource storage_{memory_, sizeof(memory_), std::pmr::null_memory_resource()};
+    std::pmr::unsynchronized_pool_resource pool_{{.max_blocks_per_chunk = 4, .largest_required_pool_block = 1024}, &storage_};
+
+    cbor::tags::input_ring<256>                              input_;
+    decltype(cbor::tags::make_resumable_decoder(input_))     decoder_{cbor::tags::make_resumable_decoder(input_)};
+    decltype(decoder_)::resource_operation                   operation_;
+
+  public:
+    explicit reading_stream(std::vector<reading> &readings) : operation_(decoder_.start_with_resource(pool_, readings)) {}
+
+    cbor::tags::resume_state receive(std::span<const std::byte> packet) {
+        while (!packet.empty() && !operation_.done()) {
+            packet = packet.subspan(input_.append(packet));
+            operation_.resume();
+            input_.reclaim(input_.committed_position());
+        }
+        return operation_.done() ? cbor::tags::resume_state::done : cbor::tags::resume_state::need_input;
+    }
+
+    auto result() const { return operation_.result(); }
+};
+```
+
+The pool matters here. Frames come and go as values complete, and a pool reuses
+their memory. A `monotonic_buffer_resource` on its own never does, so a long
+message runs out no matter how little is in use at once. That includes complete
+messages, since the elements of a container of strings or structs take a frame
+each. It is enough for a few numbers:
+
+```cpp
 auto read_sequence(std::span<const std::byte> wire, std::uint32_t &sequence) {
     std::byte storage[4096];
     std::pmr::monotonic_buffer_resource arena{storage, sizeof(storage), std::pmr::null_memory_resource()};
     auto decoder = cbor::tags::make_resumable_decoder(wire);
     auto operation = decoder.start_with_resource(arena, sequence);
-    if (!operation.done()) {
-        operation.cancel();
-    }
+    if (!operation.done())
+        operation.cancel(); // no more input will come
     return operation.result();
 }
 ```
 
-The example cancels an incomplete message because the caller has no more
-input. For streaming input, keep the arena alive across calls to `resume()`.
-The required capacity depends on the compiler, codec, nesting depth and
-cumulative frame allocations within one request. A long sequence of shallow
-values can exhaust a fixed monotonic arena. A generator retains its completed
-operation until the next `next()` call, so do not release the arena between
-requests while the generator is alive.
-With a null upstream, failure to allocate the operation state or initial
-frame throws `std::bad_alloc` and releases the adapter. Exhaustion while
-running the codec ends the operation with `status_code::out_of_memory`.
+How much memory an operation needs depends on the compiler, the codecs and the
+nesting depth, so measure it with the messages you expect. Handle both ways of
+running out: `start_with_resource` throws `std::bad_alloc` and releases the
+adapter when the operation itself does not fit, and an operation that has
+started ends with `status_code::out_of_memory`.
 
-Both encoder and decoder factories accept `start_with_resource(arena, values...)`.
-Use `make_resumable_validator(source, arena, count, options)` for validation or
-`make_resumable_generator<T>(source, arena)` to use the resource for each
-`next()` request. Ordinary factory calls use the heap.
+Encoders take the same call. `make_resumable_validator(source, resource, count,
+options)` and `make_resumable_generator<T>(source, resource)` take the resource
+as an argument. `decltype(decoder)::resource_operation` names the operation type,
+which differs from `decltype(decoder)::operation`.
 
 The operation borrows the resource. Keep it alive until the operation is
-destroyed, including after a move, completion or cancellation. A monotonic
-resource retains storage across requests until released. Destroy all borrowers
-before releasing it. Serialize resource access if the resource requires it.
+destroyed, also after a move, completion or cancellation. A generator keeps its
+last operation until the next `next()` call. Serialize access to a resource
+that other threads use.
 
-Context construction, codec execution and adapter callbacks select the
-operation's resource for new `resumable<status_code>` frames on the calling
-thread. This includes adapter acquisition, refresh, progress queries and
-release, as well as tasks created by hooks. Cleanup of operation-owned codec
-frames selects the same resource during cancellation and destruction.
-Keep the resource alive for any task retained separately. A nested factory
-selects its own resource. Returning to the caller or waking an operation waiter
-restores the surrounding selection.
+A coroutine gets its frame from the resource when it takes the operation's
+encoder or decoder as an argument, or when it is a member of an installed codec
+template. Other helper coroutines use the heap, also ones that a codec inherits
+from a base with more template parameters. Pass the encoder or decoder along:
 
-On a compiler that passes an aligned coroutine allocation request, the frame
-allocator honors it for suspended over-aligned locals. A compiler that supplies
-only the frame size cannot communicate a local's extended alignment. The
-allocator can then guarantee only the platform's default new alignment. With
-Clang, enable `-fcoro-aligned-allocation` for translation units that suspend
-over-aligned values. Test that behavior with the target compiler before using
-those values in production.
+```cpp
+template <typename Decoder>
+cbor::tags::resumable<cbor::tags::status_code> read_limits(Decoder &decoder, limits &value) {
+    co_return co_await decoder(value.low, value.high);
+}
+```
 
-Application containers, chunk descriptors, other coroutine types and any
-allocations made directly by user code have independent storage policies.
-Selecting a resource for operation state and frames alone cannot bound the
-memory used by a whole message.
+The resource covers the operation, not what it decodes into. Containers use
+their own allocator and can share the resource through `std::pmr` types.
+Descriptors that you add to a list of chunks are yours as well.
+
+On compilers that request aligned coroutine frames, such as Clang with
+`-fcoro-aligned-allocation`, over-aligned values may live across a wait. Other
+compilers only guarantee the default alignment of `new`.
+
+`start_with_resource` and the resource overloads need `std::pmr`, which libc++
+does not offer when targeting systems before macOS 14 or iOS 17.
 
 ## Borrow decoded strings and items
 

@@ -9,7 +9,6 @@
 #include <functional>
 #include <iterator>
 #include <list>
-#include <memory_resource>
 #include <new>
 #include <optional>
 #include <ranges>
@@ -209,6 +208,7 @@ template <typename Context> resumable<status_code> resumable_decode(Context &con
 } // namespace
 
 TEST_SUITE("roundtrip/resumable_lifetimes") {
+#if CBOR_TAGS_HAS_MEMORY_RESOURCE
     TEST_CASE("an inline waiter can release the arena before creating another task") {
         std::byte                                          buffer[8192];
         std::optional<std::pmr::monotonic_buffer_resource> arena{std::in_place, buffer, sizeof(buffer), std::pmr::null_memory_resource()};
@@ -239,6 +239,7 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         CHECK_FALSE(current);
         CHECK(task.has_value());
     }
+#endif
 
     TEST_CASE("assignment cancels the displaced operation while the waiter can transfer or destroy its replacement") {
         std::vector<std::byte>          first, second;

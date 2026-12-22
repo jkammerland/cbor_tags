@@ -7,7 +7,6 @@
 #include <coroutine>
 #include <exception>
 #include <memory>
-#include <memory_resource>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -27,7 +26,7 @@ template <typename T> class [[nodiscard]] resumable {
     struct promise_type;
     using handle_type = std::coroutine_handle<promise_type>;
 
-    struct promise_type : detail::resumable_frame_storage<T> {
+    struct promise_type {
         std::optional<T>        value;
         std::exception_ptr      error;
         std::coroutine_handle<> continuation{std::noop_coroutine()};
@@ -39,7 +38,9 @@ template <typename T> class [[nodiscard]] resumable {
         struct final_awaiter {
             bool await_ready() const noexcept { return false; }
 
-            std::coroutine_handle<> await_suspend(handle_type handle) const noexcept { return handle.promise().continuation; }
+            template <typename Promise> std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> handle) const noexcept {
+                return handle.promise().continuation;
+            }
 
             void await_resume() const noexcept {}
         };
@@ -154,6 +155,8 @@ struct resumable_context_access {
 
     template <typename Context> static auto wait(Context &context) noexcept { return context.wait(); }
 
+    template <typename Context> static auto *frame_resource(const Context &context) noexcept { return context.frame_resource(); }
+
     template <typename Context> static bool empty(const Context &context) { return context.empty(); }
 
     template <typename Context> static void commit(Context &context) { context.commit(); }
@@ -197,6 +200,62 @@ struct resume_control {
     wait_awaiter wait() noexcept { return {*this}; }
 };
 
+// The context and its frames find their memory through the control block.
+struct resource_control : resume_control {
+    frame_resource *resource{};
+};
+
+#if CBOR_TAGS_HAS_MEMORY_RESOURCE
+template <typename Mixin, typename Context>
+concept MixinOf = requires(const Mixin &mixin) { static_cast<const Context &>(mixin); };
+
+// The context a coroutine argument leads to. Codec mixins are bases of theirs.
+template <typename T> struct argument_context {
+    using type = T;
+};
+
+template <template <typename> typename Mixin, typename Context>
+    requires is_resource_context<Context> && MixinOf<Mixin<Context>, Context>
+struct argument_context<Mixin<Context>> {
+    using type = Context;
+};
+
+template <typename Argument>
+concept LeadsToResource = is_resource_context<typename argument_context<std::remove_cvref_t<Argument>>::type>;
+
+// The promise of every coroutine that takes such a context, or runs as one of
+// its members. It adds no state, so a resumable<status_code> can hold both kinds.
+struct resource_promise : resumable<status_code>::promise_type {
+    template <typename... Arguments> static void *operator new(std::size_t size, const Arguments &...arguments) {
+        return resource_frame::allocate(*find(arguments...), size);
+    }
+
+    // Compilers that support it pass an alignment prvalue for an over-aligned
+    // frame. A coroutine's own arguments are lvalues and never land here.
+    template <typename Alignment, typename... Arguments>
+        requires std::same_as<Alignment, std::align_val_t>
+    static void *operator new(std::size_t size, Alignment &&alignment, const Arguments &...arguments) {
+        return resource_frame::allocate(*find(arguments...), size, alignment);
+    }
+
+    // The allocating overloads are templates, which the check does not match up.
+    static void operator delete(void *frame, std::size_t size) noexcept { // NOLINT(cert-dcl54-cpp)
+        resource_frame::deallocate(frame, size);
+    }
+
+  private:
+    template <typename First, typename... Rest> static frame_resource *find(const First &first, const Rest &...rest) noexcept {
+        if constexpr (LeadsToResource<First>)
+            return resumable_context_access::frame_resource(static_cast<const typename argument_context<First>::type &>(first));
+        else
+            return find(rest...);
+    }
+};
+
+static_assert(sizeof(resource_promise) == sizeof(resumable<status_code>::promise_type) &&
+              alignof(resource_promise) == alignof(resumable<status_code>::promise_type));
+#endif
+
 inline status_code resumable_exception_status() noexcept {
     try {
         throw;
@@ -205,15 +264,30 @@ inline status_code resumable_exception_status() noexcept {
     } catch (...) { return status_code::error; }
 }
 
+} // namespace detail
+} // namespace cbor::tags
+
+#if CBOR_TAGS_HAS_MEMORY_RESOURCE
+template <typename... Arguments>
+    requires(cbor::tags::detail::LeadsToResource<Arguments> || ...)
+struct std::coroutine_traits<cbor::tags::resumable<cbor::tags::status_code>, Arguments...> {
+    using promise_type = cbor::tags::detail::resource_promise;
+};
+#endif
+
+namespace cbor::tags::detail {
+
 /**
  * A move-only operation that drives a codec and borrows its adapter exclusively until destruction.
  * Serialize access to the operation, adapter and storage. Destruction cancels pending work.
  * Completion and cancellation can resume one registered waiter inline.
  */
 template <typename Context> class [[nodiscard]] resume_operation {
+    static constexpr bool has_resource = Context::has_resource;
+    using control_type                 = std::conditional_t<has_resource, resource_control, resume_control>;
+
     struct operation_state {
-        std::pmr::memory_resource         *resource;
-        resume_control                     control;
+        control_type                       control;
         Context                            context;
         resumable<status_code>             work{status_code::success};
         expected<std::size_t, status_code> result{unexpected<status_code>{status_code::incomplete}};
@@ -221,8 +295,8 @@ template <typename Context> class [[nodiscard]] resume_operation {
         bool                               finished{};
 
         template <typename... Args>
-        operation_state(std::pmr::memory_resource *memory, typename Context::source_type &source, Args &&...args)
-            : resource(memory), context(source, control), start(resumable_context_access::offset(context)) {
+        operation_state(control_type memory, typename Context::source_type &source, Args &&...args)
+            : control(memory), context(source, control), start(resumable_context_access::offset(context)) {
             work         = context(std::forward<Args>(args)...);
             control.leaf = resumable_access::handle(work);
         }
@@ -230,34 +304,30 @@ template <typename Context> class [[nodiscard]] resume_operation {
 
     struct destroy_state {
         void operator()(operation_state *state) const noexcept {
-            // Destructors of codec frames may create another status task.
-            const resumable_frame_scope scope{state->resource};
-            if (auto *resource = state->resource) {
+            if constexpr (has_resource) {
+                auto &resource = *state->control.resource;
                 std::destroy_at(state);
-                resource->deallocate(state, sizeof(operation_state), alignof(operation_state));
-            } else {
+                resource.deallocate(state, sizeof(operation_state), alignof(operation_state));
+            } else
                 delete state;
-            }
         }
     };
 
     std::unique_ptr<operation_state, destroy_state> state_;
 
     template <typename... Args>
-    static operation_state *make_state(std::pmr::memory_resource *resource, typename Context::source_type &source, Args &&...args) {
-        // Context construction may itself create a codec task. Nested factories
-        // select their own resource, including the default heap.
-        const resumable_frame_scope scope{resource};
-        if (!resource)
-            return new operation_state(nullptr, source, std::forward<Args>(args)...);
-
-        auto *storage = resource->allocate(sizeof(operation_state), alignof(operation_state));
-        try {
-            return std::construct_at(static_cast<operation_state *>(storage), resource, source, std::forward<Args>(args)...);
-        } catch (...) {
-            resource->deallocate(storage, sizeof(operation_state), alignof(operation_state));
-            throw;
-        }
+    static operation_state *make_state(control_type control, typename Context::source_type &source, Args &&...args) {
+        if constexpr (has_resource) {
+            auto &resource = *control.resource;
+            auto *storage  = resource.allocate(sizeof(operation_state), alignof(operation_state));
+            try {
+                return std::construct_at(static_cast<operation_state *>(storage), control, source, std::forward<Args>(args)...);
+            } catch (...) {
+                resource.deallocate(storage, sizeof(operation_state), alignof(operation_state));
+                throw;
+            }
+        } else
+            return new operation_state(control, source, std::forward<Args>(args)...);
     }
 
     static resume_state drive(operation_state &s) {
@@ -265,32 +335,26 @@ template <typename Context> class [[nodiscard]] resume_operation {
             return s.finished ? resume_state::done : Context::waiting_state;
 
         s.control.driving = true;
+        if (auto handle = std::exchange(s.control.leaf, {}))
+            handle.resume();
 
-        // Adapter bookkeeping can create tasks too. Restore the caller's
-        // resource before a waiter can run inline and retire this state.
-        {
-            const resumable_frame_scope scope{s.resource};
-            if (auto handle = std::exchange(s.control.leaf, {}))
-                handle.resume();
+        if (s.work.done()) {
+            // Reading an output position's offset can throw after the codec
+            // has finished. Complete the waiter through the same error path.
+            try {
+                const auto status = s.work.result();
+                if (status == status_code::success)
+                    s.result = expected<std::size_t, status_code>{resumable_context_access::offset(s.context) - s.start};
+                else
+                    s.result = unexpected<status_code>{status};
+            } catch (...) { s.result = unexpected<status_code>{resumable_exception_status()}; }
 
-            if (s.work.done()) {
-                // Reading an output position's offset can throw after the codec
-                // has finished. Complete the waiter through the same error path.
-                try {
-                    const auto status = s.work.result();
-                    if (status == status_code::success)
-                        s.result = expected<std::size_t, status_code>{resumable_context_access::offset(s.context) - s.start};
-                    else
-                        s.result = unexpected<status_code>{status};
-                } catch (...) { s.result = unexpected<status_code>{resumable_exception_status()}; }
-
-                s.finished = true;
-            } else if (stalled(s)) {
-                end(s, status_code::capacity_exceeded);
-            }
-
-            s.control.driving = false;
+            s.finished = true;
+        } else if (stalled(s)) {
+            end(s, status_code::capacity_exceeded);
         }
+
+        s.control.driving = false;
 
         auto       waiter   = s.finished ? std::exchange(s.control.waiter, {}) : std::coroutine_handle<>{};
         const auto progress = s.finished ? resume_state::done : Context::waiting_state;
@@ -304,32 +368,32 @@ template <typename Context> class [[nodiscard]] resume_operation {
 
   public:
     template <typename... Args>
+        requires(!has_resource)
     resume_operation(typename Context::source_type &source, Args &&...args)
-        : resume_operation(nullptr, source, std::forward<Args>(args)...) {}
+        : resume_operation(control_type{}, source, std::forward<Args>(args)...) {}
 
     template <typename... Args>
-    resume_operation(std::pmr::memory_resource *resource, typename Context::source_type &source, Args &&...args) {
+        requires has_resource
+    resume_operation(frame_resource &resource, typename Context::source_type &source, Args &&...args)
+        : resume_operation(control_type{{}, &resource}, source, std::forward<Args>(args)...) {}
+
+  private:
+    template <typename... Args> resume_operation(control_type control, typename Context::source_type &source, Args &&...args) {
         // Acquire before constructing a context: an ordinary codec can finish
         // eagerly while the operation state is being constructed.
-        bool acquired{};
+        source.acquire();
         try {
-            {
-                const resumable_frame_scope scope{resource};
-                source.acquire();
-                acquired = true;
-                source.refresh();
-                state_.reset(make_state(resource, source, std::forward<Args>(args)...));
-            }
+            source.refresh();
+            state_.reset(make_state(control, source, std::forward<Args>(args)...));
             drive(*state_);
         } catch (...) {
-            const resumable_frame_scope scope{resource};
             state_.reset();
-            if (acquired)
-                source.release();
+            source.release();
             throw;
         }
     }
 
+  public:
     resume_operation(resume_operation &&) noexcept = default;
     resume_operation &operator=(resume_operation &&other) noexcept {
         if (this == &other)
@@ -358,10 +422,7 @@ template <typename Context> class [[nodiscard]] resume_operation {
         if (s.control.driving)
             throw std::logic_error("cannot resume a running codec");
 
-        {
-            const resumable_frame_scope scope{s.resource};
-            resumable_context_access::source(s.context).refresh();
-        }
+        resumable_context_access::source(s.context).refresh();
         return drive(s);
     }
 
@@ -401,29 +462,20 @@ template <typename Context> class [[nodiscard]] resume_operation {
     }
 
     /** Returns the byte count committed by this operation, or zero after a move. */
-    std::size_t committed_bytes() const {
-        if (!state_)
-            return 0;
-        const resumable_frame_scope scope{state_->resource};
-        return resumable_context_access::offset(state_->context) - state_->start;
-    }
+    std::size_t committed_bytes() const { return state_ ? resumable_context_access::offset(state_->context) - state_->start : 0; }
 
     /** Borrows the input following the committed boundary. The adapter must remain alive. */
     auto remaining_input() const
         requires(Context::waiting_state == resume_state::need_input)
     {
-        const auto                 &s = checked_state();
-        const resumable_frame_scope scope{s.resource};
-        return resumable_context_access::remaining_input(s.context);
+        return resumable_context_access::remaining_input(checked_state().context);
     }
 
     /** Borrows the unused output storage. The adapter must remain alive. */
     auto remaining_output() const
         requires(Context::waiting_state == resume_state::need_output)
     {
-        const auto                 &s = checked_state();
-        const resumable_frame_scope scope{s.resource};
-        return resumable_context_access::remaining_output(s.context);
+        return resumable_context_access::remaining_output(checked_state().context);
     }
 
     struct awaiter {
@@ -466,7 +518,6 @@ template <typename Context> class [[nodiscard]] resume_operation {
     static void end(operation_state &s, status_code status) noexcept {
         // Retire every suspended handle before destroying its owning frames.
         // Input retains its committed source position; the dead reader needs no reset.
-        const resumable_frame_scope scope{s.resource};
         s.control.leaf = {};
         s.work         = resumable<status_code>{status};
         if constexpr (Context::waiting_state == resume_state::need_output)
@@ -505,16 +556,12 @@ template <typename Context> class [[nodiscard]] resume_operation {
 
             // Abandoned partial output must not become part of the next item.
             // Destroy suspended frames before restoring their retry boundary.
-            {
-                const resumable_frame_scope scope{state_->resource};
-                state_->work = resumable<status_code>{status_code::cancelled};
-                if constexpr (Context::waiting_state == resume_state::need_output)
-                    resumable_context_access::rollback(state_->context);
-                state_.reset();
-                source.release();
-            }
+            state_->work = resumable<status_code>{status_code::cancelled};
+            if constexpr (Context::waiting_state == resume_state::need_output)
+                resumable_context_access::rollback(state_->context);
+            state_.reset();
+            source.release();
         }
     }
 };
-} // namespace detail
-} // namespace cbor::tags
+} // namespace cbor::tags::detail

@@ -113,8 +113,9 @@ template <typename T> struct resume_tag_wrapper {
     }
 };
 
-template <typename Source, typename Options, template <typename> typename... Codecs>
-class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_decode_context<Source, Options, Codecs...>>>... {
+template <typename Source, typename ContextOptions, template <typename> typename... Codecs>
+class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_decode_context<Source, ContextOptions, Codecs...>>>... {
+    using Options        = typename context_options<ContextOptions>::type;
     using self_type      = resumable_decode_context;
     using decoder_type   = tags::decoder<Source, Options, cbor_header_decoder, cbor_indefinite_decoder, Codecs...>;
     using mixins         = std::tuple<Codecs<self_type>...>;
@@ -132,6 +133,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
 
     using source_type                           = Source;
     using options                               = Options;
+    static constexpr bool         has_resource  = context_options<ContextOptions>::has_resource;
     static constexpr resume_state waiting_state = resume_state::need_input;
 
     // Borrowed views point into the source, same aliases as the ordinary decoder
@@ -183,6 +185,13 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     decoder_type &decoder() noexcept { return decoder_; }
 
     auto wait() noexcept { return control_.wait(); }
+
+    // Coroutines that take this context get their frames from here.
+    tags::detail::frame_resource *frame_resource() const noexcept
+        requires has_resource
+    {
+        return static_cast<const resource_control &>(control_).resource;
+    }
 
     bool empty() const { return decoder_.reader_.empty(source_); }
 
@@ -1692,13 +1701,7 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
 
     // Borrow through the working cursor and publish the source position only
     // after the shared scalar loop has finished.
-    template <typename T>
-#if defined(__GNUC__) && !defined(__clang__)
-    // Inlining this loop into the coroutine can make GCC emit a separate
-    // decoder call for every integer in the contiguous window.
-    [[gnu::noinline]]
-#endif
-    status_code leaf_elements(T &value, appender<T> &append, std::uint64_t &remaining) {
+    template <typename T> status_code leaf_elements(T &value, appender<T> &append, std::uint64_t &remaining) {
         while (remaining != 0) {
             const auto window = resumable_source_access::borrow_window(source_, decoder_.reader_.position_);
             if (!window)
