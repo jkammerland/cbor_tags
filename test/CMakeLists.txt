@@ -1139,6 +1139,9 @@ add_typed_array_variant_compile_fail_test(typed_array_variant_duplicate_tag_comp
 add_test(NAME typed_array_destinations_wire COMMAND tests "--test-suite=cbor_wire/typed_array_destinations")
 set_tests_properties(typed_array_destinations_wire PROPERTIES LABELS "cbor-wire")
 
+add_test(NAME bulk_input_bounds_wire COMMAND tests "--test-suite=cbor_wire/bulk_input_bounds")
+set_tests_properties(bulk_input_bounds_wire PROPERTIES LABELS "cbor-wire")
+
 add_test(NAME message_roundtrip COMMAND tests "--test-suite=roundtrip/message")
 set_tests_properties(message_roundtrip PROPERTIES LABELS "roundtrip")
 
