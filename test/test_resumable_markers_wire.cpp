@@ -1,6 +1,7 @@
 #include "test_util.h"
 
 #include <cbor_tags/cbor_resumable.h>
+#include <cbor_tags/cbor_resumable_ring.h>
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -328,6 +329,13 @@ template <typename Self, typename Argument> struct resumable_retry_traits<static
 
 namespace {
 using marker_test::explicit_tokens;
+
+// Once the retry frame exists, a short argument needs no further allocation.
+// Run assertions after the guard releases the test framework's allocator.
+ct::resume_state resume_without_allocation(auto &operation) {
+    ct::test::detail::allocation_failure_guard guard;
+    return operation.resume();
+}
 
 template <typename T, template <typename> typename Codec = explicit_tokens>
 void check_marker_splits(std::string_view hex, const T &expected, T initial = {}) {
@@ -665,6 +673,35 @@ TEST_SUITE("cbor_wire/resumable") {
         check_marker_splits<choice, marker_test::lvalue_tag>("d866", other{});
     }
 
+    TEST_CASE("variant lookahead observes a split tag only after its argument is complete") {
+        using record = std::tuple<ct::static_tag<1000>, int>;
+        marker_test::observed_tags.clear();
+
+        const auto                            wire = to_bytes("d903e80709");
+        const std::span                       bytes{wire};
+        std::list<std::span<const std::byte>> input{bytes.first(1)};
+        std::variant<record, int>             value{42};
+        auto                                  decoder   = ct::make_resumable_decoder<marker_test::log_tags>(input);
+        auto                                  operation = decoder(value);
+        REQUIRE_FALSE(operation.done());
+
+        input.emplace_back(bytes.subspan(1, 1));
+        REQUIRE(resume_without_allocation(operation) == ct::resume_state::need_input);
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(to_hex(operation.remaining_input()) == "d903");
+        CHECK(marker_test::observed_tags.empty());
+        CHECK(std::get<int>(value) == 42);
+
+        input.emplace_back(bytes.subspan(2));
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(*operation.result() == 4);
+        CHECK(operation.committed_bytes() == 4);
+        CHECK(to_hex(operation.remaining_input()) == "09");
+        CHECK(marker_test::observed_tags == std::vector<std::uint64_t>{1000});
+        CHECK(std::get<1>(std::get<record>(value)) == 7);
+    }
+
     TEST_CASE("structural tag mismatches preserve the ordinary decoder status") {
         using tuple = std::tuple<ct::static_tag<100>, int>;
 
@@ -672,6 +709,79 @@ TEST_SUITE("cbor_wire/resumable") {
         check_tag_mismatch<tuple>("d865", ct::status_code::no_match_for_tag);
         check_tag_mismatch<std::optional<marker_test::reading>>("d865", ct::status_code::no_match_for_tag);
         check_tag_mismatch<std::variant<marker_test::reading, int>>("d865", ct::status_code::no_match_in_variant_on_buffer);
+    }
+
+    TEST_CASE("reserved structural header widths reject after suspension without allocation") {
+        auto check = [](auto &value, std::byte major, std::uint8_t info) {
+            std::list<std::span<const std::byte>> input;
+            auto                                  decoder   = ct::make_resumable_decoder(input);
+            auto                                  operation = decoder(value);
+            REQUIRE_FALSE(operation.done());
+
+            const std::array wire{major | static_cast<std::byte>(info)};
+            input.emplace_back(wire);
+            REQUIRE(resume_without_allocation(operation) == ct::resume_state::done);
+            REQUIRE_FALSE(operation.result());
+            CHECK(operation.result().error() == ct::status_code::invalid_additional_info);
+            CHECK(operation.committed_bytes() == 0);
+            CHECK(to_hex(operation.remaining_input()) == to_hex(wire));
+        };
+
+        for (const std::uint8_t info : {28, 29, 30}) {
+            CAPTURE(info);
+            std::vector<std::uint32_t>           array;
+            std::map<int, int>                   map;
+            std::vector<std::byte>               bytes;
+            std::string                          text;
+            std::tuple<ct::static_tag<100>, int> tagged{};
+            check(array, std::byte{0x80}, info);
+            check(map, std::byte{0xa0}, info);
+            check(bytes, std::byte{0x40}, info);
+            check(text, std::byte{0x60}, info);
+            check(tagged, std::byte{0xc0}, info);
+            CHECK(array.empty());
+            CHECK(map.empty());
+            CHECK(bytes.empty());
+            CHECK(text.empty());
+            CHECK(std::get<1>(tagged) == 0);
+        }
+
+        std::tuple<ct::static_tag<100>, int> tagged{};
+        check(tagged, std::byte{0xc0}, 31);
+    }
+
+    TEST_CASE("a split byte string length waits without allocating across a ring wrap") {
+        const auto             header = to_bytes("590400");
+        std::vector<std::byte> payload(1024, std::byte{0xab});
+        payload.front() = std::byte{1};
+        payload.back()  = std::byte{2};
+        std::vector<std::byte> received;
+
+        // Put the two argument bytes on opposite sides of the wrap.
+        ct::input_ring<1028> input{1026};
+        auto                 operation = ct::make_resumable_decoder(input)(
+            ct::as_bstr_sink([&](std::span<const std::byte> piece) { received.insert(received.end(), piece.begin(), piece.end()); }));
+        REQUIRE_FALSE(operation.done());
+
+        for (std::size_t i = 0; i != 2; ++i) {
+            REQUIRE(input.append(std::span{header}.subspan(i, 1)) == 1);
+            REQUIRE(resume_without_allocation(operation) == ct::resume_state::need_input);
+            CHECK(operation.committed_bytes() == 0);
+            CHECK(to_hex(operation.remaining_input()) == to_hex(std::span{header}.first(i + 1)));
+            CHECK(received.empty());
+        }
+
+        REQUIRE(input.append(std::span{header}.last(1)) == 1);
+        REQUIRE(operation.resume() == ct::resume_state::need_input);
+        CHECK(operation.committed_bytes() == header.size());
+        CHECK(received.empty());
+
+        REQUIRE(input.append(payload) == payload.size());
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(*operation.result() == header.size() + payload.size());
+        CHECK(operation.committed_bytes() == header.size() + payload.size());
+        CHECK(received == payload);
     }
 
     TEST_CASE("sink headers and indefinite delimiters bypass explicit token codecs") {

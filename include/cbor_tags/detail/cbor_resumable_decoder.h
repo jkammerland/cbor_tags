@@ -278,14 +278,28 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
 
     // Structural headers belong to the parser. Only explicit destinations
     // should call codecs for the corresponding public header tokens.
-    template <typename Decode> status_code read_header(major_type expected, Decode decode_argument) {
+    template <typename Decode> status_code read_header(major_type expected, Decode decode_argument, bool require_indefinite = false) {
         return attempt_decode([&] {
             if (empty())
                 return status_code::incomplete;
 
+            // Reject mismatches immediately, even when the argument is split.
             const auto [major, info] = decoder_.read_initial_byte();
-            if (major != expected)
+            if (major != expected || (require_indefinite && info != std::byte{31}))
                 return major_type_mismatch_status(expected);
+
+            // Reserved widths are terminal without entering the throwing reader.
+            if (info >= std::byte{28} && (info != std::byte{31} || expected == major_type::Tag))
+                return status_code::invalid_additional_info;
+
+            // Avoid throwing for a split argument when the source knows its
+            // remaining extent. Other sources must traverse the bytes only once.
+            if constexpr (HasRemainingInputSize<Source, typename Source::position_type>) {
+                const auto bytes = cbor_argument_payload_size(cbor_byte_to_u8(info));
+                if (bytes != 0 && decoder_.reader_.empty(source_, bytes - 1U))
+                    return status_code::incomplete;
+            }
+
             return decode_argument(info);
         });
     }
@@ -293,12 +307,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     template <typename Header> resumable<status_code> size_header(Header &header, bool require_indefinite = false) {
         return retry_incomplete([this, &header, require_indefinite] {
             constexpr auto expected = static_cast<major_type>(get_major_3_bit_tag<Header>() >> 5);
-            const auto     status   = read_header(expected, [&](std::byte info) {
-                // A definite length cannot match, even if its argument has yet to arrive.
-                if (require_indefinite && info != std::byte{31})
-                    return major_type_mismatch_status(expected);
-                return decoder_.decode_size_header(header, info);
-            });
+            const auto     status =
+                read_header(expected, [&](std::byte info) { return decoder_.decode_size_header(header, info); }, require_indefinite);
             return finish_attempt(status);
         });
     }
