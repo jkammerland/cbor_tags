@@ -862,8 +862,9 @@ TEST_SUITE("cbor_wire/resumable") {
     }
 
     TEST_CASE("an unsized source suspends within a length without allocating") {
-        std::list<std::byte>  bytes{std::byte{0x5b}};
-        std::ranges::subrange input{bytes.begin(), bytes.end()};
+        const auto            wire = to_bytes("5b00000000000000010709");
+        std::list<std::byte>  bytes{wire.begin(), wire.end()};
+        std::ranges::subrange input{bytes.begin(), std::next(bytes.begin())};
         static_assert(!std::ranges::sized_range<decltype(input)>);
 
         std::vector<std::byte> value;
@@ -872,12 +873,18 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE_FALSE(operation.done());
 
         // The last byte of a non-minimal eight-byte argument is still missing.
-        bytes.insert(bytes.end(), 7, std::byte{});
+        input = {bytes.begin(), std::next(bytes.begin(), 8)};
         REQUIRE(resume_without_allocation(operation) == ct::resume_state::need_input);
         CHECK(operation.committed_bytes() == 0);
         CHECK(value.empty());
 
-        bytes.insert(bytes.end(), {std::byte{1}, std::byte{7}, std::byte{9}});
+        // Complete the header before exposing the payload through a new end.
+        input = {bytes.begin(), std::next(bytes.begin(), 9)};
+        REQUIRE(operation.resume() == ct::resume_state::need_input);
+        CHECK(operation.committed_bytes() == 9);
+        CHECK(value.empty());
+
+        input = {bytes.begin(), bytes.end()};
         REQUIRE(operation.resume() == ct::resume_state::done);
         REQUIRE(operation.result());
         CHECK(operation.committed_bytes() == 10);
