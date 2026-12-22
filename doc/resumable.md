@@ -336,10 +336,11 @@ destroyed, including after a move, completion or cancellation. A monotonic
 resource retains storage across requests until released. Destroy all borrowers
 before releasing it. Serialize resource access if the resource requires it.
 
-During context construction and codec execution, new `resumable<status_code>`
-frames on the calling thread use the selected resource. This includes tasks
-created by hooks and callbacks. Cleanup of operation-owned codec frames selects
-the operation's resource too, including during cancellation and destruction.
+Context construction, codec execution and adapter callbacks select the
+operation's resource for new `resumable<status_code>` frames on the calling
+thread. This includes adapter acquisition, refresh, progress queries and
+release, as well as tasks created by hooks. Cleanup of operation-owned codec
+frames selects the same resource during cancellation and destruction.
 Keep the resource alive for any task retained separately. A nested factory
 selects its own resource. Returning to the caller or waking an operation waiter
 restores the surrounding selection.
