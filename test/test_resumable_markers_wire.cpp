@@ -711,6 +711,45 @@ TEST_SUITE("cbor_wire/resumable") {
         check_tag_mismatch<std::variant<marker_test::reading, int>>("d865", ct::status_code::no_match_in_variant_on_buffer);
     }
 
+    TEST_CASE("reserved structural header widths reject after suspension without allocation") {
+        auto check = [](auto &value, std::byte major, std::uint8_t info) {
+            std::list<std::span<const std::byte>> input;
+            auto                                  decoder   = ct::make_resumable_decoder(input);
+            auto                                  operation = decoder(value);
+            REQUIRE_FALSE(operation.done());
+
+            const std::array wire{major | static_cast<std::byte>(info)};
+            input.emplace_back(wire);
+            REQUIRE(resume_without_allocation(operation) == ct::resume_state::done);
+            REQUIRE_FALSE(operation.result());
+            CHECK(operation.result().error() == ct::status_code::invalid_additional_info);
+            CHECK(operation.committed_bytes() == 0);
+            CHECK(to_hex(operation.remaining_input()) == to_hex(wire));
+        };
+
+        for (const std::uint8_t info : {28, 29, 30}) {
+            CAPTURE(info);
+            std::vector<std::uint32_t>           array;
+            std::map<int, int>                   map;
+            std::vector<std::byte>               bytes;
+            std::string                          text;
+            std::tuple<ct::static_tag<100>, int> tagged{};
+            check(array, std::byte{0x80}, info);
+            check(map, std::byte{0xa0}, info);
+            check(bytes, std::byte{0x40}, info);
+            check(text, std::byte{0x60}, info);
+            check(tagged, std::byte{0xc0}, info);
+            CHECK(array.empty());
+            CHECK(map.empty());
+            CHECK(bytes.empty());
+            CHECK(text.empty());
+            CHECK(std::get<1>(tagged) == 0);
+        }
+
+        std::tuple<ct::static_tag<100>, int> tagged{};
+        check(tagged, std::byte{0xc0}, 31);
+    }
+
     TEST_CASE("a split byte string length waits without allocating across a ring wrap") {
         const auto             header = to_bytes("590400");
         std::vector<std::byte> payload(1024, std::byte{0xab});

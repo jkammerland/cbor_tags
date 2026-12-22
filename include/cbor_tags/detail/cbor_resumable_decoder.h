@@ -288,6 +288,10 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             if (major != expected || (require_indefinite && info != std::byte{31}))
                 return major_type_mismatch_status(expected);
 
+            // Reserved widths are terminal without entering the throwing reader.
+            if (info >= std::byte{28} && (info != std::byte{31} || expected == major_type::Tag))
+                return status_code::invalid_additional_info;
+
             // Avoid throwing for a split argument when the source knows its
             // remaining extent. Other sources must traverse the bytes only once.
             if constexpr (HasRemainingInputSize<Source, typename Source::position_type>) {
