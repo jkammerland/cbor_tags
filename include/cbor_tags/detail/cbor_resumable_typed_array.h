@@ -148,7 +148,8 @@ template <typename R> class typed_array_writer {
   private:
     static constexpr bool appendable       = TypedArrayAppendableRange<R>;
     static constexpr bool fixed_contiguous = !appendable && std::ranges::contiguous_range<R>;
-    static constexpr bool resizes          = appendable && TypedArrayCountResizableRange<R>;
+    // The extent check runs after every window, so keep it constant time.
+    static constexpr bool resizes = appendable && TypedArrayCountResizableRange<R> && std::ranges::sized_range<R>;
 
     template <bool Copy, typename Convert>
     static void fill(value_type *destination, std::span<const std::byte> bytes, std::size_t count, Convert &convert) {
