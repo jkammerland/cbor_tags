@@ -42,8 +42,9 @@ concept TypedArrayAppendableRange = TypedArrayBackAppendableRange<R> || TypedArr
 // Select a count overload exactly. Implicit narrowing and initializer-list
 // overloads can otherwise leave fewer live elements than a bulk write expects.
 template <typename R>
-concept TypedArrayCountResizableRange = std::ranges::contiguous_range<R> && requires {
+concept TypedArrayCountResizableRange = std::ranges::contiguous_range<R> && requires(R &range) {
     static_cast<void (std::remove_cvref_t<R>::*)(std::size_t)>(&std::remove_cvref_t<R>::resize);
+    range.resize(std::size_t{});
 };
 
 template <typename R>
