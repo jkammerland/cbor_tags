@@ -2,6 +2,7 @@
 
 #include "cbor_tags/cbor_decoder.h"
 #include "cbor_tags/detail/cbor_attributes.h"
+#include "cbor_tags/detail/cbor_extension_decode.h"
 #include "cbor_tags/detail/cbor_resumable_concepts.h"
 #include "cbor_tags/detail/cbor_resumable_control.h"
 #include "cbor_tags/detail/cbor_resumable_leaf.h"
@@ -95,18 +96,6 @@ template <typename Object> consteval std::size_t named_longest_fixed_key() {
     return longest;
 }
 #endif
-
-struct resume_group_header {
-    std::uint64_t size;
-
-    template <typename Decoder> expected<void, status_code> decode(Decoder &decoder) {
-        const auto [major, info] = decoder.read_initial_byte();
-        const auto status        = decoder.decode_wrapped_group_header(major, info, size);
-        if (status != status_code::success)
-            return unexpected<status_code>{status};
-        return {};
-    }
-};
 
 template <typename T> struct resume_tag_wrapper {
     T &tag;
@@ -208,6 +197,35 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         decoder_.reader_.current_offset_ = committed_offset_;
     }
 
+    // True while the next header or its argument is still arriving. A header the
+    // caller cannot accept is not worth waiting for. Input of unknown size must
+    // not be read ahead, so there only its end is known.
+    template <typename Accepts> bool header_split(Accepts accepts) const {
+        const auto &reader = decoder_.reader_;
+        if constexpr (HasRemainingInputSize<Source, typename Source::position_type>) {
+            constexpr auto longest_argument = 8U;
+            if (!reader.empty(source_, longest_argument))
+                return false;
+            if (reader.empty(source_))
+                return true;
+
+            const auto initial = cbor_byte_to_u8(*reader.position_);
+            const auto info    = static_cast<std::uint8_t>(initial & 0x1FU);
+            return reader.empty(source_, cbor_argument_payload_size(info)) &&
+                   accepts(static_cast<major_type>(initial >> 5U), static_cast<std::byte>(info));
+        } else
+            return reader.empty(source_);
+    }
+
+    // For library adapters that read one header themselves.
+    template <typename T, typename Accepts> resumable<status_code> attempt_header(T &value, Accepts accepts) {
+        return retry_incomplete([this, &value, accepts] {
+            if (header_split(accepts))
+                return finish_attempt(status_code::incomplete);
+            return attempt_once(value);
+        });
+    }
+
   private:
     template <typename T, payload_decode_context Context> resumable<status_code> retry(resume_context_value<T, Context> &value) {
         require_retry<T, Context>();
@@ -221,21 +239,104 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         else
             require_retry<T>();
 
-        return attempt(value);
+        if constexpr (has_builtin_header<T>())
+            return attempt_header(value, [](major_type major, std::byte) { return major == major_type::Tag; });
+        else
+            return attempt(value);
     }
-
-    // This internal adapter only checks the group header; it publishes no
-    // destination or codec state before completing that check.
-    resumable<status_code> retry(resume_group_header &value) { return attempt(value); }
 
     template <typename T, payload_decode_context Context = payload_decode_context::direct> static consteval void require_retry() {
         static_assert(resumable_decode_retry_allowed<decoder_type, T, Context, Codecs<decoder_type>...>(),
                       "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in");
     }
 
+    // An installed codec decides for itself what an item starts with, and may
+    // turn a header down without waiting for its argument. A contiguous view
+    // never fits this input, so it fails right away as well.
+    template <typename T> static consteval bool has_builtin_header() {
+        if constexpr (codec_overrides_leaf<T>() || codec_payload_has_customization<decoder_type, T, payload_decode_context::direct>() ||
+                      codec_payload_has_customization<decoder_type, T, payload_decode_context::header>())
+            return false;
+        else if constexpr (IsEnum<T>)
+            return has_builtin_header<std::underlying_type_t<T>>();
+        else if constexpr (IsAnyBoundedSizeWrapper<T>)
+            return has_builtin_header<std::remove_cvref_t<decltype(std::declval<T &>().value())>>();
+        else
+            return !(IsConstView<T> && std::ranges::contiguous_range<T>);
+    }
+
+    // Which headers can start a T, by the rules variants use. The fixed group
+    // headers are never variant alternatives, so those rules leave them out.
+    template <typename T> static constexpr bool accepts_header(major_type major, std::byte info) {
+        if constexpr (std::same_as<T, as_array>)
+            return major == major_type::Array;
+        else if constexpr (std::same_as<T, as_map>)
+            return major == major_type::Map;
+        else if constexpr (IsAnyBoundedSizeWrapper<T>)
+            return accepts_header<std::remove_cvref_t<decltype(std::declval<T &>().value())>>(major, info);
+        else if (major == major_type::Simple)
+            return matches_simple_dispatch<false, T>(info) || matches_simple_dispatch<true, T>(info);
+        else
+            return matches_major_dispatch<T>(major);
+    }
+
+    // A borrowed string is only read once all of it is there. The ordinary call
+    // throws until then, so compare its length with what the source holds.
+    // Everything the length itself can decide is left to the ordinary call.
+    template <typename T> bool borrowed_payload_split(const T &value) {
+        const auto start         = decoder_.reader_;
+        const auto [major, info] = decoder_.read_initial_byte();
+        std::uint64_t length{};
+        bool split = accepts_header<T>(major, info) && decoder_.try_read_unsigned(info, length) == status_code::success && length != 0 &&
+                     std::in_range<std::size_t>(length);
+        if constexpr (IsBoundedSizeWrapper<T>)
+            split = split && length >= T::min_size && length <= T::max_size;
+        else if constexpr (IsAnyBoundedSizeWrapper<T>)
+            split = split && length >= value.min_size() && length <= value.max_size();
+
+        split            = split && decoder_.reader_.empty(source_, static_cast<std::size_t>(length) - 1U);
+        decoder_.reader_ = start;
+        return split;
+    }
+
+    template <typename T> static consteval bool borrows_string() {
+        if constexpr (!HasRemainingInputSize<Source, typename Source::position_type>)
+            return false;
+        else if constexpr (IsAnyBoundedSizeWrapper<T>)
+            return borrows_string<std::remove_cvref_t<decltype(std::declval<T &>().value())>>();
+        else
+            return IsConstView<T> && IsString<T>;
+    }
+
+    // Numbers are the common case and get read once, with a status for a cut
+    // off argument. A deferred tag still needs the ordinary call around it.
+    template <typename T> static consteval bool reads_arriving_number() {
+        if constexpr (!has_builtin_header<T>() || decoder_type::has_deferred_tag)
+            return false;
+        else if constexpr (IsEnum<T>)
+            return resumable_builtin_leaf<std::underlying_type_t<T>>;
+        else
+            return resumable_builtin_leaf<T> || IsFloat16<T>;
+    }
+
     template <typename T> status_code attempt_once(T &value) {
-        const auto result = decoder_(value);
-        return finish_attempt(result ? status_code::success : result.error());
+        using U = std::remove_cvref_t<T>;
+        if constexpr (reads_arriving_number<U>())
+            return finish_attempt(attempt_decode([&] { return decoder_.decode_arriving_number(value); }));
+        else {
+            // The ordinary call throws when a header is cut off, so look at what has arrived first.
+            if constexpr (has_builtin_header<U>()) {
+                if (header_split(accepts_header<U>))
+                    return finish_attempt(status_code::incomplete);
+                if constexpr (borrows_string<U>()) {
+                    if (borrowed_payload_split(value))
+                        return finish_attempt(status_code::incomplete);
+                }
+            }
+
+            const auto result = decoder_(value);
+            return finish_attempt(result ? status_code::success : result.error());
+        }
     }
 
     template <typename T> resumable<status_code> attempt(T &value) {
@@ -861,8 +962,11 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
             const auto status = co_await available();
             co_return status == status_code::success ? status_code::unexpected_group_size : status;
         } else if constexpr (group_has_array_header(count)) {
-            resume_group_header header{count};
-            const auto          status = co_await retry(header);
+            const auto status = co_await retry_incomplete([this] {
+                return finish_attempt(read_header([this](major_type major, std::byte info) {
+                    return decoder_.template decode_wrapped_group_header<true>(major, info, std::tuple_size_v<Tuple>);
+                }));
+            });
             if (status != status_code::success)
                 co_return status;
             co_return co_await arguments(std::move(values));
@@ -889,14 +993,43 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         static_assert((TagObserverRetryAllowed<Tag, Codecs<decoder_type>> && ...),
                       "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in");
 
-        return read_header([&](major_type major, std::byte info) {
-            if (major != major_type::Tag)
-                return major_type_mismatch_status(major_type::Tag);
+        return read_header([&](major_type major, std::byte info) { return read_tag_number(major, info, tag); });
+    }
 
-            const auto status = decoder_.try_read_unsigned(info, tag);
-            if (status != status_code::success)
-                return status;
-            return decoder_.template observe_tag_argument<true>(tag);
+    status_code read_tag_number(major_type major, std::byte info, std::uint64_t &tag) {
+        if (major != major_type::Tag)
+            return major_type_mismatch_status(major_type::Tag);
+
+        const auto status = decoder_.try_read_unsigned(info, tag);
+        if (status != status_code::success)
+            return status;
+        return decoder_.template observe_tag_argument<true>(tag);
+    }
+
+    // A tag and the length of its byte string count as one header, nothing is
+    // committed until check(size) accepts it.
+    template <std::uint64_t Tag, typename Check>
+    resumable<status_code> tagged_bytes_header(static_tag<Tag>, std::uint64_t &size, Check check) {
+        // A tag observer runs again when only the length was cut off.
+        static_assert((TagObserverRetryAllowed<static_tag<Tag>, Codecs<decoder_type>> && ...),
+                      "retrying a decode customization requires a resumable hook or resumable_retry_traits decode opt-in");
+
+        return retry_incomplete([this, &size, check] {
+            return finish_attempt(read_header([&](major_type major, std::byte info) {
+                std::uint64_t tag{};
+                const auto    status = read_tag_number(major, info, tag);
+                if (status != status_code::success)
+                    return status;
+                if (tag != Tag)
+                    return status_code::no_match_for_tag;
+
+                return read_header([&](major_type payload_major, std::byte payload_info) {
+                    return decode_bstr_payload_header(payload_major, payload_info, [&](std::byte length_info) {
+                        const auto length_status = decoder_.try_read_unsigned(length_info, size);
+                        return length_status == status_code::success ? check(size) : length_status;
+                    });
+                });
+            }));
         });
     }
 
@@ -1475,6 +1608,25 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
         } catch (...) { return resumable_exception_status(); }
     }
 
+    // Stands in for the decoder in the shared element loops.
+    struct number_reader {
+        using reports_arriving_header = void;
+        decoder_type &decoder;
+
+        status_code read_header(major_type &major, std::byte &info) {
+            if (decoder.reader_.empty(decoder.data_))
+                return status_code::incomplete;
+            std::tie(major, info) = decoder.read_initial_byte();
+            return status_code::success;
+        }
+
+        template <typename T> status_code decode(T &value) { return decoder.decode_arriving_number(value); }
+
+        template <typename T> status_code decode_after_header(T &value, major_type major, std::byte info) {
+            return decoder.decode_arriving_number(value, major, info);
+        }
+    };
+
     // Drain leaf elements synchronously with the ordinary decoder. A failed child
     // leaves the logical count and destination at the last complete element, even
     // after an exception.
@@ -1496,8 +1648,9 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 append(output, std::move(element));
         };
 
-        const auto status = attempt_decode(
-            [&] { return decode_array_elements(decoder_, value, append_element, remaining, [&] { completed = decoder_.reader_; }); });
+        number_reader reader{decoder_};
+        const auto    status = attempt_decode(
+            [&] { return decode_array_elements(reader, value, append_element, remaining, [&] { completed = decoder_.reader_; }); });
 
         decoder_.reader_ = completed;
         commit();
@@ -1585,14 +1738,15 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 decoder_.reader_.current_offset_ += result.completed;
                 status = result.status;
             } else {
-                auto       completed = decoder_.reader_;
-                const auto start     = count;
-                status               = attempt_decode([&] {
+                auto          completed = decoder_.reader_;
+                const auto    start     = count;
+                number_reader reader{decoder_};
+                status           = attempt_decode([&] {
                     return decode_indefinite_array_elements<true>(
-                        decoder_, value, append, count, ended, minimum, maximum, [&] { completed = decoder_.reader_; },
+                        reader, value, append, count, ended, minimum, maximum, [&] { completed = decoder_.reader_; },
                         [&] { return !window || count == start; });
                 });
-                decoder_.reader_     = completed;
+                decoder_.reader_ = completed;
             }
 
             commit();
@@ -1620,14 +1774,15 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
                 decoder_.reader_.current_offset_ += result.completed;
                 status = result.status;
             } else {
-                auto       completed = decoder_.reader_;
-                const auto start     = count;
-                status               = attempt_decode([&] {
+                auto          completed = decoder_.reader_;
+                const auto    start     = count;
+                number_reader reader{decoder_};
+                status           = attempt_decode([&] {
                     return decode_map_elements<Indefinite, true>(
-                        decoder_, value, append, entry, key_complete, count, ended, minimum, maximum, [&] { completed = decoder_.reader_; },
+                        reader, value, append, entry, key_complete, count, ended, minimum, maximum, [&] { completed = decoder_.reader_; },
                         [&] { return !window || count == start; });
                 });
-                decoder_.reader_     = completed;
+                decoder_.reader_ = completed;
             }
 
             commit();
