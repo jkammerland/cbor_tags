@@ -407,7 +407,7 @@ template <typed_array_byte_order Order, bool Resumable> void check_partial_resiz
     }
 
     CHECK_EQ(destination.used, 1U);
-    CHECK(std::ranges::all_of(destination.slots, [guard](std::uint16_t value) { return value == guard; }));
+    CHECK(std::ranges::all_of(destination.slots, [](std::uint16_t value) { return value == guard; }));
 }
 
 } // namespace
