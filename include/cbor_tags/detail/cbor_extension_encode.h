@@ -3,6 +3,7 @@
 #include "cbor_tags/cbor.h"
 #include "cbor_tags/cbor_detail.h"
 #include "cbor_tags/cbor_segments.h"
+#include "cbor_tags/detail/cbor_encode_error.h"
 
 #include <concepts>
 #include <cstddef>
@@ -63,8 +64,10 @@ template <typename Encoder> constexpr void encode_extension_bstr_payload(Encoder
 }
 
 template <typename T>
-concept DirectResizableByteOutputBuffer = std::ranges::contiguous_range<T> && requires(T &buffer, std::size_t size) {
-    buffer.resize(size);
+concept DirectResizableByteOutputBuffer = std::ranges::contiguous_range<T> && requires(T &buffer) {
+    // Narrow count overloads must use the ordinary append path.
+    static_cast<void (std::remove_cvref_t<T>::*)(std::size_t)>(&std::remove_cvref_t<T>::resize);
+    buffer.resize(std::size_t{});
     { buffer.size() } -> std::convertible_to<std::size_t>;
     std::ranges::data(buffer);
 } && sizeof(std::ranges::range_value_t<T>) == 1U;
@@ -79,6 +82,10 @@ constexpr void append_extension_generated_bytes(Encoder &enc, std::size_t byte_c
         }
 
         enc.data_.resize(start + byte_count);
+        // Only expose constructed output after verifying the requested extent.
+        if (static_cast<std::size_t>(enc.data_.size()) != start + byte_count) {
+            throw encode_status_exception{status_code::error};
+        }
         auto *payload = reinterpret_cast<std::byte *>(std::ranges::data(enc.data_) + start);
         std::forward<Fill>(fill)(std::span<std::byte>{payload, byte_count});
     } else {
