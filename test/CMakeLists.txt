@@ -1343,6 +1343,14 @@ target_link_libraries(test_resumable_typed_array_allocations PRIVATE cbor::tags)
 add_test(NAME test_resumable_typed_array_allocations COMMAND test_resumable_typed_array_allocations)
 add_dependencies(tests test_resumable_typed_array_allocations)
 
+# Counts throws by defining __cxa_throw itself, which needs the ELF lookup order.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CBOR_TAGS_ENABLE_ASAN)
+  add_executable(test_resumable_exceptions test_resumable_exceptions.cc)
+  target_link_libraries(test_resumable_exceptions PRIVATE cbor::tags ${CMAKE_DL_LIBS})
+  add_test(NAME test_resumable_exceptions COMMAND test_resumable_exceptions)
+  add_dependencies(tests test_resumable_exceptions)
+endif()
+
 if(TARGET cborctl)
   add_test(
     NAME cborctl
