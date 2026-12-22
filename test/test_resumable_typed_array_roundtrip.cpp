@@ -49,6 +49,36 @@ namespace {
 using input_chunks  = std::list<std::span<const std::byte>>;
 using output_chunks = std::list<std::span<std::byte>>;
 
+struct counted_unsized_end {
+    std::uint16_t *position{};
+    std::size_t   *comparisons{};
+
+    friend bool operator==(std::uint16_t *iterator, counted_unsized_end end) {
+        ++*end.comparisons;
+        return iterator == end.position;
+    }
+};
+
+// Models contiguous storage without promising a constant-time range size.
+struct counted_unsized_destination {
+    std::vector<std::uint16_t> values;
+    std::size_t                comparisons{};
+
+    std::uint16_t      *begin() { return values.data(); }
+    counted_unsized_end end() {
+        auto *last = values.empty() ? values.data() : values.data() + values.size();
+        return {last, &comparisons};
+    }
+
+    void clear() { values.clear(); }
+    void push_back(std::uint16_t value) { values.push_back(value); }
+    void resize(std::size_t count) { values.resize(count); }
+};
+
+static_assert(std::ranges::contiguous_range<counted_unsized_destination>);
+static_assert(!std::ranges::sized_range<counted_unsized_destination>);
+static_assert(detail::TypedArrayCountResizableRange<counted_unsized_destination>);
+
 // Observe physical traversal independently of the source's logical cursor.
 struct counted_typed_array_iterator {
     using value_type        = std::byte;
@@ -312,6 +342,35 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         };
         check.template operator()<rfc8746::typed_array_byte_order::little>();
         check.template operator()<rfc8746::typed_array_byte_order::big>();
+    }
+
+    TEST_CASE("unsized contiguous destinations do not rescan each completed window") {
+        std::vector<std::uint16_t> values(64);
+        for (std::size_t index = 0; index != values.size(); ++index)
+            values[index] = static_cast<std::uint16_t>(index + 1);
+
+        const rfc8746::typed_array<std::uint16_t> expected{values};
+        const auto                                bytes = typed_array_bytes(expected);
+        input_chunks                              chunks;
+        auto                                      source = make_input_source(chunks);
+        counted_unsized_destination               destination;
+        auto operation = make_resumable_decoder<codec::typed_array>(source)(rfc8746::as_typed_array(destination));
+
+        const auto input       = std::span<const std::byte>{bytes};
+        const auto header_size = bytes.size() - values.size() * sizeof(std::uint16_t);
+        chunks.emplace_back(input.first(header_size));
+        operation.resume();
+        for (std::size_t index = 0; index != values.size(); ++index) {
+            chunks.emplace_back(input.subspan(header_size + index * sizeof(std::uint16_t), sizeof(std::uint16_t)));
+            operation.resume();
+        }
+
+        REQUIRE(operation.done());
+        REQUIRE(operation.result());
+        CHECK(*operation.result() == bytes.size());
+        CHECK(std::ranges::distance(destination) == values.size());
+        CHECK(std::ranges::equal(destination.values, values));
+        CHECK(destination.comparisons <= 4 * values.size());
     }
 
     TEST_CASE("bounded typed arrays decode at every split") {

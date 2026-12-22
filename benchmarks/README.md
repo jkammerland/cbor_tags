@@ -149,6 +149,23 @@ values. Borrowed decode row names include `view bind (represented bytes)` when
 the measured work only parses the header and binds a view over the original
 payload.
 
+## RFC 8746 byte order
+
+Run the [typed-array](../doc/rfc8746_typed_arrays.md#endian-performance) benchmark
+in a Release build to compare little-endian and big-endian payloads.
+
+```bash
+cmake -S . -B build/benchmarks -G Ninja -DCMAKE_BUILD_TYPE=Release -DCBOR_TAGS_BUILD_BENCHMARKS=ON
+cmake --build build/benchmarks --target bench_typed_arrays --parallel
+build/benchmarks/benchmarks/typed_arrays/bench_typed_arrays
+```
+
+The benchmark uses fixed arrays of 1,024 and 65,536 `float` and `double` values
+and reports throughput in encoded bytes per second. Encoding reuses a reserved
+byte vector. Both decode rows allocate a new vector each iteration.
+`decode owning` materializes the values directly, while `decode view copy`
+binds a borrowed view and calls `copy_values()` within the timed operation.
+
 ## Serialization Comparison Suite
 
 The cross-library comparison suite is opt-in because it fetches and builds extra

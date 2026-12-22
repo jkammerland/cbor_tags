@@ -1,14 +1,18 @@
 #include "test_util.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cbor_tags/cbor_decoder.h>
+#include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_resumable.h>
 #include <cbor_tags/codec/typed_array.h>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <doctest/doctest.h>
 #include <forward_list>
+#include <initializer_list>
 #include <iterator>
 #include <list>
 #include <memory>
@@ -210,9 +214,264 @@ template <typename Container> void check_circular_buffer_destination() {
 }
 #endif
 
+template <typename T, typed_array_byte_order Order, typename Word> void check_endian_blocks(std::uint8_t tag, Word pattern) {
+    // Exercise both sides of the bulk threshold and an odd final group.
+    constexpr auto block = 128U / sizeof(T);
+    for (const auto count : {block - 1, block, block + 3}) {
+        CAPTURE(count);
+        CAPTURE(tag);
+
+        // A preceding integer places the payload at byte offset five.
+        std::vector<std::byte> expected{std::byte{1}, std::byte{0xd8}, std::byte{tag}, std::byte{0x58},
+                                        static_cast<std::byte>(count * sizeof(T))};
+        std::vector<T>         source;
+        for (std::size_t index = 0; index < count; ++index) {
+            const auto bits = static_cast<Word>(pattern + index);
+            source.push_back(std::bit_cast<T>(bits));
+            for (std::size_t byte = 0; byte < sizeof(T); ++byte) {
+                const auto shift = Order == typed_array_byte_order::big ? sizeof(T) - 1 - byte : byte;
+                expected.push_back(static_cast<std::byte>(bits >> (shift * 8U)));
+            }
+        }
+
+        std::vector<std::byte> encoded;
+        REQUIRE(make_encoder<codec::typed_array>(encoded)(1, typed_array_ref<T, Order>{source}));
+        CHECK_EQ(encoded, expected);
+
+        // Compare representations so the floating-point NaN payloads are observable.
+        const auto            input    = std::span<const std::byte>{expected}.subspan(1);
+        const auto            original = std::as_bytes(std::span{source});
+        typed_array<T, Order> owned;
+        REQUIRE(make_decoder<codec::typed_array>(input)(owned));
+        CHECK(std::ranges::equal(std::as_bytes(owned.span()), original));
+
+        typed_array_view<T, std::span<const std::byte>, Order> view;
+        REQUIRE(make_decoder<codec::typed_array>(input)(view));
+        const auto copy = view.copy_values();
+        CHECK(std::ranges::equal(std::as_bytes(std::span{copy}), original));
+
+        std::vector<T> storage(count + 2, T{1});
+        auto           destination = std::span{storage}.subspan(1, count);
+        if constexpr (Order == typed_array_byte_order::big) {
+            REQUIRE(make_decoder<codec::typed_array>(input)(as_typed_array_be(destination)));
+        } else {
+            REQUIRE(make_decoder<codec::typed_array>(input)(as_typed_array(destination)));
+        }
+        CHECK(std::ranges::equal(std::as_bytes(destination), original));
+        CHECK_EQ(storage.front(), T{1});
+        CHECK_EQ(storage.back(), T{1});
+    }
+}
+
+// Its narrow resize accepts size_t through an implicit conversion but cannot
+// represent the full payload count. Appending still supports all 300 slots.
+struct narrow_resize_destination {
+    std::array<std::uint16_t, 300> slots{};
+    std::size_t                    used{};
+
+    auto begin() noexcept { return slots.begin(); }
+    auto end() noexcept { return slots.begin() + static_cast<std::ptrdiff_t>(used); }
+    auto begin() const noexcept { return slots.begin(); }
+    auto end() const noexcept { return slots.begin() + static_cast<std::ptrdiff_t>(used); }
+
+    std::size_t max_size() const noexcept { return slots.size(); }
+    void        clear() noexcept { used = 0; }
+    void        push_back(std::uint16_t value) {
+        slots.at(used) = value;
+        ++used;
+    }
+    void resize(std::uint8_t count) noexcept { used = count; }
+};
+
+static_assert(std::ranges::contiguous_range<narrow_resize_destination>);
+
+// A count overload can coexist with a list overload. Braced calls select the
+// list, whose one entry is a value instead of the requested element count.
+struct list_resize_vector : std::vector<std::uint16_t> {
+    using std::vector<std::uint16_t>::resize;
+
+    void resize(std::initializer_list<std::size_t> values) { std::vector<std::uint16_t>::resize(values.size()); }
+};
+
+static_assert(std::ranges::contiguous_range<list_resize_vector>);
+
+// Some custom ranges grow less than requested. The decoder must check the
+// reported extent before filling the newly exposed storage.
+struct partial_resize_destination : narrow_resize_destination {
+    void resize(std::size_t count) noexcept { used = count == 0 ? 0 : 1; }
+};
+
+static_assert(std::ranges::contiguous_range<partial_resize_destination>);
+
+template <typed_array_byte_order Order> std::vector<std::byte> narrow_resize_wire() {
+    // RFC 8746 tag 65/69, followed by a 514-byte string and one trailing item.
+    constexpr auto         tag = Order == typed_array_byte_order::big ? 65U : 69U;
+    std::vector<std::byte> wire{std::byte{0xd8}, static_cast<std::byte>(tag), std::byte{0x59}, std::byte{0x02}, std::byte{0x02}};
+    for (std::uint16_t value = 1; value <= 257; ++value) {
+        const auto high = static_cast<std::byte>(value >> 8U);
+        const auto low  = static_cast<std::byte>(value);
+        wire.push_back(Order == typed_array_byte_order::big ? high : low);
+        wire.push_back(Order == typed_array_byte_order::big ? low : high);
+    }
+    wire.push_back(std::byte{7});
+    return wire;
+}
+
+template <typename Destination, typed_array_byte_order Order, bool Resumable> void check_resize_destination() {
+    constexpr std::uint16_t guard = 0xface;
+    const auto              wire  = narrow_resize_wire<Order>();
+    Destination             destination;
+    destination.slots.fill(guard);
+    destination.used = 2;
+
+    auto array = [&] {
+        if constexpr (Order == typed_array_byte_order::big)
+            return as_typed_array_be(destination);
+        else
+            return as_typed_array(destination);
+    }();
+
+    if constexpr (Resumable) {
+        auto decoder   = make_resumable_decoder<codec::typed_array>(wire);
+        auto operation = decoder(array);
+        REQUIRE(operation.result());
+        CHECK_EQ(operation.committed_bytes(), wire.size() - 1);
+    } else {
+        auto decoder = make_decoder<codec::typed_array>(wire);
+        REQUIRE(decoder(array));
+        CHECK(decoder.tell() == wire.cend() - 1);
+    }
+
+    REQUIRE_EQ(destination.used, 257U);
+    for (std::size_t index = 0; index < destination.used; ++index)
+        CHECK_EQ(destination.slots[index], index + 1U);
+    for (std::size_t index = destination.used; index < destination.slots.size(); ++index)
+        CHECK_EQ(destination.slots[index], guard);
+}
+
+template <typed_array_byte_order Order, bool Resumable> void check_list_resize_vector() {
+    const auto         wire = narrow_resize_wire<Order>();
+    list_resize_vector destination;
+    destination.assign({91, 92});
+    destination.reserve(300);
+
+    auto array = [&] {
+        if constexpr (Order == typed_array_byte_order::big)
+            return as_typed_array_be(destination);
+        else
+            return as_typed_array(destination);
+    }();
+
+    if constexpr (Resumable) {
+        auto decoder   = make_resumable_decoder<codec::typed_array>(wire);
+        auto operation = decoder(array);
+        REQUIRE(operation.result());
+        CHECK_EQ(operation.committed_bytes(), wire.size() - 1);
+    } else {
+        auto decoder = make_decoder<codec::typed_array>(wire);
+        REQUIRE(decoder(array));
+        CHECK(decoder.tell() == wire.cend() - 1);
+    }
+
+    REQUIRE_EQ(destination.size(), 257U);
+    for (std::size_t index = 0; index < destination.size(); ++index)
+        CHECK_EQ(destination[index], index + 1U);
+}
+
+template <typed_array_byte_order Order, bool Resumable> void check_partial_resize_rejected() {
+    constexpr std::uint16_t    guard = 0xface;
+    const auto                 wire  = narrow_resize_wire<Order>();
+    partial_resize_destination destination;
+    destination.slots.fill(guard);
+
+    auto array = [&] {
+        if constexpr (Order == typed_array_byte_order::big)
+            return as_typed_array_be(destination);
+        else
+            return as_typed_array(destination);
+    }();
+
+    if constexpr (Resumable) {
+        auto       decoder   = make_resumable_decoder<codec::typed_array>(wire);
+        auto       operation = decoder(array);
+        const auto result    = operation.result();
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::unexpected_group_size);
+        CHECK_EQ(operation.committed_bytes(), 5U);
+    } else {
+        auto       decoder = make_decoder<codec::typed_array>(wire);
+        const auto result  = decoder(array);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::unexpected_group_size);
+        CHECK(decoder.tell() == wire.cbegin() + 5);
+    }
+
+    CHECK_EQ(destination.used, 1U);
+    CHECK(std::ranges::all_of(destination.slots, [](std::uint16_t value) { return value == guard; }));
+}
+
 } // namespace
 
 TEST_SUITE("cbor_wire/typed_array_destinations") {
+
+    TEST_CASE("one-shot typed arrays append when resize cannot represent the payload count") {
+        check_resize_destination<narrow_resize_destination, typed_array_byte_order::big, false>();
+        check_resize_destination<narrow_resize_destination, typed_array_byte_order::little, false>();
+    }
+
+    TEST_CASE("resumable typed arrays append when resize cannot represent the payload count") {
+        check_resize_destination<narrow_resize_destination, typed_array_byte_order::big, true>();
+        check_resize_destination<narrow_resize_destination, typed_array_byte_order::little, true>();
+    }
+
+    TEST_CASE("one-shot typed arrays select the count resize overload") {
+        check_list_resize_vector<typed_array_byte_order::big, false>();
+        check_list_resize_vector<typed_array_byte_order::little, false>();
+    }
+
+    TEST_CASE("resumable typed arrays select the count resize overload") {
+        check_list_resize_vector<typed_array_byte_order::big, true>();
+        check_list_resize_vector<typed_array_byte_order::little, true>();
+    }
+
+    TEST_CASE("one-shot typed arrays reject a short resize before filling") {
+        check_partial_resize_rejected<typed_array_byte_order::big, false>();
+        check_partial_resize_rejected<typed_array_byte_order::little, false>();
+    }
+
+    TEST_CASE("resumable typed arrays reject a short resize before filling") {
+        check_partial_resize_rejected<typed_array_byte_order::big, true>();
+        check_partial_resize_rejected<typed_array_byte_order::little, true>();
+    }
+
+    TEST_CASE("typed array segment copies read volatile elements in both byte orders") {
+        const std::array<volatile std::uint32_t, 2>   values{0x01234567U, 0x89abcdefU};
+        const std::span<const volatile std::uint32_t> input{values};
+
+        CHECK_EQ(to_hex(flatten_segments(encode_typed_array_segments_copy_be(input))), "d842480123456789abcdef");
+        CHECK_EQ(to_hex(flatten_segments(encode_typed_array_segments_copy(input))), "d8464867452301efcdab89");
+    }
+
+    TEST_CASE("typed array views read volatile payload bytes in both byte orders") {
+        using payload_type = std::span<const volatile std::byte>;
+        const std::vector<std::uint32_t> expected{0x01234567U, 0x89abcdefU};
+        const auto                       big    = to_bytes("0123456789abcdef");
+        const auto                       little = to_bytes("67452301efcdab89");
+
+        const typed_array_view_be<std::uint32_t, payload_type> big_view{payload_type{big}};
+        const typed_array_view<std::uint32_t, payload_type>    little_view{payload_type{little}};
+        CHECK_EQ(big_view.copy_values(), expected);
+        CHECK_EQ(little_view.copy_values(), expected);
+    }
+
+    TEST_CASE("typed arrays preserve unaligned endian blocks and partial tails") {
+        check_endian_blocks<std::int16_t, typed_array_byte_order::big>(73, std::uint16_t{0xa120});
+        check_endian_blocks<std::int16_t, typed_array_byte_order::little>(77, std::uint16_t{0xa120});
+        check_endian_blocks<float, typed_array_byte_order::big>(81, std::uint32_t{0x7fc12345});
+        check_endian_blocks<float, typed_array_byte_order::little>(85, std::uint32_t{0x7fc12345});
+        check_endian_blocks<double, typed_array_byte_order::big>(82, std::uint64_t{0x7ff8123456789abc});
+        check_endian_blocks<double, typed_array_byte_order::little>(86, std::uint64_t{0x7ff8123456789abc});
+    }
 
     TEST_CASE("typed array destinations decode independently specified endian payloads") {
         SUBCASE("little endian int32 and trailing item") {
