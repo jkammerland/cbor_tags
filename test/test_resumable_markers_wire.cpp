@@ -862,8 +862,9 @@ TEST_SUITE("cbor_wire/resumable") {
     }
 
     TEST_CASE("an unsized source suspends within a length without allocating") {
-        std::list<std::byte>  bytes{std::byte{0x5b}};
-        std::ranges::subrange input{bytes.begin(), bytes.end()};
+        const auto            wire = to_bytes("5b00000000000000010709");
+        std::list<std::byte>  bytes{wire.begin(), wire.end()};
+        std::ranges::subrange input{bytes.begin(), std::next(bytes.begin())};
         static_assert(!std::ranges::sized_range<decltype(input)>);
 
         std::vector<std::byte> value;
@@ -872,17 +873,62 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE_FALSE(operation.done());
 
         // The last byte of a non-minimal eight-byte argument is still missing.
-        bytes.insert(bytes.end(), 7, std::byte{});
+        input = {bytes.begin(), std::next(bytes.begin(), 8)};
         REQUIRE(resume_without_allocation(operation) == ct::resume_state::need_input);
         CHECK(operation.committed_bytes() == 0);
         CHECK(value.empty());
 
-        bytes.insert(bytes.end(), {std::byte{1}, std::byte{7}, std::byte{9}});
+        // Complete the header before exposing the payload through a new end.
+        input = {bytes.begin(), std::next(bytes.begin(), 9)};
+        REQUIRE(operation.resume() == ct::resume_state::need_input);
+        CHECK(operation.committed_bytes() == 9);
+        CHECK(value.empty());
+
+        input = {bytes.begin(), bytes.end()};
         REQUIRE(operation.resume() == ct::resume_state::done);
         REQUIRE(operation.result());
         CHECK(operation.committed_bytes() == 10);
         CHECK(to_hex(value) == "07");
         CHECK(to_hex(operation.remaining_input()) == "09");
+    }
+
+    TEST_CASE("reserved structural header widths reject after suspension without allocation") {
+        auto check = [](auto &value, std::byte major, std::uint8_t info) {
+            std::list<std::span<const std::byte>> input;
+            auto                                  decoder   = ct::make_resumable_decoder(input);
+            auto                                  operation = decoder(value);
+            REQUIRE_FALSE(operation.done());
+
+            const std::array wire{major | static_cast<std::byte>(info)};
+            input.emplace_back(wire);
+            REQUIRE(resume_without_allocation(operation) == ct::resume_state::done);
+            REQUIRE_FALSE(operation.result());
+            CHECK(operation.result().error() == ct::status_code::invalid_additional_info);
+            CHECK(operation.committed_bytes() == 0);
+            CHECK(to_hex(operation.remaining_input()) == to_hex(wire));
+        };
+
+        for (const std::uint8_t info : {28, 29, 30}) {
+            CAPTURE(info);
+            std::vector<std::uint32_t>           array;
+            std::map<int, int>                   map;
+            std::vector<std::byte>               bytes;
+            std::string                          text;
+            std::tuple<ct::static_tag<100>, int> tagged{};
+            check(array, std::byte{0x80}, info);
+            check(map, std::byte{0xa0}, info);
+            check(bytes, std::byte{0x40}, info);
+            check(text, std::byte{0x60}, info);
+            check(tagged, std::byte{0xc0}, info);
+            CHECK(array.empty());
+            CHECK(map.empty());
+            CHECK(bytes.empty());
+            CHECK(text.empty());
+            CHECK(std::get<1>(tagged) == 0);
+        }
+
+        std::tuple<ct::static_tag<100>, int> tagged{};
+        check(tagged, std::byte{0xc0}, 31);
     }
 
     TEST_CASE("a split byte string length waits without allocating across a ring wrap") {

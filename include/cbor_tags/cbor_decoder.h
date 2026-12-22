@@ -1792,9 +1792,9 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     static constexpr bool has_range_extent       = IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer>;
     static constexpr bool can_read_bulk_unsigned = detail::HasBulkUnsignedRead<decltype(reader_type::position_)> &&
                                                    (has_range_extent || detail::HasRemainingInputSize<InputBuffer, iterator_t>);
-    static constexpr bool precheck_scalar_extent = has_range_extent || can_read_bulk_unsigned;
+    static constexpr bool precheck_scalar_extent = has_range_extent || detail::HasRemainingInputSize<InputBuffer, iterator_t>;
 
-    // An unsized bulk adapter can report an exact remaining extent without a
+    // An unsized adapter can report an exact remaining extent without a
     // prewalk. If it is short, consume that prefix once before reporting failure.
     constexpr void consume_short_unsized_scalar() {
         if constexpr (!has_range_extent) {
@@ -1805,9 +1805,11 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     // Direct readers throw on malformed or incomplete arguments. Structural
     // retries use the same parser and suspend on an incomplete status.
-    static constexpr void require_argument(status_code status) {
-        if (status == status_code::incomplete)
+    constexpr void require_argument(status_code status) {
+        if (status == status_code::incomplete) {
+            consume_short_unsized_scalar();
             throw parse_incomplete_exception("Unexpected end of input");
+        }
         if (status != status_code::success)
             throw detail::decode_status_exception{status};
     }
@@ -1840,7 +1842,6 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         const auto payload_size = detail::cbor_argument_payload_size(info);
         if constexpr (precheck_scalar_extent) {
             if (reader_.empty(data_, payload_size - 1U)) {
-                consume_short_unsized_scalar();
                 return status_code::incomplete;
             }
         }
