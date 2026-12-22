@@ -65,8 +65,8 @@ template <typename Encoder> constexpr void encode_extension_bstr_payload(Encoder
 
 template <typename T>
 concept DirectResizableByteOutputBuffer = std::ranges::contiguous_range<T> && requires(T &buffer) {
-    // Narrow count overloads must use the ordinary append path.
-    static_cast<void (std::remove_cvref_t<T>::*)(std::size_t)>(&std::remove_cvref_t<T>::resize);
+    // A qualified buffer may expose only a narrower overload on this receiver.
+    { static_cast<void (std::remove_cvref_t<T>::*)(std::size_t)>(&std::remove_cvref_t<T>::resize) } -> std::invocable<T &, std::size_t>;
     buffer.resize(std::size_t{});
     { buffer.size() } -> std::convertible_to<std::size_t>;
     std::ranges::data(buffer);

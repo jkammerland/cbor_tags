@@ -52,6 +52,28 @@ struct rvalue_ambiguous_output : byte_output {
     void resize(std::size_t &&count) { used = count; }
 };
 
+// Only the descriptor is volatile. Its backing storage remains writable through ordinary iterators.
+struct qualified_output {
+    using value_type = std::byte;
+    using size_type  = std::size_t;
+    byte_output &storage;
+    std::size_t &narrow_calls;
+
+    auto                              begin() const volatile { return storage.begin(); }
+    auto                              end() const volatile { return storage.end(); }
+    auto                              size() const volatile { return storage.size(); }
+    void                              push_back(std::byte value) volatile { storage.push_back(value); }
+    template <typename Iterator> void insert(decltype(storage.begin()) pos, Iterator first, Iterator last) volatile {
+        storage.insert(pos, first, last);
+    }
+
+    void resize(std::size_t count) { storage.used = count; }
+    void resize(std::uint8_t count) volatile {
+        ++narrow_calls;
+        storage.used = count;
+    }
+};
+
 // Select conversion even on a big-endian test host.
 constexpr auto order = std::endian::native == std::endian::little ? ta::typed_array_byte_order::big : ta::typed_array_byte_order::little;
 
@@ -93,6 +115,26 @@ TEST_SUITE("cbor_wire/typed_array_destinations") {
             CHECK(std::ranges::equal(output, expected));
             CHECK(std::ranges::all_of(std::span{output.slots}.subspan(output.used), [](auto byte) { return byte == Output::guard; }));
         }
+    }
+
+    TEST_CASE("generated payloads append when only a narrow resize is callable on volatile output") {
+        const auto values = fixture();
+        const auto wire   = expected_wire(values);
+
+        byte_output storage;
+        storage.push_back(std::byte{0xf6});
+        std::size_t               narrow_calls{};
+        volatile qualified_output output{storage, narrow_calls};
+        static_assert(std::ranges::contiguous_range<decltype(output)>);
+
+        const auto result = ct::make_encoder<ct::codec::typed_array>(output)(ta::typed_array_ref<std::uint16_t, order>{values});
+        CHECK(narrow_calls == 0);
+        REQUIRE(result);
+
+        REQUIRE(storage.used == 1 + wire.size());
+        CHECK(storage.slots.front() == std::byte{0xf6});
+        CHECK(std::ranges::equal(std::span{storage}.subspan(1), wire));
+        CHECK(std::ranges::all_of(std::span{storage.slots}.subspan(storage.used), [](auto byte) { return byte == byte_output::guard; }));
     }
 
     TEST_CASE("generated payloads reject a short output resize before filling") {
