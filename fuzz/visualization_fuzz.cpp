@@ -59,18 +59,16 @@ struct schema_record {
 };
 
 void cddl_options(const std::string &root_name, bool rows, bool inline_types, std::uint8_t indent) {
-    // Keep generated names outside the reserved CDDL prelude.
-    const auto          safe_root_name = "root_" + root_name;
     const cddl::options options{.row_options   = {.format_by_rows = rows, .offset = indent},
                                 .always_inline = inline_types,
-                                .root_name     = safe_root_name};
+                                .root_name     = root_name};
     std::string         text;
     cddl::schema_to<schema_record>(text, options);
     std::vector<char> chars;
     cddl::schema_to<schema_record>(chars, options);
 
     EXPECT_TRUE(std::ranges::equal(text, chars));
-    EXPECT_TRUE(text.starts_with(safe_root_name + " = "));
+    EXPECT_TRUE(text.starts_with(root_name + " = "));
     EXPECT_NE(text.find("#6.100"), std::string::npos);
     EXPECT_NE(text.find("tstr"), std::string::npos);
 }
