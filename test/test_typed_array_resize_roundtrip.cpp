@@ -27,9 +27,20 @@ struct ambiguous_resize_destination : append_destination {
     void resize(std::size_t count, std::uint16_t value = 0) { values.resize(count, value); }
 };
 
-template <ta::typed_array_byte_order Order, typename Destination> void check_destination(Destination &destination) {
-    const std::vector<std::uint16_t> sent{1, 257, 65535};
-    std::vector<std::byte>           wire;
+// Only the narrow overload is callable on a const descriptor.
+struct mixed_resize_destination : append_destination {
+    using append_destination::resize;
+    mutable std::size_t narrow_calls{};
+
+    void resize(std::uint8_t count) const {
+        ++narrow_calls;
+        values.resize(count);
+    }
+};
+
+template <ta::typed_array_byte_order Order, typename Destination>
+void check_destination(Destination &destination, const std::vector<std::uint16_t> &sent = {1, 257, 65535}) {
+    std::vector<std::byte> wire;
     REQUIRE(ct::make_encoder<ct::codec::typed_array>(wire)(ta::typed_array<std::uint16_t, Order>{sent}));
 
     auto wrapped = [&] {
@@ -57,6 +68,18 @@ TEST_SUITE("roundtrip/typed_array_destinations") {
         const append_destination   destination{values};
         check_destination<ta::typed_array_byte_order::little>(destination);
         check_destination<ta::typed_array_byte_order::big>(destination);
+    }
+
+    TEST_CASE("const append descriptors bypass a narrow resize even when a mutable count overload exists") {
+        std::vector<std::uint16_t> sent(257);
+        for (std::size_t i = 0; i < sent.size(); ++i)
+            sent[i] = static_cast<std::uint16_t>(i + 1);
+
+        std::vector<std::uint16_t>     values;
+        const mixed_resize_destination destination{{values}};
+        check_destination<ta::typed_array_byte_order::little>(destination, sent);
+        check_destination<ta::typed_array_byte_order::big>(destination, sent);
+        CHECK_EQ(destination.narrow_calls, 0U);
     }
 
     TEST_CASE("append descriptors decode when resize overloads are ambiguous") {
