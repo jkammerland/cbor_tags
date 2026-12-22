@@ -212,7 +212,7 @@ TEST_SUITE("roundtrip/resumable_memory") {
                 CAPTURE(static_cast<int>(mode));
                 CAPTURE(use_inner_arena);
                 checked_arena  outer, inner;
-                cleanup_parent request{use_inner_arena ? &inner : nullptr, mode};
+                cleanup_parent request{use_inner_arena ? &inner : nullptr, mode, {}, {}};
                 storage        input;
                 REQUIRE(make_encoder(input)(64));
 
