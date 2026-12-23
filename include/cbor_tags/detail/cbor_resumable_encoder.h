@@ -9,6 +9,7 @@
 #include "cbor_tags/detail/cbor_resumable_source.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <tuple>
 
@@ -26,10 +27,11 @@ __declspec(noinline) inline status_code resumable_encode_exception_status() noex
 }
 #endif
 
-// Only exact bounded built-in adapters need the empty-header preflight.
-template <typename Source> inline constexpr bool resumable_bounded_output_buffer = false;
+// Growing storage takes every write whole, so those encoders skip the
+// short-write handling.
+template <typename Source> inline constexpr bool resumable_growing_output = false;
 
-template <typename Storage> inline constexpr bool resumable_bounded_output_buffer<output_buffer<Storage>> = !GrowableOutputStorage<Storage>;
+template <typename Storage> inline constexpr bool resumable_growing_output<output_buffer<Storage>> = GrowableOutputStorage<Storage>;
 
 // The bounded leaf loop shares the ordinary encoder's cursor. Only its unsigned
 // primitive path needs forced inlining and one completed-position publication.
@@ -103,13 +105,82 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
      */
     template <typename T> resumable<status_code> retry(T &value) {
         require_retry<T>();
-        return attempt([this, &value] {
-            const auto result = encoder_(value);
-            return result ? status_code::success : result.error();
-        });
+        if constexpr (fits_short_write<T>())
+            return attempt([this, &value] { return write_value(value); });
+        else {
+            return attempt([this, &value] {
+                const auto result = encoder_(value);
+                return result ? status_code::success : result.error();
+            });
+        }
     }
 
   private:
+    using short_encoder = encoder<std::span<std::byte>, Options, cbor_header_encoder>;
+
+    // Running out of room is routine here, but the ordinary encoder reports it
+    // by throwing. No built-in number or header takes more than nine bytes, so
+    // write it on the side and let the output say how much of it fits.
+    template <typename Encode> status_code write_short(Encode encode) {
+        if constexpr (resumable_growing_output<Source>) {
+            encode(encoder_);
+            return status_code::success;
+        } else {
+            std::array<std::byte, 9> storage;
+            std::span<std::byte>     bytes{storage};
+            short_encoder            encoder(bytes);
+            encode(encoder);
+            return write_all(bytes.first(encoder.appender_.head_));
+        }
+    }
+
+    status_code write_all(std::span<const std::byte> bytes) {
+        return source_.write(bytes) == bytes.size() ? status_code::success : status_code::incomplete;
+    }
+
+    // Tag observers are told before the bytes are written, like in an ordinary encoder.
+    status_code write_tag(std::uint64_t tag) {
+        tag_observer_access::encoded<void>(encoder_, tag);
+        return write_short([tag](auto &encoder) { encoder.encode_major_and_size(tag, std::byte{0xc0}); });
+    }
+
+    template <typename T> status_code write_value(const T &value) {
+        if constexpr (is_static_tag_t<T>::value || is_dynamic_tag_t<T>)
+            return write_tag(static_cast<std::uint64_t>(value));
+        else
+            return write_short([&value](auto &encoder) { encoder.encode(value); });
+    }
+
+    // Keep each codec's requires expressions outside the pack expansion for MSVC.
+    template <typename T> static consteval bool has_encode_customization() {
+        return (CanEncodeArgument<Codecs<encoder_type>, T &> || ...) ||
+               codec_payload_has_customization<encoder_type, std::remove_cv_t<T>, payload_decode_context::direct>();
+    }
+
+    template <typename T> static consteval bool fits_short_write() {
+        using U = std::remove_cv_t<T>;
+        if constexpr (IsEnum<U>) {
+            // An enum goes through the codecs for its underlying integer, which
+            // the ordinary encoder passes as a temporary.
+            if constexpr (has_encode_customization<T>() || has_codec<std::underlying_type_t<U> &&>())
+                return false;
+            else
+                return fits_short_write<const std::underlying_type_t<U>>();
+        } else if constexpr (resumable_builtin_leaf<U> || IsSimple<U> || std::same_as<U, negative> || std::same_as<U, integer> ||
+                             std::same_as<U, as_array> || std::same_as<U, as_map> || is_static_tag_t<U>::value || is_dynamic_tag_t<U>)
+            return !has_encode_customization<T>();
+        else
+            return false;
+    }
+
+    // Stands in for the encoder in the shared element loops.
+    struct short_writer {
+        using reports_short_write = void;
+        resumable_encode_context &context;
+
+        template <typename T> bool encode(const T &value) { return context.write_value(value) == status_code::success; }
+    };
+
     template <typename T> static consteval void require_retry() {
         static_assert(resumable_encode_retry_allowed<encoder_type, T, Codecs<encoder_type>...>(),
                       "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in. "
@@ -199,10 +270,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
             // byte needs another window before it can be committed.
             if (!pending)
                 pending = static_cast<std::byte>(*current);
-            auto write = [this, &pending] {
-                encoder_.appender_(source_, *pending);
-                return status_code::success;
-            };
+            auto write = [this, &pending] { return write_all({&*pending, 1}); };
 
             const auto status = write_once(write);
             if (status != status_code::success)
@@ -262,24 +330,12 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     }
 
     resumable<status_code> header(std::uint64_t size, std::byte major) {
-        return attempt([this, size, major] {
-            // A bounded empty adapter cannot write even the first header byte.
-            // Growable and custom output buffers retain their ordinary write path.
-            if constexpr (resumable_bounded_output_buffer<Source>) {
-                if (const auto window = source_.borrow_window(); window && window->empty())
-                    return status_code::incomplete;
-            }
-
-            encoder_.encode_major_and_size(size, major);
-            return status_code::success;
-        });
+        return attempt(
+            [this, size, major] { return write_short([size, major](auto &encoder) { encoder.encode_major_and_size(size, major); }); });
     }
 
     resumable<status_code> byte(std::byte value) {
-        return attempt([this, value] {
-            encoder_.appender_(source_, value);
-            return status_code::success;
-        });
+        return attempt([this, value] { return write_all({&value, 1}); });
     }
 
     template <typename T> static consteval bool observers_declared() {
@@ -291,9 +347,22 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     template <typename Tag> resumable<status_code> metadata_tag(Tag tag) {
         static_assert(observers_declared<Tag>(),
                       "retrying an encode customization requires a resumable hook or resumable_retry_traits encode opt-in");
-        return attempt([this, number = static_cast<std::uint64_t>(tag)] {
-            encoder_.encode_tag_argument(number);
-            return status_code::success;
+        return attempt([this, number = static_cast<std::uint64_t>(tag)] { return write_tag(number); });
+    }
+
+    // One header like in the decoder. An installed codec for the tag runs again
+    // when only the length was short.
+    template <std::uint64_t Tag> resumable<status_code> tagged_bytes_header(static_tag<Tag>, std::uint64_t size) {
+        require_retry<static_tag<Tag> &&>();
+        return attempt([this, size] {
+            if constexpr (!has_codec<static_tag<Tag> &&>() && fits_short_write<const static_tag<Tag>>()) {
+                const auto status = write_tag(Tag);
+                if (status != status_code::success)
+                    return status;
+            } else
+                encoder_.encode(static_tag<Tag>{});
+
+            return write_short([size](auto &encoder) { encoder.encode_major_and_size(size, std::byte{0x40}); });
         });
     }
 
@@ -301,10 +370,14 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
     // rvalue overload is responsible for preserving it on incomplete output.
     template <typename T> resumable<status_code> retry_temporary(T &value) {
         require_retry<T &&>();
-        return attempt([this, &value] {
-            const auto result = encoder_(std::move(value));
-            return result ? status_code::success : result.error();
-        });
+        if constexpr (!has_codec<T &&>() && fits_short_write<const T>())
+            return attempt([this, &value] { return write_value(value); });
+        else {
+            return attempt([this, &value] {
+                const auto result = encoder_(std::move(value));
+                return result ? status_code::success : result.error();
+            });
+        }
     }
 
     template <typename Tuple> resumable<status_code> arguments(Tuple values) { co_return co_await arguments_at(values); }
@@ -803,11 +876,12 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
     template <typename Iterator, typename Sentinel, typename Available = encode_elements_available>
     status_code segmented_leaf_elements(Iterator &current, const Sentinel &last, Available available = {}) {
-        auto        completed = source_.position();
-        status_code status;
+        auto         completed = source_.position();
+        short_writer writer{*this};
+        status_code  status;
         try {
-            encode_array_elements(encoder_, current, last, [&] { completed = source_.position(); }, available);
-            status = status_code::success;
+            const bool written = encode_array_elements(writer, current, last, [&] { completed = source_.position(); }, available);
+            status             = written ? status_code::success : status_code::incomplete;
 #if defined(__clang__) && defined(_MSC_VER) && __clang_major__ <= 22
         } catch (...) {
             status = resumable_encode_exception_status();
@@ -905,11 +979,14 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
 
                 resumable_source_access::consume_window(source_, completed);
             } else {
-                auto completed = source_.position();
+                auto         completed = source_.position();
+                short_writer writer{*this};
                 try {
-                    encode_map_elements(
-                        encoder_, current, last, key_complete, [&] { completed = source_.position(); },
+                    const bool written = encode_map_elements(
+                        writer, current, last, key_complete, [&] { completed = source_.position(); },
                         [&, first = true]() mutable { return !window || std::exchange(first, false); });
+                    if (!written)
+                        status = status_code::incomplete;
                 } catch (const encode_status_exception &error) { status = error.status; } catch (...) {
                     status = resumable_exception_status();
                 }
