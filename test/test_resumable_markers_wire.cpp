@@ -1,5 +1,6 @@
 #include "test_util.h"
 
+#include <array>
 #include <cbor_tags/cbor_resumable.h>
 #include <cbor_tags/cbor_resumable_ring.h>
 #include <cstddef>
@@ -7,6 +8,7 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -241,6 +243,14 @@ template <typename Self> struct log_tags : ct::codec::decoder_base<Self> {
     }
 };
 
+template <typename Self> struct reject_tag : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code observe_decoded_cbor_tag(std::uint64_t tag) {
+        return tag == 100 ? ct::status_code::size_limit_exceeded : ct::status_code::success;
+    }
+};
+
 struct tagged_field {
     ct::static_tag<100> cbor_tag;
     int                 value{};
@@ -310,6 +320,10 @@ template <typename T, typename Self> struct resumable_retry_traits<T, marker_tes
     static constexpr bool decode = true;
 };
 
+template <typename T, typename Self> struct resumable_retry_traits<T, marker_test::reject_tag<Self>> {
+    static constexpr bool decode = true;
+};
+
 template <> struct resumable_retry_traits<marker_test::class_record> {
     static constexpr bool decode = true;
 };
@@ -329,6 +343,30 @@ template <typename Self, typename Argument> struct resumable_retry_traits<static
 
 namespace {
 using marker_test::explicit_tokens;
+
+// Adapters can reuse a built-in iterator while exposing only the
+// remaining extent or relying solely on their end iterator.
+template <typename Storage> struct source_without_size : ct::input_source<Storage> {
+    using ct::input_source<Storage>::input_source;
+
+  private:
+    using ct::input_source<Storage>::size;
+};
+
+using remaining_only_source = source_without_size<std::vector<std::byte>>;
+
+struct iterator_only_source : remaining_only_source {
+    using remaining_only_source::remaining_only_source;
+
+  private:
+    using remaining_only_source::remaining_size;
+};
+
+static_assert(ct::detail::HasBulkUnsignedRead<remaining_only_source::iterator>);
+static_assert(!std::ranges::sized_range<const remaining_only_source>);
+static_assert(ct::detail::HasRemainingInputSize<remaining_only_source, remaining_only_source::iterator>);
+static_assert(!std::ranges::sized_range<const iterator_only_source>);
+static_assert(!ct::detail::HasRemainingInputSize<iterator_only_source, iterator_only_source::iterator>);
 
 // Once the retry frame exists, a short argument needs no further allocation.
 // Run assertions after the guard releases the test framework's allocator.
@@ -425,6 +463,31 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE(operation.result());
         CHECK(*operation.result() == 26);
         CHECK(values == std::vector<int>(24, 1));
+    }
+
+    TEST_CASE("complete structural headers check each argument extent once") {
+        struct counted_ring : ct::input_ring<8> {
+            mutable std::array<std::size_t, 9> queries{};
+
+            std::size_t remaining_size(iterator from) const noexcept {
+                ++queries[from.offset()];
+                return ct::input_ring<8>::remaining_size(from);
+            }
+        } input;
+
+        // Tag 1000 and a non-minimal two-byte string length each have a
+        // separate argument, followed by one payload byte and a trailing item.
+        const auto wire = to_bytes("d903e85900010709");
+        REQUIRE(input.append(wire) == wire.size());
+        std::tuple<ct::static_tag<1000>, std::vector<std::byte>> value;
+        auto                                                     operation = ct::make_resumable_decoder(input)(value);
+        REQUIRE(operation.done());
+        REQUIRE(operation.result());
+        CHECK(input.queries[1] == 1);
+        CHECK(input.queries[4] == 1);
+        CHECK(to_hex(std::get<1>(value)) == "07");
+        CHECK(operation.committed_bytes() == 7);
+        CHECK(to_hex(operation.remaining_input()) == "09");
     }
 
     TEST_CASE("a mismatched container header preserves the ordinary decoder error") {
@@ -702,13 +765,131 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(std::get<1>(std::get<record>(value)) == 7);
     }
 
-    TEST_CASE("structural tag mismatches preserve the ordinary decoder status") {
+    TEST_CASE("structural tag errors preserve the ordinary decoder status") {
         using tuple = std::tuple<ct::static_tag<100>, int>;
 
         check_tag_mismatch<tuple>("07", ct::status_code::no_match_for_tag_on_buffer);
+        check_tag_mismatch<tuple>("5b", ct::status_code::no_match_for_tag_on_buffer);
+        check_tag_mismatch<tuple>("df", ct::status_code::invalid_additional_info);
         check_tag_mismatch<tuple>("d865", ct::status_code::no_match_for_tag);
+        check_tag_mismatch<tuple, marker_test::reject_tag>("d90064", ct::status_code::size_limit_exceeded);
         check_tag_mismatch<std::optional<marker_test::reading>>("d865", ct::status_code::no_match_for_tag);
         check_tag_mismatch<std::variant<marker_test::reading, int>>("d865", ct::status_code::no_match_in_variant_on_buffer);
+    }
+
+    TEST_CASE("one-shot scalar reads consume the available prefix on unsized list input") {
+        using source_type = source_without_size<std::list<std::byte>>;
+        static_assert(!std::ranges::sized_range<const source_type>);
+        static_assert(!ct::detail::HasBulkUnsignedRead<source_type::iterator>);
+        static_assert(ct::detail::HasRemainingInputSize<source_type, source_type::iterator>);
+
+        auto check = [](std::string_view hex, auto initial) {
+            CAPTURE(hex);
+            const auto           wire = to_bytes(hex);
+            std::list<std::byte> bytes{wire.begin(), wire.end()};
+            source_type          source{bytes};
+            auto                 decoder = ct::make_decoder(source);
+            auto                 value   = initial;
+            const auto           result  = decoder(value);
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == ct::status_code::incomplete);
+            CHECK(value == initial);
+            CHECK(decoder.byte_offset() == bytes.size());
+            CHECK(decoder.tell() == source.end());
+        };
+
+        check("1900", 42U);
+        check("fa3fc0", 42.0f);
+    }
+
+    TEST_CASE_TEMPLATE("one-shot scalar reads reach the end of unsized bulk adapters", Source, remaining_only_source,
+                       iterator_only_source) {
+        static_assert(!std::ranges::sized_range<const Source>);
+        static_assert(ct::detail::HasBulkUnsignedRead<typename Source::iterator>);
+
+        auto check = [](std::string_view hex, auto initial) {
+            CAPTURE(hex);
+            auto       bytes = to_bytes(hex);
+            Source     source{bytes};
+            auto       decoder = ct::make_decoder(source);
+            auto       value   = initial;
+            const auto result  = decoder(value);
+
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == ct::status_code::incomplete);
+            CHECK(value == initial);
+            CHECK(decoder.byte_offset() == bytes.size());
+            CHECK(decoder.tell() == source.end());
+        };
+
+        check("1900", 42U);
+        check("fa3fc0", 42.0f);
+    }
+
+    TEST_CASE_TEMPLATE("unsized adapters with a bulk iterator retain split lengths", Source, remaining_only_source, iterator_only_source) {
+        auto                   bytes = to_bytes("5900");
+        Source                 source{bytes};
+        std::vector<std::byte> value;
+        auto                   operation = ct::make_resumable_decoder(source)(value);
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(to_hex(operation.remaining_input()) == "5900");
+        CHECK(value.empty());
+
+        bytes.insert(bytes.end(), {std::byte{1}, std::byte{7}});
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == 4);
+        CHECK(to_hex(value) == "07");
+    }
+
+    TEST_CASE_TEMPLATE("unsized adapters with a bulk iterator retain split floats", Source, remaining_only_source, iterator_only_source) {
+        auto   bytes = to_bytes("fa3fc0");
+        Source source{bytes};
+        float  value     = 42.0f;
+        auto   operation = ct::make_resumable_decoder(source)(value);
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(to_hex(operation.remaining_input()) == "fa3fc0");
+        CHECK(value == 42.0f);
+
+        bytes.insert(bytes.end(), {std::byte{}, std::byte{}, std::byte{9}});
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == 5);
+        CHECK(value == 1.5f);
+        CHECK(to_hex(operation.remaining_input()) == "09");
+    }
+
+    TEST_CASE("an unsized source suspends within a length without allocating") {
+        const auto            wire = to_bytes("5b00000000000000010709");
+        std::list<std::byte>  bytes{wire.begin(), wire.end()};
+        std::ranges::subrange input{bytes.begin(), std::next(bytes.begin())};
+        static_assert(!std::ranges::sized_range<decltype(input)>);
+
+        std::vector<std::byte> value;
+        auto                   decoder   = ct::make_resumable_decoder(input);
+        auto                   operation = decoder(value);
+        REQUIRE_FALSE(operation.done());
+
+        // The last byte of a non-minimal eight-byte argument is still missing.
+        input = {bytes.begin(), std::next(bytes.begin(), 8)};
+        REQUIRE(resume_without_allocation(operation) == ct::resume_state::need_input);
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(value.empty());
+
+        // Complete the header before exposing the payload through a new end.
+        input = {bytes.begin(), std::next(bytes.begin(), 9)};
+        REQUIRE(operation.resume() == ct::resume_state::need_input);
+        CHECK(operation.committed_bytes() == 9);
+        CHECK(value.empty());
+
+        input = {bytes.begin(), bytes.end()};
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == 10);
+        CHECK(to_hex(value) == "07");
+        CHECK(to_hex(operation.remaining_input()) == "09");
     }
 
     TEST_CASE("reserved structural header widths reject after suspension without allocation") {
@@ -782,6 +963,97 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(*operation.result() == header.size() + payload.size());
         CHECK(operation.committed_bytes() == header.size() + payload.size());
         CHECK(received == payload);
+    }
+
+    TEST_CASE("indefinite strings reject invalid chunk headers before reading an argument") {
+        // The first chunk is committed. A nested indefinite string or a
+        // text chunk cannot continue a byte string, even with no length bytes.
+        for (auto initial : {std::byte{0x5f}, std::byte{0x79}}) {
+            for (const bool use_sink : {false, true}) {
+                auto                   input   = to_bytes("5f4107");
+                auto                   decoder = ct::make_resumable_decoder(input);
+                std::vector<std::byte> received;
+                auto                   sink = ct::as_bstr_sink(
+                    [&](std::span<const std::byte> bytes) { received.insert(received.end(), bytes.begin(), bytes.end()); });
+
+                auto operation = use_sink ? decoder(sink) : decoder(received);
+                REQUIRE_FALSE(operation.done());
+                REQUIRE(to_hex(received) == "07");
+
+                input.push_back(initial);
+                REQUIRE(operation.resume() == ct::resume_state::done);
+                REQUIRE_FALSE(operation.result());
+                CHECK(operation.result().error() == ct::status_code::malformed_structure);
+                CHECK(operation.committed_bytes() == 3);
+                CHECK(to_hex(operation.remaining_input()) == to_hex(initial));
+                CHECK(to_hex(received) == "07");
+            }
+        }
+    }
+
+    TEST_CASE("a split string chunk length leaves the sink untouched until complete") {
+        auto        input   = to_bytes("7f7900");
+        auto        decoder = ct::make_resumable_decoder(input);
+        std::string received;
+        std::size_t calls{};
+        auto        operation = decoder(ct::as_tstr_sink([&](std::string_view text) {
+            ++calls;
+            received.append(text);
+        }));
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 1);
+        CHECK(to_hex(operation.remaining_input()) == "7900");
+        REQUIRE(resume_without_allocation(operation) == ct::resume_state::need_input);
+        CHECK(received.empty());
+        CHECK(calls == 0);
+
+        const auto tail = to_bytes("0141ff01");
+        input.insert(input.end(), tail.begin(), tail.end());
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == 6);
+        CHECK(received == "A");
+        CHECK(calls == 1);
+        CHECK(to_hex(operation.remaining_input()) == "01");
+    }
+
+    TEST_CASE("a break commits before reporting an undersized string") {
+        auto        input   = to_bytes("7f6141");
+        auto        decoder = ct::make_resumable_decoder(input);
+        std::string received;
+        auto        operation = decoder(ct::as_bounded_size<2, 4>(received));
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 3);
+        CHECK(received == "A");
+
+        input.insert(input.end(), {std::byte{0xff}, std::byte{9}});
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE_FALSE(operation.result());
+        CHECK(operation.result().error() == ct::status_code::size_limit_exceeded);
+        CHECK(operation.committed_bytes() == 4);
+        CHECK(to_hex(operation.remaining_input()) == "09");
+    }
+
+    TEST_CASE("a rejected sink piece leaves its split header committed without replaying earlier chunks") {
+        auto                   input   = to_bytes("5f41015900");
+        auto                   decoder = ct::make_resumable_decoder(input);
+        std::vector<std::byte> delivered;
+        auto                   operation = decoder(ct::as_bstr_sink([&](std::span<const std::byte> bytes) {
+            delivered.insert(delivered.end(), bytes.begin(), bytes.end());
+            return delivered.size() == 1 ? ct::status_code::success : ct::status_code::unexpected_group_size;
+        }));
+        REQUIRE_FALSE(operation.done());
+        CHECK(operation.committed_bytes() == 3);
+        CHECK(to_hex(delivered) == "01");
+
+        const auto tail = to_bytes("0102ff09");
+        input.insert(input.end(), tail.begin(), tail.end());
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE_FALSE(operation.result());
+        CHECK(operation.result().error() == ct::status_code::unexpected_group_size);
+        CHECK(operation.committed_bytes() == 6);
+        CHECK(to_hex(operation.remaining_input()) == "02ff09");
+        CHECK(to_hex(delivered) == "0102");
     }
 
     TEST_CASE("sink headers and indefinite delimiters bypass explicit token codecs") {

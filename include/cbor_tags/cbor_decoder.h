@@ -980,8 +980,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     template <typename Header>
         requires(IsTextHeader<Header> || IsBinaryHeader<Header> || IsArrayHeader<Header> || IsMapHeader<Header>)
     constexpr status_code decode_size_header(Header &value, byte additionalInfo) {
-        const bool indefinite = additionalInfo == static_cast<byte>(31);
-        value                 = {.size = indefinite ? 0 : decode_unsigned(additionalInfo), .indefinite = indefinite};
+        require_argument(try_read_size_header(value, additionalInfo));
         return status_code::success;
     }
 
@@ -1550,9 +1549,6 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     [[gnu::always_inline]]
 #endif
     constexpr uint64_t decode_unsigned(byte additionalInfo) {
-        if (additionalInfo < static_cast<byte>(24)) {
-            return static_cast<uint64_t>(additionalInfo);
-        }
         return read_unsigned(additionalInfo);
     }
 
@@ -1783,25 +1779,75 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     [[gnu::always_inline]]
 #endif
     constexpr uint64_t read_unsigned(byte additionalInfo) {
-        const auto info = std::to_integer<std::uint8_t>(additionalInfo);
-        if (!detail::is_valid_cbor_argument_info(info)) {
-            throw detail::decode_status_exception{status_code::invalid_additional_info};
+        std::uint64_t value{};
+        require_argument(try_read_unsigned(additionalInfo, value));
+        return value;
+    }
+
+  private:
+    template <typename, typename, template <typename> typename...> friend class detail::resumable_decode_context;
+
+    // Bulk iterators require a checked extent. Other unsized input consumes
+    // the available prefix byte by byte, preserving the one-shot failure offset.
+    static constexpr bool has_range_extent       = IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer>;
+    static constexpr bool can_read_bulk_unsigned = detail::HasBulkUnsignedRead<decltype(reader_type::position_)> &&
+                                                   (has_range_extent || detail::HasRemainingInputSize<InputBuffer, iterator_t>);
+    static constexpr bool precheck_scalar_extent = has_range_extent || detail::HasRemainingInputSize<InputBuffer, iterator_t>;
+
+    // An unsized adapter can report an exact remaining extent without a
+    // prewalk. If it is short, consume that prefix once before reporting failure.
+    constexpr void consume_short_unsized_scalar() {
+        if constexpr (!has_range_extent) {
+            while (!reader_.empty(data_))
+                static_cast<void>(reader_.read(data_));
+        }
+    }
+
+    // Direct readers throw on malformed or incomplete arguments. Structural
+    // retries use the same parser and suspend on an incomplete status.
+    constexpr void require_argument(status_code status) {
+        if (status == status_code::incomplete) {
+            consume_short_unsized_scalar();
+            throw parse_incomplete_exception("Unexpected end of input");
+        }
+        if (status != status_code::success)
+            throw detail::decode_status_exception{status};
+    }
+
+    template <typename Header> constexpr status_code try_read_size_header(Header &header, byte info) {
+        if (info == byte{31}) {
+            header = {.indefinite = true};
+            return status_code::success;
         }
 
+        std::uint64_t size{};
+        const auto    status = try_read_unsigned(info, size);
+        if (status == status_code::success)
+            header = {.size = size};
+        return status;
+    }
+
+#if defined(__GNUC__) || defined(__clang__)
+    [[gnu::always_inline]]
+#endif
+    constexpr status_code try_read_unsigned(byte additionalInfo, std::uint64_t &value) {
+        const auto info = std::to_integer<std::uint8_t>(additionalInfo);
+        if (info < 24U) {
+            value = info;
+            return status_code::success;
+        }
+        if (!detail::is_valid_cbor_argument_info(info))
+            return status_code::invalid_additional_info;
+
         const auto payload_size = detail::cbor_argument_payload_size(info);
-        if constexpr (IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer>) {
-            if (payload_size > 0U && reader_.empty(data_, payload_size - 1U)) {
-                throw parse_incomplete_exception("Unexpected end of input");
+        if constexpr (precheck_scalar_extent) {
+            if (reader_.empty(data_, payload_size - 1U)) {
+                return status_code::incomplete;
             }
         }
 
         if constexpr (IsContiguous<InputBuffer>) {
-            if (payload_size == 0U) {
-                return info;
-            }
-
-            const auto   *payload = std::ranges::data(data_) + reader_.position_;
-            std::uint64_t value{};
+            const auto *payload = std::ranges::data(data_) + reader_.position_;
             if (info < 26U) {
                 if (info == 24U) {
                     value = detail::load_cbor_big_endian<std::uint8_t>(payload);
@@ -1817,32 +1863,25 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             }
 
             reader_.position_ += payload_size;
-            return value;
-        }
-
-        if constexpr (detail::HasBulkUnsignedRead<decltype(reader_.position_)>) {
-            if (payload_size == 0U)
-                return info;
-            return reader_.read_unsigned(data_, payload_size);
-        }
-
-        std::uint64_t value{};
-        auto          status = status_code::success;
-        const auto    ok     = detail::read_cbor_argument(info, value, status, [this](std::uint8_t &byte_value) {
-            if constexpr (!IsContiguous<InputBuffer> && !std::ranges::sized_range<const InputBuffer>) {
-                if (reader_.empty(data_)) {
-                    throw parse_incomplete_exception("Unexpected end of input");
+        } else if constexpr (can_read_bulk_unsigned) {
+            value = reader_.read_unsigned(data_, payload_size);
+        } else {
+            // Unsized ranges consume a prefix once, without a lookahead walk.
+            std::uint64_t argument{};
+            for (std::uint8_t i = 0; i < payload_size; ++i) {
+                if constexpr (!precheck_scalar_extent) {
+                    if (reader_.empty(data_))
+                        return status_code::incomplete;
                 }
+                argument = (argument << 8U) | static_cast<std::uint8_t>(reader_.read(data_));
             }
-            byte_value = static_cast<std::uint8_t>(reader_.read(data_));
-            return true;
-        });
-        if (!ok) {
-            throw detail::decode_status_exception{status};
+            value = argument;
         }
-        return value;
+
+        return status_code::success;
     }
 
+  public:
     constexpr uint8_t read_uint8() {
         if (reader_.empty(data_)) {
             throw parse_incomplete_exception("Unexpected end of input");
@@ -1857,18 +1896,19 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 #endif
     constexpr UInt read_fixed_uint() {
         constexpr auto byte_count = sizeof(UInt);
-        if constexpr (IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer>) {
+        if constexpr (precheck_scalar_extent) {
             if (reader_.empty(data_, byte_count - 1U)) {
+                consume_short_unsized_scalar();
                 throw parse_incomplete_exception("Unexpected end of input");
             }
         }
 
-        if constexpr (detail::HasBulkUnsignedRead<decltype(reader_.position_)>)
+        if constexpr (can_read_bulk_unsigned)
             return static_cast<UInt>(reader_.read_unsigned(data_, byte_count));
 
         UInt value{};
         for (std::size_t index = 0; index < byte_count; ++index) {
-            if constexpr (!IsContiguous<InputBuffer> && !std::ranges::sized_range<const InputBuffer>) {
+            if constexpr (!precheck_scalar_extent) {
                 if (reader_.empty(data_)) {
                     throw parse_incomplete_exception("Unexpected end of input");
                 }
@@ -2074,6 +2114,10 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
     template <bool MayReplay> constexpr status_code read_tag_argument(byte info, std::uint64_t &tag) {
         tag = decode_unsigned(info);
+        return observe_tag_argument<MayReplay>(tag);
+    }
+
+    template <bool MayReplay> constexpr status_code observe_tag_argument(std::uint64_t tag) {
         if constexpr (has_tag_observer) {
             if (reread_tag_end_ != current_offset())
                 return notify_tag_observer<void, MayReplay>(tag);
