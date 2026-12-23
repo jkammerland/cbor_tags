@@ -249,28 +249,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     template <IsSigned T>
         requires(!std::is_same_v<T, integer>)
     constexpr decode_result decode(T &value, major_type major, byte additionalInfo) {
-        // Strict decoding checks representability before the default narrowing conversion.
-        if (major == major_type::UnsignedInteger) {
-            const auto decoded = decode_unsigned(additionalInfo);
-            if constexpr (detail::strict_integer_decode_option_v<Options>) {
-                if (!detail::unsigned_value_fits<T>(decoded)) {
-                    return status_code::no_match_for_int_on_buffer;
-                }
-            }
-            value = static_cast<T>(decoded);
-        } else if (major == major_type::NegativeInteger) {
-            const auto decoded = decode_unsigned(additionalInfo);
-            if constexpr (detail::strict_integer_decode_option_v<Options>) {
-                if (!detail::negative_argument_fits<T>(decoded)) {
-                    return status_code::no_match_for_int_on_buffer;
-                }
-            }
-            value = static_cast<T>(T{-1} - static_cast<T>(decoded));
-        } else {
-            return status_code::no_match_for_int_on_buffer;
-        }
-
-        return status_code::success;
+        return decode_signed_value(value, major, additionalInfo);
     }
 
     template <IsEnum U> constexpr decode_result decode(U &value, major_type major, std::byte additionalInfo) {
@@ -279,12 +258,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         // Apply the same codecs to the underlying integer as the encoder does.
         auto status = this->decode_after_header(result, major, additionalInfo);
-        if (status != status_code::success) {
-            // Keep enum mismatch diagnostics, but let incomplete and codec failures propagate.
-            return status == status_code::no_match_for_int_on_buffer || status == status_code::no_match_for_uint_on_buffer
-                       ? status_code::no_match_for_enum_on_buffer
-                       : status;
-        }
+        if (status != status_code::success)
+            return enum_status(status);
 
         value = static_cast<U>(result);
         return status_code::success;
@@ -791,36 +766,15 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     constexpr decode_result decode(float16_t &value, major_type major, byte additionalInfo) {
-        if (major != major_type::Simple) {
-            return status_code::no_match_for_simple_on_buffer;
-        } else if (additionalInfo != static_cast<byte>(25)) {
-            return status_code::no_match_for_tag_simple_on_buffer;
-        }
-
-        value = read_float16();
-        return status_code::success;
+        return decode_float_value(value, major, additionalInfo);
     }
 
     constexpr decode_result decode(float &value, major_type major, byte additionalInfo) {
-        if (major != major_type::Simple) {
-            return status_code::no_match_for_simple_on_buffer;
-        } else if (additionalInfo != static_cast<byte>(26)) {
-            return status_code::no_match_for_tag_simple_on_buffer;
-        }
-
-        value = read_float();
-        return status_code::success;
+        return decode_float_value(value, major, additionalInfo);
     }
 
     constexpr decode_result decode(double &value, major_type major, byte additionalInfo) {
-        if (major != major_type::Simple) {
-            return status_code::no_match_for_simple_on_buffer;
-        } else if (additionalInfo != static_cast<byte>(27)) {
-            return status_code::no_match_for_tag_simple_on_buffer;
-        }
-
-        value = read_double();
-        return status_code::success;
+        return decode_float_value(value, major, additionalInfo);
     }
 
     constexpr decode_result decode(std::string &value, major_type major, byte additionalInfo) {
@@ -1827,6 +1781,20 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status;
     }
 
+    // The ordinary calls throw for an argument that is cut off.
+    template <bool Arriving>
+#if defined(__GNUC__) || defined(__clang__)
+    [[gnu::always_inline]]
+#endif
+    constexpr status_code read_argument(byte info, std::uint64_t &argument) {
+        if constexpr (Arriving)
+            return try_read_unsigned(info, argument);
+        else {
+            argument = decode_unsigned(info);
+            return status_code::success;
+        }
+    }
+
 #if defined(__GNUC__) || defined(__clang__)
     [[gnu::always_inline]]
 #endif
@@ -2019,12 +1987,18 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
         return status;
     }
 
+    template <bool Arriving = false>
     constexpr status_code decode_wrapped_group_header(major_type major, byte additional_info, std::uint64_t size) {
         if (major != major_type::Array)
             return status_code::no_match_for_array_on_buffer;
         if (additional_info == byte{31})
             return status_code::unexpected_group_size;
-        return decode_unsigned(additional_info) == size ? status_code::success : status_code::unexpected_group_size;
+
+        std::uint64_t encoded_size{};
+        const auto    status = read_argument<Arriving>(additional_info, encoded_size);
+        if (status != status_code::success)
+            return status;
+        return encoded_size == size ? status_code::success : status_code::unexpected_group_size;
     }
 
     template <typename Tuple> constexpr status_code decode_group_from_header(Tuple &&tuple, major_type major, byte additional_info) {
@@ -2211,13 +2185,17 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     // The wire walker also reads unsigned integers, bypassing installed value codecs.
-    template <IsUnsigned T> constexpr status_code decode_unsigned_value(T &value, major_type major, byte additionalInfo) {
+    template <bool Arriving = false, IsUnsigned T>
+    constexpr status_code decode_unsigned_value(T &value, major_type major, byte additionalInfo) {
         if (major != major_type::UnsignedInteger) {
             return status_code::no_match_for_uint_on_buffer;
         }
 
         // Narrowing is allowed by default.
-        const auto decoded = decode_unsigned(additionalInfo);
+        std::uint64_t decoded{};
+        const auto    status = read_argument<Arriving>(additionalInfo, decoded);
+        if (status != status_code::success)
+            return status;
         if constexpr (detail::strict_integer_decode_option_v<Options>) {
             if (!detail::unsigned_value_fits<T>(decoded)) {
                 return status_code::no_match_for_uint_on_buffer;
@@ -2226,6 +2204,101 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
 
         value = static_cast<T>(decoded);
         return status_code::success;
+    }
+
+    template <bool Arriving = false, IsSigned T>
+    constexpr status_code decode_signed_value(T &value, major_type major, byte additionalInfo) {
+        if (major != major_type::UnsignedInteger && major != major_type::NegativeInteger)
+            return status_code::no_match_for_int_on_buffer;
+
+        std::uint64_t decoded{};
+        const auto    status = read_argument<Arriving>(additionalInfo, decoded);
+        if (status != status_code::success)
+            return status;
+
+        // Strict decoding checks representability before the default narrowing conversion.
+        if (major == major_type::UnsignedInteger) {
+            if constexpr (detail::strict_integer_decode_option_v<Options>) {
+                if (!detail::unsigned_value_fits<T>(decoded)) {
+                    return status_code::no_match_for_int_on_buffer;
+                }
+            }
+            value = static_cast<T>(decoded);
+        } else {
+            if constexpr (detail::strict_integer_decode_option_v<Options>) {
+                if (!detail::negative_argument_fits<T>(decoded)) {
+                    return status_code::no_match_for_int_on_buffer;
+                }
+            }
+            value = static_cast<T>(T{-1} - static_cast<T>(decoded));
+        }
+
+        return status_code::success;
+    }
+
+    template <bool Arriving = false, typename T> constexpr status_code decode_float_value(T &value, major_type major, byte additionalInfo) {
+        constexpr auto expected_info = byte{sizeof(T) == 2U ? 25 : sizeof(T) == 4U ? 26 : 27};
+        if (major != major_type::Simple)
+            return status_code::no_match_for_simple_on_buffer;
+        if (additionalInfo != expected_info)
+            return status_code::no_match_for_tag_simple_on_buffer;
+
+        if constexpr (Arriving) {
+            std::uint64_t bits{};
+            const auto    status = try_read_unsigned(additionalInfo, bits);
+            if (status != status_code::success)
+                return status;
+
+            if constexpr (IsFloat16<T>)
+                value = float16_t{static_cast<std::uint16_t>(bits)};
+            else if constexpr (IsFloat32<T>)
+                value = std::bit_cast<float>(static_cast<std::uint32_t>(bits));
+            else
+                value = std::bit_cast<double>(bits);
+        } else if constexpr (IsFloat16<T>)
+            value = read_float16();
+        else if constexpr (IsFloat32<T>)
+            value = read_float();
+        else
+            value = read_double();
+
+        return status_code::success;
+    }
+
+    // Keep enum mismatch diagnostics, but let incomplete and codec failures propagate.
+    static constexpr status_code enum_status(status_code status) {
+        return status == status_code::no_match_for_int_on_buffer || status == status_code::no_match_for_uint_on_buffer
+                   ? status_code::no_match_for_enum_on_buffer
+                   : status;
+    }
+
+    // A resumable decoder reads its built-in numbers here. The checks are the
+    // ones above, but a number that is still arriving returns incomplete.
+    template <typename T> constexpr status_code decode_arriving_number(T &value, major_type major, byte additionalInfo) {
+        if constexpr (IsEnum<T>) {
+            std::underlying_type_t<T> number{};
+            const auto                status = decode_arriving_number(number, major, additionalInfo);
+            if (status != status_code::success)
+                return enum_status(status);
+
+            value = static_cast<T>(number);
+            return status_code::success;
+        } else if constexpr (IsBool<T>)
+            return decode(value, major, additionalInfo);
+        else if constexpr (IsFloat16<T> || IsFloat32<T> || IsFloat64<T>)
+            return decode_float_value<true>(value, major, additionalInfo);
+        else if constexpr (IsSigned<T>)
+            return decode_signed_value<true>(value, major, additionalInfo);
+        else
+            return decode_unsigned_value<true>(value, major, additionalInfo);
+    }
+
+    template <typename T> constexpr status_code decode_arriving_number(T &value) {
+        if (reader_.empty(data_))
+            return status_code::incomplete;
+
+        const auto [major, additionalInfo] = read_initial_byte();
+        return decode_arriving_number(value, major, additionalInfo);
     }
 
     template <typename T> static consteval bool has_minimum_entry_payload() {

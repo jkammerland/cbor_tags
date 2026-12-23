@@ -5,6 +5,7 @@
 #include "cbor_tags/codec.h"
 #include "cbor_tags/detail/cbor_extension_decode.h"
 #include "cbor_tags/detail/cbor_extension_encode.h"
+#include "cbor_tags/detail/cbor_resumable_retry.h"
 #include "cbor_tags/detail/cbor_resumable_typed_array.h"
 #include "cbor_tags/detail/cbor_typed_array_bounds.h"
 #include "cbor_tags/detail/cbor_typed_array_payload.h"

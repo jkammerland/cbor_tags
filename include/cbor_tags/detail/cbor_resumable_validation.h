@@ -82,8 +82,9 @@ struct validation_request {
     validation_options options{};
 };
 
-template <typename Source> class resumable_validation_context : public resumable_decode_context<Source, default_options> {
-    using base           = resumable_decode_context<Source, default_options>;
+template <typename Source, typename ContextOptions = default_options>
+class resumable_validation_context : public resumable_decode_context<Source, ContextOptions> {
+    using base           = resumable_decode_context<Source, ContextOptions>;
     using window_decoder = decoder<std::span<const std::byte>, default_options, cbor_header_decoder, cbor_indefinite_decoder>;
 
     // Borrowed from the source. Every wait flushes first, the caller may
@@ -200,7 +201,7 @@ template <typename Source> class resumable_validation_context : public resumable
         // Only a boundary token needs the chunk-aware reader and retry path.
         // Flush before it can suspend or traverse already admitted chunks.
         flush_window();
-        return this->retry(token);
+        return this->attempt_header(token, [](major_type, std::byte) { return true; });
     }
 
     resumable<status_code> read_item(std::size_t depth, validation_options options) {

@@ -1,9 +1,6 @@
 #pragma once
 
-#include "cbor_tags/detail/cbor_extension_decode.h"
-#include "cbor_tags/detail/cbor_extension_encode.h"
 #include "cbor_tags/detail/cbor_resumable_control.h"
-#include "cbor_tags/detail/cbor_resumable_retry.h"
 #include "cbor_tags/detail/cbor_resumable_source.h"
 #include "cbor_tags/detail/cbor_typed_array_range.h"
 
@@ -20,59 +17,18 @@
 
 namespace cbor::tags::detail {
 
-// Retry only the small tagged header through the ordinary codec machinery.
-// Lengths get checked here too, so a rejected array commits nothing.
-template <std::uint64_t Tag, std::size_t ElementSize, typename Destination = void> struct resumable_typed_array_header {
-    std::uint64_t byte_count{};
-    std::uint64_t min_count{};
-    std::uint64_t max_count{std::numeric_limits<std::uint64_t>::max()};
-    Destination  *destination{};
+// Compares bytes like ordinary decoding, so an odd length past a bound reports the bound
+template <std::size_t ElementSize>
+[[nodiscard]] constexpr status_code typed_array_byte_count_status(std::uint64_t byte_count, std::uint64_t min_count,
+                                                                  std::uint64_t max_count) {
+    constexpr auto max_elements = std::numeric_limits<std::uint64_t>::max() / ElementSize;
+    const bool     too_short    = min_count > max_elements || byte_count < min_count * ElementSize;
+    const bool     too_long     = max_count <= max_elements && byte_count > max_count * ElementSize;
+    if (too_short || too_long || byte_count > std::numeric_limits<std::size_t>::max())
+        return status_code::size_limit_exceeded;
 
-    template <typename Decoder> expected<void, status_code> decode(Decoder &decoder) {
-        const auto [major, info] = decoder.read_initial_byte();
-        const auto status        = decode_tagged_bstr_payload_header(decoder, Tag, major, info, [&](std::byte payload_info) {
-            const auto argument_status = decode_unsigned_argument(decoder, payload_info, byte_count);
-            if (argument_status != status_code::success) {
-                return argument_status;
-            }
-
-            if (byte_count > std::numeric_limits<std::size_t>::max() || !within_bounds()) {
-                return status_code::size_limit_exceeded;
-            }
-
-            if (byte_count % ElementSize != 0U) {
-                return status_code::unexpected_group_size;
-            }
-
-            if constexpr (std::is_void_v<Destination>) {
-                return status_code::success;
-            } else {
-                return typed_array_destination_size_status(*destination, byte_count / ElementSize);
-            }
-        });
-        if (status != status_code::success) {
-            return unexpected<status_code>{status};
-        }
-
-        return {};
-    }
-
-    // Compares bytes like ordinary decoding, so an odd length past a bound reports the bound
-    [[nodiscard]] constexpr bool within_bounds() const noexcept {
-        constexpr auto max_elements = std::numeric_limits<std::uint64_t>::max() / ElementSize;
-        if (min_count > max_elements || byte_count < min_count * ElementSize) {
-            return false;
-        }
-
-        return max_count > max_elements || byte_count <= max_count * ElementSize;
-    }
-
-    template <typename Encoder> expected<void, status_code> encode(Encoder &encoder) const {
-        encoder.encode(static_tag<Tag>{});
-        encode_extension_bstr_header(encoder, byte_count);
-        return {};
-    }
-};
+    return byte_count % ElementSize == 0U ? status_code::success : status_code::unexpected_group_size;
+}
 
 // Clears growable destinations. Returns where insert_after or a fixed
 // non-contiguous range writes next, the others don't need a position.
@@ -171,18 +127,24 @@ resumable<status_code> resumable_decode_typed_array(Context &context, R &range, 
     constexpr auto element_size = sizeof(value_type);
     static_assert(element_size <= 16U);
 
-    resumable_typed_array_header<Tag, element_size, std::conditional_t<CheckDestination, R, void>> header{0, min_count, max_count};
-    if constexpr (CheckDestination) {
-        header.destination = &range;
-    }
+    // Lengths get checked with the header, so a rejected array commits nothing.
+    std::uint64_t byte_count{};
+    const auto    check = [&](std::uint64_t size) {
+        const auto status = typed_array_byte_count_status<element_size>(size, min_count, max_count);
+        if constexpr (CheckDestination) {
+            if (status == status_code::success)
+                return typed_array_destination_size_status(range, size / element_size);
+        }
 
-    const auto header_status = co_await context.retry(header);
+        return status;
+    };
+    const auto header_status = co_await resumable_context_access::tagged_bytes_header(context, static_tag<Tag>{}, byte_count, check);
     if (header_status != status_code::success) {
         co_return header_status;
     }
 
     // Admission and allocation bounds belong to the caller of the resumable API.
-    const auto            element_count = static_cast<std::size_t>(header.byte_count / element_size);
+    const auto            element_count = static_cast<std::size_t>(byte_count / element_size);
     typed_array_writer<R> values{range, element_count};
 
     auto                               &source = resumable_context_access::source(context);
@@ -284,11 +246,7 @@ resumable<status_code> resumable_encode_typed_array(Context &context, Range &val
         co_return status_code::size_limit_exceeded;
     }
 
-    // Retrying the whole header can call an installed tag encoder again,
-    // even if the first attempt wrote the tag and only the length was short.
-    resumable_context_access::require_retry<Context, static_tag<Tag> &&>();
-    resumable_typed_array_header<Tag, element_size> header{count * element_size};
-    const auto                                      header_status = co_await context.retry(header);
+    const auto header_status = co_await resumable_context_access::tagged_bytes_header(context, static_tag<Tag>{}, count * element_size);
     if (header_status != status_code::success) {
         co_return header_status;
     }
@@ -333,13 +291,3 @@ resumable<status_code> resumable_encode_typed_array(Context &context, Range &val
 }
 
 } // namespace cbor::tags::detail
-
-namespace cbor::tags {
-
-template <std::uint64_t Tag, std::size_t ElementSize, typename Destination>
-struct resumable_retry_traits<detail::resumable_typed_array_header<Tag, ElementSize, Destination>> {
-    static constexpr bool encode = true;
-    static constexpr bool decode = true;
-};
-
-} // namespace cbor::tags
