@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
+#include <span>
 #include <vector>
 
 namespace {
@@ -98,6 +99,55 @@ auto expected_wire(const auto &values) {
 } // namespace
 
 TEST_SUITE("cbor_wire/typed_array_destinations") {
+    TEST_CASE("converted typed arrays write directly into fixed output") {
+        const std::array<std::uint16_t, 2>              values{0x1234, 0x5678};
+        const ta::typed_array_ref<std::uint16_t, order> array{values};
+        const auto                                      check = [&](auto &output) {
+            auto enc = ct::make_encoder_with_options<ct::byte_count_options, ct::codec::typed_array>(output);
+            REQUIRE(enc(1U));
+
+            const auto result = [&] {
+                ct::test::detail::allocation_failure_guard guard;
+                return enc(array);
+            }();
+            REQUIRE(result);
+            CHECK_EQ(*result, 7U);
+
+            // The following item must start just past the converted payload.
+            REQUIRE(enc(2U));
+            CHECK_EQ(to_hex(output), order == ta::typed_array_byte_order::big ? "01d841441234567802" : "01d845443412785602");
+        };
+
+        std::array<std::byte, 9> output{};
+        check(output);
+
+        std::array<std::uint8_t, 11> storage{};
+        storage.fill(0xa5);
+        auto window = std::span{storage}.subspan(1, 9);
+        check(window);
+        CHECK_EQ(storage.front(), 0xa5);
+        CHECK_EQ(storage.back(), 0xa5);
+    }
+
+    TEST_CASE("converted typed arrays reject short spans before writing any payload bytes") {
+        const std::array<std::uint16_t, 2> values{0x1234, 0x5678};
+        std::array<std::byte, 7>           storage{};
+        storage.fill(std::byte{0xa5});
+        auto output = std::span{storage}.first<6>();
+
+        const auto result = ct::make_encoder<ct::codec::typed_array>(output)(ta::typed_array_ref<std::uint16_t, order>{values});
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), ct::status_code::error);
+        CHECK_EQ(to_hex(storage), order == ta::typed_array_byte_order::big ? "d84144a5a5a5a5" : "d84544a5a5a5a5");
+    }
+
+    TEST_CASE("empty converted typed arrays fit when the header fills the buffer") {
+        std::array<std::byte, 3>                        output{};
+        const ta::typed_array_ref<std::uint16_t, order> empty{std::span<const std::uint16_t>{}};
+        REQUIRE(ct::make_encoder<ct::codec::typed_array>(output)(empty));
+        CHECK_EQ(to_hex(output), order == ta::typed_array_byte_order::big ? "d84140" : "d84540");
+    }
+
     TEST_CASE_TEMPLATE("generated payloads append when output resize is unusable", Output, narrow_output, ambiguous_output,
                        rvalue_ambiguous_output) {
         const auto values = fixture();

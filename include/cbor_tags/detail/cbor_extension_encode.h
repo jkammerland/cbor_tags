@@ -69,7 +69,13 @@ concept DirectResizableByteOutputBuffer = std::ranges::contiguous_range<T> && re
 template <typename Encoder, typename Fill>
 constexpr void append_extension_generated_bytes(Encoder &enc, std::size_t byte_count, Fill &&fill) {
     using output_buffer_type = std::remove_reference_t<decltype(enc.data_)>;
-    if constexpr (DirectResizableByteOutputBuffer<output_buffer_type>) {
+    if constexpr (IsFixedArray<output_buffer_type>) {
+        // The headers are already written. Check the entire payload before exposing the remaining storage.
+        enc.appender_.ensure_capacity(enc.data_, byte_count);
+        auto payload = std::as_writable_bytes(std::span{enc.data_}).subspan(enc.appender_.head_, byte_count);
+        std::forward<Fill>(fill)(payload);
+        enc.appender_.head_ += byte_count;
+    } else if constexpr (DirectResizableByteOutputBuffer<output_buffer_type>) {
         const auto start = static_cast<std::size_t>(enc.data_.size());
         if (byte_count > (std::numeric_limits<std::size_t>::max)() - start) {
             throw std::length_error("CBOR extension payload exceeds output buffer limits");

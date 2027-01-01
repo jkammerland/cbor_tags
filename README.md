@@ -5,9 +5,11 @@
 [![Windows CI](https://github.com/jkammerland/cbor_tags/actions/workflows/windows.yml/badge.svg)](https://github.com/jkammerland/cbor_tags/actions/workflows/windows.yml)
 [![Quality CI](https://github.com/jkammerland/cbor_tags/actions/workflows/quality.yml/badge.svg)](https://github.com/jkammerland/cbor_tags/actions/workflows/quality.yml)
 
-Encode C++ values as [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html) and decode them into your own types. The C++20 core needs no external libraries.
+Encode C++ values as [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html) and decode them into your own types.
+You can build a data path with no heap allocations using fixed buffers, your own [allocators](doc/decoder_resource_limits.md#bounded-pmr-example) and data layouts, and [borrowed views](doc/experimental_ranges.md#borrowed-decode-views) into the input.
+The C++20 core and the full [C++26 STL-only build](#c26-stl-only) need no external libraries.
 
-[Build with CMake](#install-and-link) · [Examples](examples/README.md) · [Documentation](#-documentation) · [Requirements](#-requirements)
+[Introduction](#introduction) · [Build with CMake](#install-and-link) · [Examples](examples/README.md) · [Documentation](#-documentation) · [Requirements](#-requirements)
 
 ## 🔧 Quick Start
 
@@ -128,6 +130,24 @@ value can follow, [read the first value and its length](doc/options.md#reading-c
 | Validate one item | [`validate_item`](doc/traversal.md) checks CBOR structure and UTF-8. |
 | Process chunks | [Resumable codecs](doc/resumable.md) continue as input or output space becomes available. |
 | Extend the codec | [Custom codecs](doc/codec_extensions.md) define how an application type maps to CBOR. |
+
+## Introduction
+
+This is a library for encoding and decoding Concise Binary Object Representation (CBOR) data. CBOR is a data format designed for small encoded sizes and extensibility without version negotiation. As an information model, CBOR is a superset of JSON, supporting additional data types and custom type definitions via tags 🏷️. Some good examples of different binary formats can be found here [rfc8949-name-conciseness-on-the-wire](https://www.rfc-editor.org/rfc/rfc8949.html#name-conciseness-on-the-wire). Also obligatory [xkcd/927](https://xkcd.com/927/).
+
+The primary advantage of using this library is the ability to define your own data structures and encode/decode them in a way that is both efficient and easy to distribute. All another party needs is to know the tag number and the Concise Data Definition of the object. If using this library on both ends, just the struct definition is enough to encode/decode the data.
+
+See standard specifications for more information:
+
+- CDDL [RFC8610](https://datatracker.ietf.org/doc/html/rfc8610) (Concise Data Definition Language)
+- CBOR [RFC8949](https://datatracker.ietf.org/doc/html/rfc8949) (Concise Binary Object Representation)
+- CBOR Typed Arrays [RFC8746](https://datatracker.ietf.org/doc/html/rfc8746)
+- [experimental] [CBOR Web Token support](doc/experimental_cwt.md)
+
+See [CBOR Conformance](doc/conformance.md) for the library's interoperability
+profile, intentional permissive behavior, and validation boundaries.
+
+The library design is inspired by [zpp_bits](https://github.com/eyalz800/zpp_bits) and [bitsery](https://github.com/fraillt/bitsery), but uses the CBOR standard as binary format instead of a custom one. It also provides intuitive error handling and gives full control over memory layouts and buffer management. By supporting all standard containers and abstractions, the API for handling the data before/after encoding/decoding should be familiar without requiring detailed knowledge of the CBOR format.
 
 ## C++ types and CBOR
 
@@ -1020,6 +1040,9 @@ pattern.
 | C++23 | `CBOR_TAGS_USE_STD_EXPECTED=ON` | fmt 11.0.2+, nameof 0.10.4+ |
 | C++26 STL-only | `CBOR_TAGS_STL_ONLY=ON` | None |
 
+Enabling the optional [OpenSSL backend for CWT](doc/cwt_openssl.md#build-and-package)
+adds OpenSSL Crypto to the full package's dependencies, even in STL-only mode.
+
 The built-in expected header also works independently of the codec. See
 [Expected](doc/expected.md) for its C++23 API, examples, and backend selection.
 
@@ -1121,16 +1144,19 @@ cmake -B build \
   -DCBOR_TAGS_USE_STD_EXPECTED=ON
 ```
 
-For the full API without third-party dependencies, use the C++26 STL-only preset.
+### C++26 STL-only
+
+The full library includes named maps, diagnostic output and CDDL generation.
+This mode requires [C++26 static reflection](#-requirements). The preset
+builds tests by default. Disable them to install offline.
 
 ```bash
-cmake --preset=release-cxx26-stl-only
+cmake --preset=release-cxx26-stl-only \
+  -DCBOR_TAGS_BUILD_TESTS=OFF \
+  -DCBOR_TAGS_OFFLINE=ON
 cmake --build --preset=release-cxx26-stl-only
-cmake --install build/release-cxx26-stl-only
+cmake --install build/release-cxx26-stl-only --prefix "$HOME/.local"
 ```
-
-This mode requires a compiler with C++26 static reflection support. The current
-CI path uses GCC on Fedora with `-std=gnu++26 -freflection`.
 
 ### Package managers
 
