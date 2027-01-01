@@ -5,8 +5,17 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace {
+
+// A type name alone does not provide named member reflection.
+static_assert(std::is_same_v<decltype(CBOR_TAGS_HAS_NAMED_REFLECTION), int>);
+#if CBOR_TAGS_HAS_STD_REFLECTION || CBOR_TAGS_HAS_BOOST_PFR_NAMES
+static_assert(CBOR_TAGS_HAS_NAMED_REFLECTION == 1);
+#else
+static_assert(CBOR_TAGS_HAS_NAMED_REFLECTION == 0);
+#endif
 
 struct TypeNameBackendRegression {
     int value{};
