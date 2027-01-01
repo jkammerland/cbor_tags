@@ -40,7 +40,6 @@ int main() {
     assert(samples.size() == 1);
     assert(samples[0] == 0.5F);
 
-    // The rest of the bytes finish it
     input.push_back(bytes.subspan(9));
     const auto final_state = operation.resume();
     assert(final_state == ct::resume_state::done);
@@ -83,8 +82,8 @@ int main() {
         assert(viewing.result());
     }
 
-    // The view points into 'received', not into the operation. So it outlives the operation, and
-    // still works after 'received' reallocates
+    // The view tracks offsets through view_decoder. Keep the decoder and received alive.
+    // Reallocation preserves those offsets after the operation ends.
     received.reserve(received.capacity() * 2);
     assert(view.size() == sent.size());
     assert(std::ranges::equal(view.values(), sent));

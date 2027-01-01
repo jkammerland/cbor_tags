@@ -47,7 +47,6 @@ int main() {
     auto text_header_bytes = segments[0].bytes();
     auto byte_header_bytes = segments[2].bytes();
 
-    // Declare receivers for the text and byte-string headers.
     as_text_any text_header;
     as_bstr_any byte_header;
 
@@ -58,7 +57,6 @@ int main() {
         return 1;
     }
 
-    // Check both header types and their declared lengths.
     if (text_header.indefinite || text_header.size != text.size() || byte_header.indefinite ||
         byte_header.size != payload.size()) {
         return 2;

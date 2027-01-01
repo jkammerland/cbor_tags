@@ -281,8 +281,10 @@ not shared identity: encoding the same pointer twice produces two complete
 items and decoding produces two objects. An application that needs both
 derived-type selection and tags 28/29 must implement those rules together.
 
-The encoder and decoder each keep one reference table. That table belongs to
-the codec object and remains across calls:
+### Reference scope
+
+With `codec::shared_ptr`, the encoder and decoder each retain a reference
+table across calls.
 
 ```cpp
 if (!enc(value)) return 1;  // #6.28(42)
@@ -293,9 +295,8 @@ enc.reset_shared_ptr_scope();
 if (!enc(value)) return 1;  // #6.28(99), first value in a new table
 ```
 
-The decoder must receive matching segments in the same order and retain its
-table for the same period. Call `reset_shared_ptr_scope()` at the logical
-namespace boundary.
+Decode the items in the same order. Call `reset_shared_ptr_scope()` on
+both sides at the same point in the sequence.
 
 The lookup key is the exact pointer type plus `pointer.get()`:
 
@@ -318,8 +319,8 @@ shared_ptr_encode_scope table;
 table.reserve(64);
 
 enc.set_shared_ptr_scope(table);
-if (!enc(first_segment)) return 1;
-if (!enc(second_segment)) return 1;
+if (!enc(first_value)) return 1;
+if (!enc(second_value)) return 1;
 
 table.reset();
 ```
@@ -419,23 +420,22 @@ For major type 7, exact alternatives such as `bool`, `nullptr_t`, and
 pointer-null are selected before the `simple` catch-all, regardless of variant
 order.
 
-An ordinary `std::optional` cannot contain a smart pointer directly or through
-an untagged one-member group. Both empty states encode as CBOR `null`. A named-map
-field can still distinguish an omitted optional field from a present field
-whose pointer value is `null`.
+An ordinary optional cannot contain a smart pointer directly or through
+an untagged one-member group. Both empty states encode as CBOR null.
+The [address book example](cxx26_named_maps.md#missing-key) uses a named
+map to distinguish an omitted nickname from an explicit request to clear it.
 
 Cycles are rejected. A tag 29 reference may only target a completed tag 28
 entry. The codec does not prewalk the graph and does not roll back after a
 failure.
 
-Ordinary decoding is terminal as elsewhere in the library. If a pointee decode
-returns `incomplete`, the allocated pointer and decoded prefix remain in the
-destination, and the scope remains in its terminal failed state. Reset or
-discard both before reuse.
+A failed ordinary decode is terminal for that decoder. If the input ends
+during a pointee decode, `status_code::incomplete` leaves the allocated
+pointer and decoded prefix in the destination. Reset or discard the
+destination and any shared reference table before using a new decoder.
 
-Input ownership, framing, admission limits, and truthful C++ range semantics
-remain the caller's responsibility. The decoder parses the requested CBOR
-segment once and returns `incomplete` if that segment ends early.
+The caller owns the input, framing, admission limits and C++ range
+guarantees. See the [decoder contract](decoder_resource_limits.md#decoder-contract).
 
 ## CDDL
 

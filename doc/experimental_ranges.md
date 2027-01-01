@@ -4,26 +4,8 @@
 > EXPERIMENTAL. These APIs are still a WIP. Names and exact borrowing behavior may
 > change before they are treated as stable API.
 
-This page covers a few related APIs that are easy to confuse:
-
-- range wrappers for encoding existing C++ ranges,
-- borrowed views for decoding without copying payload bytes,
-- encoded CBOR views for forwarding already-encoded items,
-- lazy tag scanning,
-- segmented output for avoiding large payload copies.
-
-They are related because they all help avoid unnecessary temporary containers or
-copies. They are not one feature.
-
-For small, compiled programs with CDDL and executable checks, start with the
-[numbered experimental examples](../examples/README.md#learning-order).
-They introduce range encoding, borrowed decode views, segmented output and encoded-view
-forwarding separately.
-
-Use normal containers for ordinary array, map and string encoding. Range
-wrappers choose the CBOR type for an existing C++ range.
-
-The examples assume:
+See the [compiled examples](../examples/README.md#learning-order) for
+range encoding, borrowed views, segmented output and item forwarding.
 
 ```cpp
 #include <cbor_tags/cbor_decoder.h>
@@ -38,51 +20,33 @@ using namespace cbor::tags;
 
 ## Range Wrappers Encode Now
 
-A range wrapper is an instruction to the encoder. It is not a CBOR buffer, and
-it is not a lazy encoded object.
-
-When you pass a wrapper to the encoder, the encoder immediately iterates the C++
-range and writes CBOR bytes to the output buffer.
-
 ```cpp
 std::vector<std::byte> out;
 auto enc = make_encoder(out);
 
 std::vector<int> values{1, 2, 3};
 
-if (!enc(as_array_range(values))) return 1; // writes 83 01 02 03 into out here
+if (!enc(as_array_range(values))) return 1; // 83 01 02 03
 ```
 
-The wrapper exists because some ranges are ambiguous:
+The wrapper selects the CBOR type. The encoder reads the range and
+writes the bytes when called.
 
 ```cpp
 std::vector<std::pair<int, int>> pairs{{1, 10}, {2, 20}};
 
 if (!enc(as_array_range(pairs))) return 1; // array containing pair-like values
 if (!enc(as_map_range(pairs))) return 1;   // map: 1 => 10, 2 => 20
-```
 
-Byte ranges have the same problem:
-
-```cpp
 std::vector<unsigned char> payload{1, 2, 3};
 
 if (!enc(as_array_range(payload))) return 1; // array of integer values
 if (!enc(as_bstr_range(payload))) return 1;  // CBOR byte string
 ```
 
-So the wrappers make the CBOR major type explicit:
-
-- `as_array_range(r)` means encode `r` as a CBOR array.
-- `as_map_range(r)` means encode a range of pairs as a CBOR map.
-- `as_tstr_range(r)` means encode a character range as a CBOR text string.
-- `as_bstr_range(r)` means encode a byte-like range as a CBOR byte string.
+For a character range, `as_tstr_range` selects a CBOR text string.
 
 ## Use Case: Avoid A Temporary Container
-
-The common use case is a C++ view or generated range. Without a wrapper, you
-would have to build a temporary `std::vector`, `std::map`, or `std::string`
-first.
 
 ```cpp
 std::vector<int> values{1, 2, 3, 4, 5, 6};
@@ -269,12 +233,6 @@ if (!enc(wrapped)) return 1;
 
 ## Borrowed Decode Views
 
-Borrowed decode views are a different feature from range wrappers.
-
-A borrowed decode view means: decode the CBOR string header and payload
-boundaries, but return a view that points into the input buffer instead of
-copying the payload into a new `std::string` or `std::vector`.
-
 ```cpp
 std::vector<std::byte> data;
 auto enc = make_encoder(data);
@@ -285,8 +243,8 @@ std::string_view text;
 if (!dec(text)) return 1;
 ```
 
-`text` points into `data`. Keep `data` alive and do not invalidate it while
-using `text`.
+The decoder consumes the header and payload. `text` borrows only the
+payload. Keep `data` alive and unchanged while using `text`.
 
 Use `std::span<const std::byte>` for a contiguous borrowed byte-string payload:
 
@@ -327,15 +285,6 @@ Resumable decoders provide the same aliases; see
 
 ## Encoded Item Views
 
-A successfully decoded encoded item view refers to one complete CBOR item,
-including its header. Array and map views additionally require the corresponding
-outer container type. Decoding these views performs a structural scan using the
-library's permissive syntax profile; it does not validate UTF-8 or strict
-extended-simple-value rules.
-
-Use them when you want to copy, forward, or embed a complete CBOR item without
-decoding it into a C++ value and encoding it again.
-
 ```cpp
 std::vector<std::byte> data;
 auto enc = make_encoder(data);
@@ -350,8 +299,11 @@ auto out = make_encoder(forwarded);
 if (!out(encoded)) return 1; // re-emits the same encoded array bytes
 ```
 
-The encoded view borrows from the decoder input. For contiguous input, `encoded.span()`
-is available. For all supported input buffers, `encoded.bytes()` can be iterated.
+Decoding an encoded item view scans and borrows one complete item,
+including its header. Array and map views also check the outer type.
+The scan accepts invalid UTF-8 and [extended simple values](conformance.md#extended-simple-values).
+Keep the input alive and unchanged. Iterate `encoded.bytes()` for any
+supported input or use `encoded.span()` for contiguous input.
 
 Constructing an encoded item, array, or map view directly from a byte range is
 unchecked. Supply a complete item of the stated kind and keep the borrowed
@@ -363,9 +315,9 @@ forwarding of raw references.
 ## Consumed Byte Views
 
 `consumed_bytes_decoder_options` returns an `encoded_byte_view_for<InputBuffer>`
-covering exactly the bytes consumed by a successful typed decode call. Variadic
-calls can consume several items, header-only calls can consume an incomplete
-item prefix, and a call that consumes nothing returns an empty range. This
+covering exactly the bytes consumed by a successful typed decode call.
+For example, `as_array_any` consumes just the array header, `std::tuple<>`
+consumes nothing, and a variadic call can consume several items. This
 option does not scan for an item boundary or validate trailing input.
 
 Iterate the returned byte view directly with `*result`; use `result->span()`
@@ -425,15 +377,6 @@ the original buffer is contiguous.
 
 ## Segmented Output
 
-Normal encoder output is one byte container, such as `std::vector<std::byte>`.
-
-`byte_segments` is different. It stores output as a list of byte segments. Small
-headers are owned by the segment container. Large payload spans can be borrowed
-instead of copied.
-
-This is useful when a large byte payload already exists and you do not want to
-copy it into one contiguous output buffer just to write it somewhere else.
-
 ```cpp
 std::array<std::byte, 4> payload{
     std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{0x04}
@@ -448,7 +391,9 @@ for (const auto& segment : segments) {
 auto contiguous = flatten_segments(segments); // copies all segment bytes
 ```
 
-You can also use segments as the encoder output backend:
+`byte_segments` stores the encoded bytes in pieces. Here it owns the byte
+string header and borrows the payload. Segment boundaries need not match
+item boundaries. You can also pass `byte_segments` to `make_encoder`.
 
 ```cpp
 byte_segments segments;

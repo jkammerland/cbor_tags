@@ -449,7 +449,7 @@ TEST_SUITE("cbor_wire/custom_class_tags") {
         REQUIRE(make_encoder(bytes)(source));
         REQUIRE(bytes == to_bytes("c709"));
 
-        const auto item = decode_exact<std::pair<static_tag<7>, int>>(bytes);
+        const auto item = decode_from<std::pair<static_tag<7>, int>>(bytes);
         REQUIRE(item);
         CHECK_EQ(item->second, 9);
 

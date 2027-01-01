@@ -13,7 +13,6 @@ int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
     std::vector<std::byte> buffer;
 
-    // Define the elements of a definite array.
     std::vector<int> source{1, 2, 3};
 
     // Encode the array with its element count in the header.
@@ -22,7 +21,6 @@ int main() {
         return 1;
     }
 
-    // Declare separate receivers for the header and elements.
     as_array_any header;
     std::vector<int> received;
 
@@ -37,7 +35,6 @@ int main() {
         return 2;
     }
 
-    // Read each declared element individually.
     for (std::size_t index = 0; index < header.size; ++index) {
         int value{};
         if (!decoder(value)) {
@@ -46,7 +43,6 @@ int main() {
         received.push_back(value);
     }
 
-    // Check the reconstructed array and complete consumption.
     if (received != source || decoder.tell() != buffer.end()) {
         return 2;
     }

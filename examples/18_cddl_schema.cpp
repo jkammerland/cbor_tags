@@ -14,7 +14,6 @@ struct Record {
 record = [int, tstr]
 */
 int main() {
-    // Hold the generated schema text.
     std::string schema;
 
     // Generate a schema for the same struct shape introduced earlier.
@@ -26,7 +25,6 @@ int main() {
         return 2;
     }
 
-    // Print the generated schema for the reader.
     std::cout << schema << '\n';
     return 0;
 }

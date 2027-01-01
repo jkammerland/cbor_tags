@@ -19,9 +19,10 @@ TEST_SUITE("roundtrip/cwt") {
             .payload          = payload,
             .signature        = {},
         };
-        auto encoded = encode_to_bytes(source);
-        REQUIRE(encoded);
-        REQUIRE(make_decoder<codec::cwt>(*encoded)(decoded));
+
+        std::vector<std::byte> encoded;
+        REQUIRE(make_encoder<codec::cwt>(encoded)(source));
+        REQUIRE(make_decoder<codec::cwt>(encoded)(decoded));
 
         CHECK(decoded.protected_header.empty());
         CHECK(decoded.unprotected.empty());

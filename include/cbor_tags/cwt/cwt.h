@@ -5,6 +5,9 @@
 #include "cbor_tags/codec/cwt.h"
 #include "cbor_tags/cwt/detail/signature_input.h"
 
+#include <utility>
+#include <vector>
+
 namespace cbor::tags::cwt {
 
 // The application must authenticate the algorithm choice outside the COSE message.
@@ -25,18 +28,7 @@ inline expected<void, status_code> validate_verification_algorithm(const std::op
     }
     return {};
 }
-
-template <template <typename> typename Codec> inline constexpr bool is_cwt_codec             = false;
-template <> inline constexpr bool                                   is_cwt_codec<codec::cwt> = true;
 } // namespace detail
-
-// Argument-dependent lookup finds both helpers for CWT models. Supply the codec
-// only when the caller has not already selected it on the generic helper.
-template <template <typename> typename... Codecs, typename T, IsOptions Options = default_options>
-    requires(!detail::is_cwt_codec<Codecs> && ...)
-[[nodiscard]] inline expected<std::vector<std::byte>, status_code> encode_to_bytes(T &&value, const Options &options = {}) noexcept {
-    return tags::encode_to_bytes<codec::cwt, Codecs...>(std::forward<T>(value), options);
-}
 
 template <template <typename> typename... Codecs, bool Borrowed, class Extra>
 [[nodiscard]] inline expected<std::vector<std::byte>, status_code>
@@ -44,12 +36,18 @@ encode_protected_header(const basic_header_map<Borrowed, Extra> &header) {
     if (detail::validate_protected_placement(header) != status_code::success) {
         return unexpected<status_code>{status_code::error};
     }
-    // No selected field is the zero-length bstr, which RFC 9052 section 3 asks
-    // senders for. An application header has its own fields to look at
+
+    // RFC 9052 section 3 recommends a zero-length bstr when no header fields are selected.
     if (header.empty() || (!std::same_as<Extra, std::monostate> && detail::selected_header_labels(header).empty())) {
         return std::vector<std::byte>{};
     }
-    return encode_to_bytes<Codecs...>(header);
+
+    std::vector<std::byte> bytes;
+    const auto             written = tags::encode_to<codec::cwt, Codecs...>(bytes, header);
+    if (!written) {
+        return unexpected<status_code>{written.error()};
+    }
+    return bytes;
 }
 
 // A borrowed destination keeps references into the caller's named input buffer.

@@ -103,7 +103,6 @@ int main() {
         return 1;
     }
 
-    // Write the tags and signed message into the token buffer.
     auto token_encoder = make_encoder<codec::cwt>(token_buffer);
     if (!token_encoder(cwt::as_cwt(cwt::as_cose_sign1(*message)))) {
         return 1;
@@ -114,7 +113,6 @@ int main() {
     auto signed_token = make_tag_pair(cwt::cose_sign1_tag{}, received);
     auto token = make_tag_pair(cwt::cwt_tag{}, signed_token);
 
-    // Decode one complete token, copying its headers, payload and signature from the buffer.
     auto token_decoder = make_decoder<codec::cwt>(token_buffer);
     if (!token_decoder(token) || token_decoder.tell() != token_buffer.end()) {
         return 2;
@@ -134,10 +132,9 @@ int main() {
         return 2;
     }
 
-    // Store the decoded claims in a claims_set that owns its strings.
+    // The receiver owns the strings decoded from the verified claims map.
     cwt::claims_set claims;
 
-    // After verification, decode the claims and copy their strings from the message payload.
     auto claims_decoder = make_decoder<codec::cwt>(*received.payload);
     if (!claims_decoder(claims) || claims_decoder.tell() != received.payload->end()) {
         return 2;

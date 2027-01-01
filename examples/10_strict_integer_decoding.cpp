@@ -17,7 +17,6 @@ int main() {
     // Define an unsigned integer that exceeds the receiver's range.
     std::uint64_t source = std::uint64_t{1} << 32;
 
-    // Encode the unsigned integer.
     auto encoder = make_encoder(buffer);
     if (!encoder(source)) {
         return 1;

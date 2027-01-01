@@ -1,0 +1,4 @@
+interface:
+  display_name: "CBOR Tags API Design"
+  short_description: "Design codecs and examples around caller buffers"
+  default_prompt: "Use $cbor-tags-api to design this change using the existing encoder and decoder."

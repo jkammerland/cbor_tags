@@ -1,4 +1,5 @@
 #include "cwt_openssl_test_support.h"
+#include "require_optional.h"
 #include "test_util.h"
 
 #if CBOR_TAGS_TEST_HAS_CWT_OPENSSL
@@ -40,9 +41,9 @@ TEST_SUITE("cbor_wire/cwt") {
             CHECK(decoder.tell() == wire.end());
             CHECK(verify_sign1<openssl_es256_verifier>(*key, message));
 
-            REQUIRE(message.payload);
+            auto      &payload = require_optional(message.payload);
             claims_set claims;
-            auto       claims_decoder = make_decoder<codec::cwt>(*message.payload);
+            auto       claims_decoder = make_decoder<codec::cwt>(payload);
             auto       claims_result  = claims_decoder(claims);
             REQUIRE(claims_result);
             CHECK(claims.issuer == "coap://as.example.com");
@@ -50,7 +51,7 @@ TEST_SUITE("cbor_wire/cwt") {
             CHECK(claims.expiration == numeric_date{std::int64_t{1444064944}});
 
             // One bit of the payload and the signature is no longer for it
-            message.payload->at(10) ^= std::byte{1};
+            payload.at(10) ^= std::byte{1};
             CHECK_FALSE(verify_sign1<openssl_es256_verifier>(*key, message));
         }
 
@@ -72,8 +73,9 @@ TEST_SUITE("cbor_wire/cwt") {
             CHECK(verify_sign1<openssl_es256_verifier>(*key, message));
 
             // "This is the content." with its first letter changed
-            REQUIRE(message.payload);
-            message.payload->front() ^= std::byte{1};
+            auto &payload = require_optional(message.payload);
+            REQUIRE_FALSE(payload.empty());
+            payload.front() ^= std::byte{1};
             CHECK_FALSE(verify_sign1<openssl_es256_verifier>(*key, message));
         }
 
@@ -95,8 +97,9 @@ TEST_SUITE("cbor_wire/cwt") {
             REQUIRE(message.signatures.size() == 1);
             CHECK(verify_sign<openssl_es256_verifier>(*key, message));
 
-            REQUIRE(message.payload);
-            message.payload->front() ^= std::byte{1};
+            auto &payload = require_optional(message.payload);
+            REQUIRE_FALSE(payload.empty());
+            payload.front() ^= std::byte{1};
             CHECK_FALSE(verify_sign<openssl_es256_verifier>(*key, message));
         }
     }
@@ -110,13 +113,15 @@ TEST_SUITE("cbor_wire/cwt") {
         CHECK(source->protected_header == expected_header);
         const auto before = make_sign1_tbs(*source);
         REQUIRE(before);
-        auto encoded = encode_to_bytes(*source);
-        REQUIRE(encoded);
-        REQUIRE(encoded->front() == std::byte{0x84});
-        encoded->front() = std::byte{0x9f};
-        encoded->push_back(std::byte{0xff});
+
+        std::vector<std::byte> encoded;
+        REQUIRE(make_encoder<codec::cwt>(encoded)(*source));
+        REQUIRE_FALSE(encoded.empty());
+        REQUIRE(encoded.front() == std::byte{0x84});
+        encoded.front() = std::byte{0x9f};
+        encoded.push_back(std::byte{0xff});
         cose_sign1 decoded;
-        REQUIRE(make_decoder<codec::cwt>(*encoded)(decoded));
+        REQUIRE(make_decoder<codec::cwt>(encoded)(decoded));
         CHECK(decoded.payload == source->payload);
         CHECK(decoded.signature == source->signature);
         const auto after = make_sign1_tbs(decoded);

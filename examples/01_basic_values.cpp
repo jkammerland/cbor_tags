@@ -14,7 +14,6 @@ int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
     std::vector<std::byte> buffer;
 
-    // Prepare five values with different CBOR types.
     int number = 42;
     std::string text = "Hello, World!";
     bool enabled = true;
@@ -27,7 +26,6 @@ int main() {
         return 1;
     }
 
-    // Declare a receiver for each encoded value.
     int decoded_number{};
     std::string decoded_text;
     bool decoded_enabled{};
@@ -41,7 +39,7 @@ int main() {
         return 1;
     }
 
-    // Check the values and that all five items were consumed.
+    // A successful decode can leave trailing items. Check that the input is exhausted.
     if (decoded_number != number || decoded_text != text || decoded_enabled != enabled ||
         decoded_measurement != measurement || decoded_bytes != bytes ||
         decoder.tell() != buffer.end()) {

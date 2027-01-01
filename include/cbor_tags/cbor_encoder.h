@@ -53,6 +53,8 @@ struct encoder_range_types<Buffer> {
     using subrange      = std::ranges::subrange<iterator_type>;
 };
 
+struct message_encoder_access;
+
 } // namespace detail
 
 /**
@@ -93,10 +95,18 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
      * `status_code::error`. Discard the encoder after a failure. The buffer may hold a partially written value.
      */
     template <typename... T> [[nodiscard]] expected_type operator()(T &&...args) noexcept {
+        return encode_values<expected_type>(std::forward<T>(args)...);
+    }
+
+  private:
+    friend struct detail::message_encoder_access;
+
+    // Only the outer call changes its result. Customizations keep the configured
+    // encoder type and can grant access to this encoder alone.
+    template <typename Result, typename... T> [[nodiscard]] Result encode_values(T &&...args) noexcept {
         try {
-            // Each public call measures its own complete write, including nested customizations.
             [[maybe_unused]] const auto start_offset = [&] {
-                if constexpr (detail::returns_byte_count_v<expected_type>) {
+                if constexpr (detail::returns_byte_count_v<Result>) {
                     return current_offset();
                 } else {
                     return std::size_t{};
@@ -105,16 +115,17 @@ struct encoder : Encoders<encoder<OutputBuffer, Options, Encoders...>>... {
 
             (encode(std::forward<T>(args)), ...);
 
-            if constexpr (detail::returns_byte_count_v<expected_type>) {
-                return detail::make_byte_count_result<expected_type>(current_offset() - start_offset);
+            if constexpr (detail::returns_byte_count_v<Result>) {
+                return detail::make_byte_count_result<Result>(current_offset() - start_offset);
             } else {
-                return expected_type{};
+                return Result{};
             }
         } catch (const detail::encode_status_exception &e) { return unexpected<status_code>(e.status); } catch (const std::bad_alloc &) {
             return unexpected<status_code>(status_code::out_of_memory);
         } catch (...) { return unexpected<status_code>(status_code::error); }
     }
 
+  public:
     /** Writes a CBOR argument. Pass the major type in the high three bits of `majorType` with the remaining bits clear. */
 #if defined(__GNUC__) || defined(__clang__)
     // Inlining preserves the constant major type inside element loops.

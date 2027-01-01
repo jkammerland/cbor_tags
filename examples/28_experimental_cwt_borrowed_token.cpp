@@ -56,7 +56,6 @@ int main() {
     byte_segments outgoing;
     std::vector<std::byte> received_buffer;
 
-    // Define the claims that the receiver's policy will require.
     cwt::claims_set source{
         .issuer = "coap://as.example.com",
         .subject = "alice",
@@ -130,7 +129,6 @@ int main() {
     auto signed_token = make_tag_pair(cwt::cose_sign1_tag{}, received);
     auto token = make_tag_pair(cwt::cwt_tag{}, signed_token);
 
-    // Decode one complete token without copying its payload or signature.
     auto token_decoder = make_decoder<codec::cwt>(received_buffer);
     if (!token_decoder(token) || token_decoder.tell() != received_buffer.end()) {
         return 2;

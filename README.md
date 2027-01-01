@@ -5,158 +5,139 @@
 [![Windows CI](https://github.com/jkammerland/cbor_tags/actions/workflows/windows.yml/badge.svg)](https://github.com/jkammerland/cbor_tags/actions/workflows/windows.yml)
 [![Quality CI](https://github.com/jkammerland/cbor_tags/actions/workflows/quality.yml/badge.svg)](https://github.com/jkammerland/cbor_tags/actions/workflows/quality.yml)
 
-This is a library for encoding and decoding Concise Binary Object Representation (CBOR) data. CBOR is a data format designed for small encoded sizes and extensibility without version negotiation. As an information model, CBOR is a superset of JSON, supporting additional data types and custom type definitions via tags 🏷️. Some good examples of different binary formats can be found here [rfc8949-name-conciseness-on-the-wire](https://www.rfc-editor.org/rfc/rfc8949.html#name-conciseness-on-the-wire). Also obligatory [xkcd/927](https://xkcd.com/927/). 
+Encode C++ values as [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html) and decode them into your own types. The C++20 core needs no external libraries.
 
-The primary advantage of using this library is the ability to define your own data structures and encode/decode them in a way that is both efficient and easy to distribute. All another party needs is to know the tag number and the Concise Data Definition of the object. If using this library on both ends, just the struct definition is enough to encode/decode the data.
-
-See standard specifications for more information:
-
-- CDDL [RFC8610](https://datatracker.ietf.org/doc/html/rfc8610) (Concise Data Definition Language)
-- CBOR [RFC8949](https://datatracker.ietf.org/doc/html/rfc8949) (Concise Binary Object Representation)
-- CBOR Typed Arrays [RFC8746](https://datatracker.ietf.org/doc/html/rfc8746)
-- [experimental] [CBOR Web Token support](doc/experimental_cwt.md)
-
-See [CBOR Conformance](doc/conformance.md) for the library's interoperability
-profile, intentional permissive behavior, and validation boundaries.
-
-The library design is inspired by [zpp_bits](https://github.com/eyalz800/zpp_bits) and [bitsery](https://github.com/fraillt/bitsery), but uses the CBOR standard as binary format instead of a custom one. It also provides intuitive error handling and gives full control over memory layouts and buffer management. By supporting all standard containers and abstractions, the API for handling the data before/after encoding/decoding should be familiar without requiring detailed knowledge of the CBOR format.
-
-
-# Index
-
-- [🎯 Key Features](#-key-features)
-- [🔧 Quick Start](#-quick-start)
-  - [Install and link](#install-and-link)
-  - [Tagged record round trip](#tagged-record-round-trip)
-  - [Contracts at a glance](#contracts-at-a-glance)
-  - [Advanced Type Support](#advanced-type-support)
-  - [Version Handling with Variants](#version-handling-with-variants)
-  - [Manual Tag Parsing](#manual-tag-parsing)
-  - [Private class members or explicit overloading](#private-class-members-or-explicit-overloading)
-- [🎨 Custom Tag Handling](#-custom-tag-handling)
-- [🔄 Automatic Reflection](#-automatic-reflection)
-- [🏷️ Annotating buffers and Diagnostic notation](#️-annotating-cbor-buffers)
-- [🤝 CDDL Schema Generation](#-cddl-schema-generation)
-- [Smart Pointer Codecs](#smart-pointer-codecs)
-- [✅ Requirements](#-requirements)
-- [📦 Installation](#-installation)
-  - [Release Artifacts](#release-artifacts)
-  - [Install a CMake Package](#install-a-cmake-package)
-- [💡 CMake Integration](#-cmake-integration)
-- [Project Status](#project-status)
-- [CWT and COSE extensions](#cwt-and-cose-extensions)
-- [📚 Documentation](#-documentation)
-  - [IANA Tag Registry](#iana-tag-registry)
-- [ Testing Performance and Benchmarks](#testing-performance-and-benchmarks)
-- [Resumable codecs](#resumable-codecs)
-- [📄 License](#-license)
-
-
----
-
-## 🎯 Key Features
-
-- Support for both contiguous and non-contiguous buffers.
-- Buffer-backed decode views (zero-copy) for contiguous and non-contiguous inputs.
-- Flexible tag handling for structs and tuples, can be completely non-invasive on your code.
-- Support for many (almost arbitrary) containers and nesting.
-- noexcept API (encode/decode), with status return values using the built-in C++20 `expected<void, status_code>` by default or `std::expected<void, status_code>` with C++23 opt-in.
-- Opt-in [RFC 8746 typed-array](doc/rfc8746_typed_arrays.md) codec for homogeneous numeric payloads.
-- CDDL support for schema and custom data definitions.
-- C++26 STL-only mode provides the complete feature set with no third-party consumer dependencies.
+[Build with CMake](#install-and-link) · [Examples](examples/README.md) · [Documentation](#-documentation) · [Requirements](#-requirements)
 
 ## 🔧 Quick Start
-Work through the [numbered examples](examples/README.md) for a gradual introduction to values, receiver layouts, containers and codecs.
 
-### Install and link
-
-Use the source tree containing this README for the quick start.
-[Install the full CMake package](#install-a-cmake-package), then save this
-`CMakeLists.txt` beside `main.cpp`.
-
-```cmake
-cmake_minimum_required(VERSION 3.25)
-project(cbor_message LANGUAGES CXX)
-find_package(cbor_tags CONFIG REQUIRED)
-add_executable(cbor_message main.cpp)
-target_compile_features(cbor_message PRIVATE cxx_std_20)
-target_link_libraries(cbor_message PRIVATE cbor::tags)
-```
-
-After saving both files, configure with
-`cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/install` and build with
-`cmake --build build`. The [FetchContent project](#-installation) builds
-the same `main.cpp` directly against the source tree.
-
-### Tagged record round trip
-
-Save the following program as `main.cpp`. It encodes a tagged record as
-one CBOR item and checks that decoding recovers the original message.
+`main.cpp`
 
 ```cpp
-#include <cbor_tags/cbor_message.h>
-#include <cassert>
+#include <cbor_tags/cbor_decoder.h>
+#include <cbor_tags/cbor_encoder.h>
+
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
-namespace ct = cbor::tags;
+using namespace cbor::tags;
 
+struct message {
+    int sequence{};
+    std::string text;
+};
+
+int main() {
+    // Hold the encoded data that would normally be transferred to the receiver.
+    std::vector<std::byte> buffer;
+
+    // The fields travel in declaration order as one array [42, "ready"].
+    const message sent{.sequence = 42, .text = "ready"};
+    auto encoder = make_encoder(buffer);
+    if (!encoder(sent)) return 1;
+
+    message received;
+    auto decoder = make_decoder(buffer);
+    if (!decoder(received)) return 1;
+
+    // This packet carries exactly one message.
+    if (decoder.tell() != buffer.end()) return 2;
+    return received.sequence == sent.sequence && received.text == sent.text ? 0 : 3;
+}
+```
+
+To send [two consecutive items](examples/01_basic_values.cpp), pass the
+fields separately on both sides.
+
+```cpp
+if (!encoder(sent.sequence, sent.text)) return 1;
+if (!decoder(received.sequence, received.text)) return 1;
+```
+
+### Arrays and byte strings
+
+An array exposes the fields to a CBOR reader. A [byte string](doc/options.md#groups-and-item-sequences)
+lets a relay forward the encoded payload as one item.
+
+```cpp
+// One array, just like encoding the record above: [42, "ready"]
+std::vector<std::byte> array;
+auto write_array = make_encoder(array);
+if (!write_array(wrap_as_array{sent.sequence, sent.text})) return 1;
+
+// A relay can forward the two items as one byte string without decoding them.
+std::vector<std::byte> payload;
+auto write_fields = make_encoder(payload);
+if (!write_fields(sent.sequence, sent.text)) return 1;
+
+std::vector<std::byte> packet;
+auto write_packet = make_encoder(packet);
+if (!write_packet(payload)) return 1; // h'182a657265616479'
+```
+
+### Tagged records
+
+To distinguish message types on the same connection, add a tag to the record.
+
+```cpp
+// 321([42, "ready"])
 struct message {
     static constexpr std::uint64_t cbor_tag = 321;
     int sequence{};
     std::string text;
-    bool operator==(const message &) const = default;
 };
+```
+
+The decoder checks the tag before reading the fields.
+See [tagged structs](examples/05_tagged_struct.cpp)
+and [other ways to supply a tag](#-custom-tag-handling).
+
+### Message helpers
+
+For one record per packet, the decoder can check the packet boundary.
+
+```cpp
+#include <cbor_tags/cbor_message.h>
 
 int main() {
     const message sent{.sequence = 42, .text = "ready"};
-    const auto wire = ct::encode_to_bytes(sent);
-    if (!wire) return 1;
+    std::vector<std::byte> buffer;
+    const auto written = encode_to(buffer, sent);
+    if (!written) return 1;
 
-    const auto received = ct::decode_exact<message>(*wire);
-    if (!received) return 1;
-    assert(*received == sent);
+    // Reject the packet if any bytes follow the message.
+    const auto received = decode_from<message>(buffer);
+    if (!received) return 2;
+    return received->sequence == sent.sequence && received->text == sent.text ? 0 : 3;
 }
 ```
 
-The wire shape is `#6.321([int, tstr])`: tag 321 identifies the application
-payload, followed by the reflected fields. Applications communicating with
-other CBOR implementations agree on that tag and schema.
+Encoding returns the number of bytes written by this call. If another
+value can follow, [read the first value and its length](doc/options.md#reading-consecutive-values).
 
-The [message helpers](doc/options.md#message-helpers) return owned bytes or a
-fresh value on success. Use `decode_exact<T>` for a complete buffer and
-`decode_prefix<T>` for the first value and its byte count.
+### Encoding and decoding
 
-For caller-owned storage, use `ct::make_encoder(buffer)` and
-`ct::make_decoder(buffer)`. Passing the fields separately with
-`encoder(sent.sequence, sent.text)` writes two consecutive items. Use
-`ct::wrap_as_array{sent.sequence, sent.text}` for one untagged array. To embed
-the sequence in a byte string, encode the items into a byte buffer first,
-then encode that buffer.
-
-### Contracts at a glance
-
-| Concern | Ordinary API contract |
+| Task | API |
 | --- | --- |
-| Destinations | Growable owning strings and sequences append. Maps use `insert_or_assign` when available for the decoded entry and `insert` otherwise. Fixed destinations assign elements, and typed-array destination wrappers replace contents. See [destination rules](doc/decoder_resource_limits.md#decoder-contract) and [typed arrays](doc/rfc8746_typed_arrays.md). |
-| Trailing bytes | `decode_exact<T>` rejects unread bytes. A decoder from `make_decoder` leaves them for the next call. |
-| Numeric conversion | Default integer decoding permits narrowing; [strict integer options](doc/options.md#strict-integer-decode) require representability. Floating-point destinations require the matching wire width. |
-| Validation | Typed decoding is distinct from [structural/text validation](doc/traversal.md). Neither implies an application profile or duplicate-key rejection. |
-| Failure | Check every result. A failed encoder or decoder is terminal and can leave partial output in caller-owned storage. See [status errors](doc/status_errors.md). |
-| Borrowing | Views borrow caller-owned input. Keep their backing bytes alive and stable for the entire borrow; see [borrowed views](doc/experimental_ranges.md). |
+| Reuse storage | Encoding appends to a growable buffer. Decoding [appends to growable strings and sequences](doc/decoder_resource_limits.md#decoder-contract). Clear them before reading a replacement. |
+| Check a result | `encoder(value)` and `decoder(value)` return `expected<void, status_code>`. After failure, discard the encoder or decoder. Output may be partial. See [status errors](doc/status_errors.md). |
+| Limit integer conversions | [Strict integer decoding](doc/options.md#strict-integer-decode) rejects values that would narrow out of range. |
+| Borrow a payload | Keep the input alive and unchanged while using a [view](examples/20_experimental_byte_view.cpp). |
+| Validate one item | [`validate_item`](doc/traversal.md) checks CBOR structure and UTF-8. |
+| Process chunks | [Resumable codecs](doc/resumable.md) continue as input or output space becomes available. |
+| Extend the codec | [Custom codecs](doc/codec_extensions.md) define how an application type maps to CBOR. |
 
-Choose the next example by task:
+## C++ types and CBOR
 
-| Task | Guide |
-| --- | --- |
-| Fixed storage or bounded destinations | [Decoder resource limits](doc/decoder_resource_limits.md) |
-| Borrow a view | [Byte-view example](examples/20_experimental_byte_view.cpp) |
-| Process consecutive items | [Basic values](examples/01_basic_values.cpp) and [per-call byte counts](doc/options.md#return-byte-counts) |
-| Handle input or output in chunks | [Resumable encoding and decoding](doc/resumable.md) |
-| Add a custom codec | [Codec extensions](doc/codec_extensions.md) |
+[Nested records](#nested-records) · [Versions](#version-handling-with-variants) · [Reading tags](#manual-tag-parsing) · [Traversal](#item-traversal-and-validation) · [Private members](#private-members-and-free-functions) · [Reflection](#-automatic-reflection)
 
-### Advanced Type Support
-This can be taken further to any number of members or nesting, e.g a struct with all CBOR major types (and more):
+### Nested records
+
+Records can contain nested structs, maps, variants and byte strings. The
+[C++20 reflection limit](#-automatic-reflection) applies to each aggregate.
+
 ```cpp
 #include "cbor_tags/cbor_decoder.h"
 #include "cbor_tags/cbor_encoder.h"
@@ -174,9 +155,8 @@ This can be taken further to any number of members or nesting, e.g a struct with
 
 using namespace cbor::tags;
 
-/* Below is some example mappings of STL types to cbor major types */
 struct AllCborMajorsExample {
-    static constexpr std::uint64_t cbor_tag = 3333; //Major type 6 (tag)
+    static constexpr std::uint64_t cbor_tag = 3333; // Major type 6 (tag)
     positive                   a0; // Major type 0 (unsigned integer)
     negative                   a1; // Major type 1 (negative integer)
     int                        a;  // Major type 0 or 1 (unsigned or negative integer)
@@ -190,15 +170,13 @@ struct AllCborMajorsExample {
     } f;
     double g;                      // Major type 7 (float)
 
-    // More advanced types
     std::variant<int, std::string, std::vector<int>> h; // Major type 0, 1, 3 or 4
     std::unordered_multimap<std::string, std::variant<int, std::map<std::string, double>, std::vector<float>>> i; // Major type 5 (map) ...
     std::optional<std::map<int, std::string>> j; // Major type 5 (map) or 7 (simple value std::nullopt)
 };
 
 int main() {
-    // Declare data
-    auto data = std::vector<std::byte>{};
+    std::vector<std::byte> data;
 
     auto obj1 = AllCborMajorsExample{
         .a0 = 42,  // +42
@@ -214,20 +192,18 @@ int main() {
         .i  = {{"one", 1}, {"two", std::map<std::string, double>({{"0", 1.0}, {"1", 1.1}})}, {"one", std::vector<float>{0.0f, 1.0f, 2.0f}}},
         .j  = std::nullopt};
 
-    // Encoding
-    auto enc  = make_encoder(data);
+    auto enc = make_encoder(data);
     auto result = enc(obj1);
     if (!result) {
-        std::cerr << "Failed to encode A" << status_message(result.error()) << std::endl;
+        std::cerr << "Encoding failed: " << status_message(result.error()) << std::endl;
         return 1;
     }
 
-    // Decoding
     auto                 dec = make_decoder(data);
     AllCborMajorsExample obj2;
     result = dec(obj2);
     if (!result) {
-        std::cerr << "Failed to decode A: " << status_message(result.error()) << std::endl;
+        std::cerr << "Decoding failed: " << status_message(result.error()) << std::endl;
         return 1;
     }
 
@@ -246,11 +222,12 @@ int main() {
     return 0;
 }
 ```
-> [!NOTE]
-> By default, a reflected struct with multiple payload members encodes those members as a CBOR array in declaration order. The decoder uses the receiver's member types and order; decode errors are reported through `result.error()`, including `status_code::incomplete` for missing input. A failed decode call is terminal. The [resumable encoder and decoder](doc/resumable.md) bind caller-owned storage once and continue with argument-free `resume()` as more input or output capacity becomes available.
 
 ### Version Handling with Variants
-The example below show how cbor tags can be utilized for version handling. There is no explicit version handling in the protocol, instead a tag can represent a new object, which *you* the application developer can, by your definition, decide to be a new version of an object.
+
+Tag 140 identifies a profile with a name and age. Tag 141 identifies a profile that also carries a role.
+The decoder uses the tag to select the matching `std::variant` alternative.
+
 ```cpp
 #include "cbor_tags/cbor_decoder.h"
 #include "cbor_tags/cbor_encoder.h"
@@ -290,7 +267,6 @@ struct UserProfile {
 int main() {
     using namespace cbor::tags;
 
-    // Encoding
     auto data          = std::vector<std::byte>{};
     auto enc           = make_encoder(data);
     auto encode_status = enc(v2::UserProfile{.name = "John Doe", .age = 30, .role = roles::admin});
@@ -298,9 +274,8 @@ int main() {
         std::cerr << "Encoding status: " << status_message(encode_status.error()) << std::endl;
         return 1;
     }
-    // ...
 
-    // Decoding - supporting multiple versions
+    // Accept either version on the same connection.
     using variant = std::variant<v1::UserProfile, v2::UserProfile>;
     variant user;
     auto dec           = make_decoder(data);
@@ -309,8 +284,6 @@ int main() {
         std::cerr << "Decoding status: " << status_message(decode_status.error()) << std::endl;
         return 1;
     }
-    // should now hold a v2::UserProfile
-    // ...
 
     assert(std::holds_alternative<v2::UserProfile>(user));
     auto &user_v2 = std::get<v2::UserProfile>(user);
@@ -520,14 +493,15 @@ strict checks with callbacks in the same walk. See [Item traversal and
 validation](doc/traversal.md) for callback types, depth limits, and failure
 semantics.
 
-### Private Class Members or explicit overloading
-Should the need arise for overloading, or encoding private members, you have two options. The first is to use the `Access` friend class as shown in the example above. This will allow you to access private members of your class for encoding/decoding purposes.
+### Private members and free functions
+
+Declare `cbor::tags::Access` as a friend to keep `encode` and `decode` private.
+The library handles the tag. The two methods handle the array that follows it.
 
 ```cpp
 #include "cbor_tags/cbor_decoder.h"
 #include "cbor_tags/cbor_encoder.h"
 
-#include <cassert>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -538,70 +512,49 @@ using namespace cbor::tags;
 class PrivateDataClass {
 public:
     PrivateDataClass() = default;
-    explicit PrivateDataClass(int id, std::string name) 
+    explicit PrivateDataClass(int id, std::string name)
         : id_(id), name_(std::move(name)) {}
-    
+
     bool operator==(const PrivateDataClass& other) const = default;
-    
+
 private:
     int id_ = 0;
     std::string name_;
 
-    /* 
-       IMPORTANT: The tag below is always used when encoding/decoding automatically.
-       It is optional to define unless the class is used with std::variant.
-    */
-    static_tag<12345> cbor_tag; 
-    
-    // Method 1: Use member functions for encoding/decoding
-    friend cbor::tags::Access;  // Grant access to the library
-    
-    // You need one or both of these functions, depending on your needs
-    // Remember that if this is an object, wrap it in a array or map, as 
-    // single items is most likely not what you want. 
-    // But if there is only 1 item you don't need any wrapping of course.
+    static_tag<12345> cbor_tag;
+    friend cbor::tags::Access;
 
     template <typename Encoder>
-    constexpr auto encode(Encoder& enc) /* Must be const -> */ const /* <- Must be const */ {
-        // Do not encode the tag manually, it is handled by the library
-        return enc(wrap_as_array{id_, name_});  // Encode as array with 2 elements
+    constexpr auto encode(Encoder& enc) const {
+        return enc(wrap_as_array{id_, name_});
     }
-    
+
     template <typename Decoder>
     constexpr auto decode(Decoder& dec) {
-        // Do not decode the tag manually, it is handled by the library
-        return dec(wrap_as_array{id_, name_});  // Decode as array with 2 elements
+        return dec(wrap_as_array{id_, name_});
     }
 };
 
 int main() {
-    // Create an object with private data
     PrivateDataClass obj{123, "Private Data"};
-    
-    // Encode the object
     std::vector<std::uint8_t> buffer;
-    auto                 enc = make_encoder(buffer);
-    { [[maybe_unused]] auto _ = enc(obj); }
+    auto enc = make_encoder(buffer);
+    if (!enc(obj)) return 1;
 
-    // Decode into a new object
-    auto             dec = make_decoder(buffer);
     PrivateDataClass decoded_obj;
-    { [[maybe_unused]] auto _ = dec(decoded_obj); }
-    
-    // Objects should be equal
-    assert(obj == decoded_obj);
-    
-    return 0;
+    auto dec = make_decoder(buffer);
+    if (!dec(decoded_obj)) return 1;
+    return obj == decoded_obj ? 0 : 2;
 }
 ```
 
-Method 2 is to use an overload of encode or decode as free functions. This approach is useful when you cannot or do not want to modify the original class:
+For a third-party class, define free functions in the same namespace as the class.
+Decode into local variables so a failed read leaves the object unchanged.
 
 ```cpp
 #include "cbor_tags/cbor_decoder.h"
 #include "cbor_tags/cbor_encoder.h"
 
-#include <cassert>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -610,89 +563,69 @@ Method 2 is to use an overload of encode or decode as free functions. This appro
 
 using namespace cbor::tags;
 
-// A class we can't modify (perhaps from a third-party library)
 class ExternalClass {
 public:
     ExternalClass() = default;
     ExternalClass(int id, std::string name) : id_(id), name_(std::move(name)) {}
-    
+
     bool operator==(const ExternalClass& other) const = default;
-    
-    // Getters for accessing private data
+
     int getId() const { return id_; }
     const std::string& getName() const { return name_; }
-    
-    // Setters for modifying private data
+
     void setId(int id) { id_ = id; }
     void setName(const std::string& name) { name_ = name; }
-    
+
 private:
     int id_ = 0;
     std::string name_;
 };
 
-// Method 2: Define free functions for encoding and decoding
-// This is used when you cannot modify the class itself
-
-// Tag function (optional) - defines a tag for this type when used in a variant
-// Without the cbor_tag(), it will be encoded as an array item only
 constexpr auto cbor_tag(const ExternalClass&) { return static_tag<54321>{}; }
 
-// Encode function - converts the object to CBOR
 template <typename Encoder>
 constexpr auto encode(Encoder& enc, const ExternalClass& obj) {
-    // Access the private data through getters
     return enc(wrap_as_array{obj.getId(), obj.getName()});
 }
 
-// Decode function - reconstructs the object from CBOR
-// IMPORTANT: Must use "&&" in the overloaded type to match free function signature, and to allow temporary objects */ 
+// The decoder forwards the destination to the free function as an rvalue.
 template <typename Decoder>
-constexpr auto decode(Decoder& dec, ExternalClass /* --> */ && /* <--*/ obj) {
-    // Temporary variables to hold the decoded values
+constexpr auto decode(Decoder& dec, ExternalClass&& obj) {
     int id;
     std::string name;
-    
-    // Decode into temporaries
+
     auto result = dec(wrap_as_array{id, name});
-    
-    // If successful, update the object using setters
+
     if (result) {
         obj.setId(id);
         obj.setName(name);
     }
-    
+
     return result;
 }
 
 int main() {
-    // Create an object
     ExternalClass obj{456, "External Data"};
-    
-    // Encode the object
+
     std::vector<std::uint8_t> buffer;
     auto enc = make_encoder(buffer);
     auto result = enc(obj);
-    
+
     if (!result) {
         std::cerr << "Encoding failed: " << status_message(result.error()) << std::endl;
         return 1;
     }
-    
-    // Decode into a new object
+
     auto dec = make_decoder(buffer);
     ExternalClass decoded_obj;
     result = dec(decoded_obj);
-    
+
     if (!result) {
         std::cerr << "Decoding failed: " << status_message(result.error()) << std::endl;
         return 1;
     }
-    
-    // Objects should be equal
-    assert(obj == decoded_obj);
-    
-    return 0;
+
+    return obj == decoded_obj ? 0 : 2;
 }
 ```
 
@@ -711,15 +644,12 @@ int main() {
 > in the payload. Together those members must encode one complete CBOR item.
 > A stored tag wrapper occupies the first field and precedes the payload.
 
-More examples on alternative methods can be found in wiki, such as how to handle non-default constructible types.
-
 ## 🎨 Custom Tag Handling
 
-> [!IMPORTANT]
-> The library supports multiple different ways to handle CBOR tags:
-
 ### 1. Inline Tags
-If the struct is used as a CBOR object, it makes sense to tag it directly in the struct definition:
+
+A `static constexpr` member assigns one tag to every instance without adding a field to the payload.
+
 ```cpp
 struct InlineTagged {
     static constexpr std::uint64_t cbor_tag = 140;
@@ -728,30 +658,36 @@ struct InlineTagged {
 ```
 
 ### 2. Literal Tags
-Inline tagging can be a bit invasive if not strictly cbor, you don't "own" it or want to modify the struct. In this case, you can use a literal tag, which is a constexpr variable of type static_tag<N>:
+
+Use `make_tag_pair` to tag a value without changing its type definition.
+The literal `140_tag` has type `static_tag<140>`.
+
 ```cpp
 using namespace cbor::tags::literals;
 struct A { std::string a; };
-auto &&tagged = make_tag_pair(140_tag, A{"Hello, World!"});
+auto tagged = cbor::tags::make_tag_pair(140_tag, A{"Hello, World!"});
 ```
 
-
 ### 3. Static Tags
-This is the same as inline tags, but the tag value is a static member of the struct static_tag<N>.
-It is also the same as defining the literal 140_tag. The primary purpose is so that you can tag a struct without modifying it, by making a pair with the tag and the struct. But you can also inline it:
+
+A reflected record can also store `static_tag<N>` as its first member.
+The type fixes the tag number at compile time.
+
 ```cpp
 struct StaticTagged {
-    static_tag<140> cbor_tag;
+    cbor::tags::static_tag<140> cbor_tag;
     std::optional<std::string> data;
 };
 ```
 
 ### 4. Dynamic Tags
-Dynamic can be set at runtime, will return error if it does not match tag on the buffer when decoding.
-Note that this means the tag byte(s) can not be optimized away in the resulting structure.
+
+Set `dynamic_tag` at runtime to specify the tag to write or expect.
+The decoder rejects a different tag. Use `as_tag_any` to read an unknown tag.
+
 ```cpp
 struct DynamicTagged {
-    dynamic_tag<uint64_t> cbor_tag;
+    cbor::tags::dynamic_tag<std::uint64_t> cbor_tag{140};
     std::optional<std::string> data;
 };
 ```
@@ -1110,9 +1046,9 @@ The full `cbor::tags` target includes diagnostic output and CDDL generation.
 For C++20 encoding and decoding without fmt or nameof, set
 `CBOR_TAGS_CORE_ONLY=ON` and link to `cbor::core`.
 
-To build the [quick start](#-quick-start) with FetchContent, put the source
-tree containing this README in a `cbor_tags/` subdirectory of your application.
-Save the following `CMakeLists.txt` alongside the application's `main.cpp`.
+For a full build with FetchContent, put the `cbor_tags/` checkout beside
+`CMakeLists.txt` and the [quick start](#-quick-start) `main.cpp`.
+
 CMake checks for installed packages before downloading missing dependencies.
 Set `CBOR_TAGS_OFFLINE=ON` at configure time to require installed dependencies.
 
@@ -1217,17 +1153,29 @@ with the matching CMake option.
 
 ## 💡 CMake Integration
 
-Both full and core-only [CMake installations](#install-a-cmake-package)
-provide a `core` component for encoding, decoding and codecs. Requesting this
-component loads only the dependencies of enabled core features such as
-Boost.PFR.
+### Install and link
+
+The [quick start](#-quick-start) uses the `core` component available in both
+[full and core-only installations](#install-a-cmake-package). This
+`CMakeLists.txt` loads only the dependencies enabled for the core.
 
 ```cmake
+cmake_minimum_required(VERSION 3.25)
+project(cbor_message LANGUAGES CXX)
 find_package(cbor_tags CONFIG REQUIRED COMPONENTS core)
-
-add_executable(my_target main.cpp)
-target_link_libraries(my_target PRIVATE cbor::core)
+add_executable(cbor_message main.cpp)
+target_compile_features(cbor_message PRIVATE cxx_std_20)
+target_link_libraries(cbor_message PRIVATE cbor::core)
 ```
+
+Point `CMAKE_PREFIX_PATH` at the installation prefix containing `cbor_tagsConfig.cmake`.
+
+```bash
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/.local"
+cmake --build build
+```
+
+### Optional components
 
 For diagnostic output, CDDL generation or the CWT targets, request the
 `tags` component. A full installation also provides it when you omit the
@@ -1245,14 +1193,6 @@ If your application can use either target, request
 This imports `cbor::core` when only the core dependencies are available.
 Check `cbor_tags_tags_FOUND` before linking to `cbor::tags`.
 
-Point `CMAKE_PREFIX_PATH` at the installation prefix containing the package
-config. The extracted source tree alone has no `cbor_tagsConfig.cmake`.
-
-```bash
-cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/.local"
-cmake --build build
-```
-
 For bounded object fields, PMR allocation containment, and their CDDL, see
 [resource-limited decoding](doc/decoder_resource_limits.md#bounded-objects-pmr-and-cddl).
 
@@ -1261,11 +1201,9 @@ For bounded object fields, PMR allocation containment, and their CDDL, see
 The core encoder/decoder, tags, variants, CDDL generation, size bounds, and
 opt-in extension codecs are supported and covered by CI.
 
-Range wrappers, borrowed and encoded views, lazy tag scanning, and segmented output
-remain experimental; their current contracts are documented in
-[Experimental Range And Segment APIs](doc/experimental_ranges.md). Planned work
-is tracked in [GitHub issues](https://github.com/jkammerland/cbor_tags/issues)
-instead of a static README checklist.
+[Range wrappers, views, lazy tag scanning and segmented output](doc/experimental_ranges.md)
+are experimental. See [GitHub issues](https://github.com/jkammerland/cbor_tags/issues)
+for planned work.
 
 ## CWT and COSE extensions
 
@@ -1274,8 +1212,9 @@ signature APIs, supported standards, and examples.
 
 ## 📚 Documentation
 
-Additional docs:
-
+- [Buffer annotation and diagnostic notation](#️-annotating-cbor-buffers)
+- [CDDL generation](#-cddl-schema-generation)
+- [Named maps](doc/cxx26_named_maps.md)
 - [CBOR Conformance](doc/conformance.md)
 - [Schema-bound tagged byte strings (`codec::custom_1`)](doc/custom_codec_1.md)
 - [Encoder And Decoder Options](doc/options.md)
@@ -1293,7 +1232,7 @@ Additional docs:
 - [Releases](doc/releases.md)
 - [Testing](doc/testing.md)
 
-There are many types of cbor objects defined, the major types are:
+### CBOR major types
 
 | Major Type | Meaning                 | Content               |
 |------------|-------------------------|-----------------------|
@@ -1306,14 +1245,11 @@ There are many types of cbor objects defined, the major types are:
 | 6          | tag of number N         | 1 data item           |
 | 7          | simple/float            | -                     |
 
-The library name cbor_tags refers to the focus on handling tagged types(6) in a user friendly way. 
-
-"A tagged data item ("tag") whose tag number, an integer in the range 0..2^64-1 inclusive, is the argument and whose enclosed data item (tag content) is the single encoded data item that follows the head. See [RFC8949#tags](https://www.rfc-editor.org/rfc/rfc8949.html#tags)"
-
-**This means that if you want to make an object for public use, you can define the exact serialization of that object and tag it.**
+A [tag](https://www.rfc-editor.org/rfc/rfc8949.html#tags) gives meaning to the single item that follows it.
 
 ### IANA Tag Registry
-Please see the public online database of [tags](https://www.iana.org/assignments/cbor-tags/cbor-tags.xhtml), where the tags are grouped as follows:
+
+Check the [IANA registry](https://www.iana.org/assignments/cbor-tags/cbor-tags.xhtml) before choosing a tag for a public format.
 
 | Tag Range                   | How to Register         |
 |-----------------------------|-------------------------|
@@ -1321,11 +1257,8 @@ Please see the public online database of [tags](https://www.iana.org/assignments
 | 24-32767                    | Specification Required  |
 | 32768-18446744073709551615  | First Come First Served |
 
-
-- Supports encoding and decoding of various CBOR data types according to [RFC8949](https://datatracker.ietf.org/doc/html/rfc8949) 
-- CDDL [RFC8610](https://datatracker.ietf.org/doc/html/rfc8610) support for defining custom data structures
-
-Additional focused examples and design notes live under [`doc/`](doc/), including codec extensions, typed arrays, smart pointers, CDDL handling, and named maps.
+See [RFC 8610](https://datatracker.ietf.org/doc/html/rfc8610) for CDDL
+and [RFC 8746](https://datatracker.ietf.org/doc/html/rfc8746) for typed arrays.
 
 ## Testing Performance and Benchmarks
 

@@ -1,6 +1,7 @@
 #include <cbor_tags/cbor.h>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_message.h>
 #include <cbor_tags/cbor_reflection_config.h>
 #include <cbor_tags/codec/typed_array.h>
 #include <cbor_tags/cwt/cwt.h>
@@ -76,6 +77,19 @@ int main() {
 
     {
         std::vector<std::byte> bytes;
+        const auto             written = cbor::tags::encode_to(bytes, 42U);
+        if (!written || *written != 2 || bytes != std::vector{std::byte{0x18}, std::byte{0x2a}}) {
+            return 19;
+        }
+
+        const auto value = cbor::tags::decode_from<unsigned>(bytes);
+        if (!value || *value != 42U) {
+            return 20;
+        }
+    }
+
+    {
+        std::vector<std::byte> bytes;
         auto                   enc = cbor::tags::make_encoder(bytes);
         if (!enc(std::uint64_t{42})) {
             return 1;
@@ -94,13 +108,14 @@ int main() {
     {
         namespace cwt = cbor::tags::cwt;
 
-        auto claims_bytes = cwt::encode_to_bytes(cwt::claims_set{.issuer = "issuer", .subject = "subject"});
-        if (!claims_bytes) {
+        const cwt::claims_set  claims{.issuer = "issuer", .subject = "subject"};
+        std::vector<std::byte> claims_bytes;
+        if (!cbor::tags::encode_to<cbor::tags::codec::cwt>(claims_bytes, claims)) {
             return 11;
         }
 
         cwt::claims_set decoded;
-        auto            dec = cbor::tags::make_decoder<cbor::tags::codec::cwt>(*claims_bytes);
+        auto            dec = cbor::tags::make_decoder<cbor::tags::codec::cwt>(claims_bytes);
         if (!dec(decoded)) {
             return 12;
         }
@@ -108,7 +123,7 @@ int main() {
             return 13;
         }
         cwt::claims_view view;
-        if (!cbor::tags::make_decoder<cbor::tags::codec::cwt>(*claims_bytes)(view) || view.issuer != decoded.issuer ||
+        if (!cbor::tags::make_decoder<cbor::tags::codec::cwt>(claims_bytes)(view) || view.issuer != decoded.issuer ||
             view.subject != decoded.subject) {
             return 14;
         }

@@ -132,7 +132,6 @@ int main() {
     auto signed_token = make_tag_pair(cwt::cose_sign_tag{}, received);
     auto token = make_tag_pair(cwt::cwt_tag{}, signed_token);
 
-    // Decode one complete token, copying its headers, payload and signatures from the buffer.
     auto token_decoder = make_decoder<codec::cwt>(token_buffer);
     if (!token_decoder(token) || token_decoder.tell() != token_buffer.end()) {
         return 2;
@@ -144,10 +143,9 @@ int main() {
         return 2;
     }
 
-    // Store the decoded claims in a claims_set that owns its strings.
+    // The receiver copies the authenticated subject into its own storage.
     cwt::claims_set claims;
 
-    // Copy the authenticated subject from the message payload and check its value.
     auto claims_decoder = make_decoder<codec::cwt>(*received.payload);
     if (!claims_decoder(claims) || claims_decoder.tell() != received.payload->end() ||
         claims.subject != "alice") {

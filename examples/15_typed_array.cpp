@@ -19,7 +19,6 @@ int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
     std::vector<std::byte> buffer;
 
-    // Define signed 32-bit array elements.
     std::vector<std::int32_t> source{1, 2, 3};
 
     // Opt into the typed-array codec for little-endian elements.
@@ -31,7 +30,6 @@ int main() {
     // Store decoded numbers in a typed array that owns its elements.
     rfc8746::typed_array<std::int32_t> received;
 
-    // Decode the tagged byte string with the typed-array codec.
     auto decoder = make_decoder<codec::typed_array>(buffer);
     if (!decoder(received)) {
         return 1;

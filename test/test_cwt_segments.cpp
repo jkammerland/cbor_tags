@@ -105,11 +105,12 @@ TEST_SUITE("roundtrip/cwt") {
         const std::array             aad{std::byte{8}, std::byte{9}};
         auto                         source = sign1<signature_presence_es256_backend>(nullptr, {}, {}, payload);
         REQUIRE(source);
-        auto bytes = encode_to_bytes(*source);
-        REQUIRE(bytes);
+
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt>(bytes)(*source));
 
         cose_sign1_view message;
-        REQUIRE(make_decoder<codec::cwt>(*bytes)(message));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(message));
         const auto    &received = require_optional(message.payload);
         observed_input observation{.expected = {message.protected_header, received, aad}, .signature = message.signature};
 

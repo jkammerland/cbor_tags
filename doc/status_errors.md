@@ -36,8 +36,10 @@ specific status describes the failure.
 
 `decoder.byte_offset()` gives the zero-based offset of the next unread byte,
 measured from the start of the supplied input across all calls. It reads a
-counter in constant time, including for unsized input. A `decode_error` pairs
-that offset with a status code without allocating storage for a message.
+counter in constant time, including for unsized input.
+[`decode_from` and `decode_prefix`](options.md#message-helpers) return a
+`decode_error` on failure. Its `code` and `byte_offset` fields pair the status
+with the cursor position without allocating a message.
 
 On failure the offset records the cursor when the decoder returned. A nested
 type mismatch can leave the cursor just past the mismatched header. For a
@@ -52,7 +54,7 @@ A failed read may have inspected bytes beyond that point.
 ## Invalid or incomplete input
 
 `invalid_additional_info` means a CBOR header uses an invalid argument encoding.
-`incomplete` means the input ends before the requested item is complete:
+`incomplete` means the input ends before the decoder can read the requested value.
 
 ```cpp
 std::uint64_t value{};
@@ -103,7 +105,7 @@ input ownership and destination behavior.
 
 | Status | Meaning |
 | --- | --- |
-| `trailing_input` | [`decode_exact<T>`](options.md#message-helpers) found unread bytes after the requested value. |
+| `trailing_input` | [`decode_from<T>`](options.md#message-helpers) found unread bytes after the requested value. |
 | `input_output_aliasing` | Detected overlap between input and a mutable text- or byte-string destination. Use separate storage. |
 | `unsupported_operation` | The requested operation is unsupported for the selected type, such as `as_indefinite` on an integer. |
 | `size_limit_exceeded` | A size falls below its minimum or exceeds its maximum, or nesting exceeds the depth limit. An [indefinite header](decoder_resource_limits.md#header-descriptors) alone also cannot establish a nontrivial size bound. |
@@ -116,5 +118,5 @@ input ownership and destination behavior.
 | `capacity_exceeded` | A resumable operation needs more bytes at once than its bounded source or output buffer can hold, as its `at_capacity()` reported. See [reclaiming sources and output buffers](resumable.md#implement-a-reclaiming-source-or-output-buffer). |
 
 On a type or tag mismatch a variant may try another compatible alternative.
-Malformed input stops variant decoding. These results describe the requested
-item. Successful typed decoding leaves trailing input unchecked.
+Malformed input stops variant decoding. Ordinary decoder calls and
+`decode_prefix` leave trailing input unchecked. `decode_from` rejects it.

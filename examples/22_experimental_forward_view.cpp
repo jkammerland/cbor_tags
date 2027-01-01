@@ -19,7 +19,6 @@ int main() {
     // Define an array as a stand-in for data received from another system.
     std::vector<int> source{1, 2, 3};
 
-    // Encode the array into the input buffer.
     auto encoder = make_encoder(buffer);
     if (!encoder(source)) {
         return 1;
@@ -47,16 +46,13 @@ int main() {
     // Use the forwarded byte view as the verification decoder's input.
     auto forwarded_bytes = forwarded[0].bytes();
 
-    // Store decoded elements in a vector to check the forwarded array.
     std::vector<int> received;
 
-    // Decode the forwarded array for verification.
     auto verifier = make_decoder(forwarded_bytes);
     if (!verifier(received)) {
         return 1;
     }
 
-    // Check the forwarded values and complete consumption.
     if (received != source || verifier.tell() != forwarded_bytes.end()) {
         return 2;
     }

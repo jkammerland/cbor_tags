@@ -1,48 +1,43 @@
 # CBOR Conformance
 
 `cbor_tags` uses the CBOR data model and wire format defined by
-[RFC 8949](https://www.rfc-editor.org/rfc/rfc8949.html), but the core typed
-decoder is not a strict RFC 8949 well-formedness validator. Its primary contract
-is to map the next requested CBOR item or items into C++ values.
-
-This document records the library's interoperability profile, including
-intentional permissive behavior. It is not a certification statement.
+[RFC 8949](https://www.rfc-editor.org/rfc/rfc8949.html). Typed decoding
+permits some [nonconforming inputs](#intentional-permissive-behavior).
 
 ## API Boundaries
 
-The public APIs have different purposes and therefore different validation
-boundaries:
+A typed decoder reads the requested C++ values and leaves any remaining
+bytes unread. For example, on input `82 01 02` (the array `[1, 2]`), the
+destination determines how many bytes the decoder consumes.
 
-- The core encoder and typed decoder map between C++ types and CBOR items. The
-  requested destination type determines which wire forms are accepted.
-- Directly decoded raw item views, `validate_item_segments`, and lazy tag
-  discovery perform a structural scan to identify complete item boundaries. They use
-  the library's permissive CBOR syntax profile; they are not strict RFC 8949
-  validators.
-- `consumed_bytes_decoder_options` returns the bytes consumed by a successful
-  typed decode without adding a structural scan. That range can be a header
-  prefix, several items, or empty. Manually constructed encoded item, array, and
-  map views are unchecked; their constructors do not establish item validity.
-- The visualization extension is a diagnostic parser. It performs checks needed
-  to render an item and can be stricter than the core decoder.
-- `walk_item` visits one complete item and checks its structure. Its default
-  profile retains the core decoder's permissive simple-value and text handling.
-  `validate_item`, or `walk_item` with `strict_validation = true`, additionally
-  rejects malformed extended-simple encodings and invalid UTF-8. These are
-  syntax and text checks; they do not enforce unique map keys, canonical
-  encoding, schemas, or tag-specific semantic validity. See
-  [Item traversal and validation](traversal.md).
-- Extension codecs may implement additional RFCs or application profiles. Their
-  conformance and opt-in requirements are documented separately.
+| Destination | Bytes consumed |
+| --- | --- |
+| `std::tuple<>` | None |
+| [`as_array_any`](decoder_resource_limits.md#header-descriptors) | `82` |
+| `std::vector<int>` | `82 01 02` |
 
-Each core decoder call parses the requested item or sequence and does not require
-the supplied buffer to end afterward. A successful call advances the decoder, so
-the same decoder may consume subsequent items. A failed call is terminal for that
-decoder instance and must not be retried. Consequently, a successful typed
-decode does not prove that an entire buffer contains exactly one conforming CBOR
-item. See the
-[decoder contract](decoder_resource_limits.md#decoder-contract) for input,
-failure, and destination-state guarantees.
+After success, the next call starts at the first unread byte. Check for
+progress in loops that can decode empty groups. A variadic call can
+read several items. A failed call is terminal for that decoder.
+See the [decoder contract](decoder_resource_limits.md#decoder-contract)
+for input and destination guarantees.
+
+- [`decode_from<T>`](options.md#message-helpers) requires `T` to consume
+  the entire input. Even a lone `82` satisfies `decode_from<as_array_any>`.
+  `consumed_bytes_decoder_options` returns the bytes read by a successful
+  call. Neither adds a structural scan.
+- [`walk_item` and `validate_item`](traversal.md) check the structure of
+  one complete item and leave any suffix unread. `validate_item` and
+  `walk_item` with `strict_validation = true` also reject malformed
+  extended-simple encodings and invalid UTF-8. Schemas, tag semantics,
+  unique map keys and deterministic encoding require separate checks.
+- Decoding [encoded item views](experimental_ranges.md#encoded-item-views),
+  calling `validate_item_segments`, and scanning for tags use the library's
+  permissive syntax rules to find complete item boundaries. Constructing
+  an encoded item, array, or map view directly performs no checks.
+- The visualization extension can impose stricter checks to render an
+  item. Extension codecs can implement additional RFCs or application
+  profiles as documented by each codec.
 
 ## Intentional Permissive Behavior
 

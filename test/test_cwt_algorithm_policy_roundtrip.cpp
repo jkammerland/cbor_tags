@@ -82,10 +82,11 @@ TEST_SUITE("roundtrip/cwt/algorithm_policy") {
                                .signature        = {std::byte{2}}};
             algorithm_policy_test::check_sign1_profiles(message, explicit_algorithm);
 
-            auto encoded = encode_to_bytes(message);
-            REQUIRE(encoded);
+            std::vector<std::byte> encoded;
+            REQUIRE(make_encoder<codec::cwt>(encoded)(message));
+
             cose_sign1_view view;
-            REQUIRE(make_decoder<codec::cwt>(*encoded)(view));
+            REQUIRE(make_decoder<codec::cwt>(encoded)(view));
             algorithm_policy_test::check_sign1_profiles(view, explicit_algorithm);
 
             cose_sign multi{.protected_header = {},
@@ -94,10 +95,11 @@ TEST_SUITE("roundtrip/cwt/algorithm_policy") {
                             .signatures       = {{.protected_header = *header, .unprotected = {}, .signature = {std::byte{2}}}}};
             algorithm_policy_test::check_sign_profiles(multi, multi.signatures.front(), explicit_algorithm);
 
-            auto multi_encoded = encode_to_bytes(multi);
-            REQUIRE(multi_encoded);
+            std::vector<std::byte> multi_encoded;
+            REQUIRE(make_encoder<codec::cwt>(multi_encoded)(multi));
+
             cose_sign_view multi_view;
-            REQUIRE(make_decoder<codec::cwt>(*multi_encoded)(multi_view));
+            REQUIRE(make_decoder<codec::cwt>(multi_encoded)(multi_view));
             algorithm_policy_test::check_sign_profiles(multi_view, multi_view.signatures.front(), explicit_algorithm);
         }
     }

@@ -1,6 +1,22 @@
 #include "cwt_test_support.h"
 #include "require_optional.h"
 
+#include <exception>
+#include <new>
+
+namespace {
+template <typename Encoder, typename Exception> struct failing_header_codec {
+    void encode(std::nullptr_t) = delete;
+
+  private:
+    friend Encoder;
+    failing_header_codec() { throw Exception{}; }
+};
+
+template <typename Encoder> using allocation_failure = failing_header_codec<Encoder, std::bad_alloc>;
+template <typename Encoder> using other_failure      = failing_header_codec<Encoder, std::exception>;
+} // namespace
+
 TEST_SUITE("roundtrip/cwt") {
 
     TEST_CASE("CWT registered claims roundtrip typed values") {
@@ -55,15 +71,16 @@ TEST_SUITE("roundtrip/cwt") {
     TEST_CASE("COSE decoders atomically replace signing state") {
         SUBCASE("cose_signature and cose_sign replace preseeded containers") {
             const cose_signature signature_source{};
-            auto                 signature_bytes = encode_to_bytes(signature_source);
-            REQUIRE(signature_bytes);
+
+            std::vector<std::byte> signature_bytes;
+            REQUIRE(make_encoder<codec::cwt>(signature_bytes)(signature_source));
 
             cose_signature decoded_signature{
                 .protected_header = std::vector<std::byte>{std::byte{0x10}},
                 .unprotected      = header_map{.alg = std::nullopt, .kid = std::vector<std::byte>{std::byte{0x11}}, .crit = {}},
                 .signature        = std::vector<std::byte>{std::byte{0x12}},
             };
-            REQUIRE(make_decoder<codec::cwt>(*signature_bytes)(decoded_signature));
+            REQUIRE(make_decoder<codec::cwt>(signature_bytes)(decoded_signature));
             CHECK(decoded_signature.protected_header.empty());
             CHECK(decoded_signature.unprotected.empty());
             CHECK(decoded_signature.signature.empty());
@@ -74,8 +91,9 @@ TEST_SUITE("roundtrip/cwt") {
                 .payload          = std::vector<std::byte>{std::byte{0x21}},
                 .signatures       = {signature_source},
             };
-            auto sign_bytes = encode_to_bytes(source);
-            REQUIRE(sign_bytes);
+
+            std::vector<std::byte> sign_bytes;
+            REQUIRE(make_encoder<codec::cwt>(sign_bytes)(source));
 
             cose_sign decoded_sign{
                 .protected_header = std::vector<std::byte>{std::byte{0x22}},
@@ -87,7 +105,7 @@ TEST_SUITE("roundtrip/cwt") {
                     .signature        = std::vector<std::byte>{std::byte{0x27}},
                 }},
             };
-            REQUIRE(make_decoder<codec::cwt>(*sign_bytes)(decoded_sign));
+            REQUIRE(make_decoder<codec::cwt>(sign_bytes)(decoded_sign));
             CHECK(decoded_sign.protected_header.empty());
             CHECK(decoded_sign.unprotected.empty());
             CHECK_EQ(decoded_sign.payload, source.payload);
@@ -111,9 +129,10 @@ TEST_SUITE("roundtrip/cwt") {
                 .payload          = payload,
                 .signature        = {},
             };
-            auto encoded = encode_to_bytes(source);
-            REQUIRE(encoded);
-            REQUIRE(make_decoder<codec::cwt>(*encoded)(decoded));
+
+            std::vector<std::byte> encoded;
+            REQUIRE(make_encoder<codec::cwt>(encoded)(source));
+            REQUIRE(make_decoder<codec::cwt>(encoded)(decoded));
 
             CHECK(decoded.protected_header.empty());
             CHECK(decoded.unprotected.empty());
@@ -129,8 +148,9 @@ TEST_SUITE("roundtrip/cwt") {
                 .external_aad   = std::vector<std::byte>{std::byte{0x63}},
                 .payload        = std::vector<std::byte>{std::byte{0x64}},
             };
-            auto five_bytes = encode_to_bytes(five);
-            REQUIRE(five_bytes);
+
+            std::vector<std::byte> five_bytes;
+            REQUIRE(make_encoder<codec::cwt>(five_bytes)(five));
 
             sig_structure decoded{
                 .context        = "old",
@@ -139,7 +159,7 @@ TEST_SUITE("roundtrip/cwt") {
                 .external_aad   = std::vector<std::byte>{std::byte{0x73}},
                 .payload        = std::vector<std::byte>{std::byte{0x74}},
             };
-            REQUIRE(make_decoder<codec::cwt>(*five_bytes)(decoded));
+            REQUIRE(make_decoder<codec::cwt>(five_bytes)(decoded));
             CHECK_EQ(decoded.context, five.context);
             CHECK_EQ(decoded.body_protected, five.body_protected);
             CHECK_EQ(decoded.sign_protected, five.sign_protected);
@@ -153,9 +173,10 @@ TEST_SUITE("roundtrip/cwt") {
                 .external_aad   = std::vector<std::byte>{std::byte{0x82}},
                 .payload        = std::vector<std::byte>{std::byte{0x83}},
             };
-            auto four_bytes = encode_to_bytes(four);
-            REQUIRE(four_bytes);
-            REQUIRE(make_decoder<codec::cwt>(*four_bytes)(decoded));
+
+            std::vector<std::byte> four_bytes;
+            REQUIRE(make_encoder<codec::cwt>(four_bytes)(four));
+            REQUIRE(make_decoder<codec::cwt>(four_bytes)(decoded));
             CHECK_EQ(decoded.context, four.context);
             CHECK_EQ(decoded.body_protected, four.body_protected);
             CHECK_FALSE(decoded.sign_protected);
@@ -176,6 +197,17 @@ TEST_SUITE("roundtrip/cwt") {
         REQUIRE_FALSE(encode_result);
         CHECK_EQ(encode_result.error(), status_code::unexpected_group_size);
         CHECK(encoded.empty());
+    }
+
+    TEST_CASE("COSE protected headers report codec construction failures") {
+        const header_map header{.alg = algorithm::es256};
+        const auto       allocation = encode_protected_header<allocation_failure>(header);
+        REQUIRE_FALSE(allocation);
+        CHECK_EQ(allocation.error(), status_code::out_of_memory);
+
+        const auto other = encode_protected_header<other_failure>(header);
+        REQUIRE_FALSE(other);
+        CHECK_EQ(other.error(), status_code::error);
     }
 
     TEST_CASE("COSE protected headers roundtrip supported critical labels") {

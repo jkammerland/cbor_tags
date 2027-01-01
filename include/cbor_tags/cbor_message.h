@@ -10,22 +10,37 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace cbor::tags {
 
-/** Encode one value into fresh owned storage. Only a successful call publishes bytes. */
-template <template <typename> typename... Codecs, typename T, IsOptions Options = default_options>
-[[nodiscard]] expected<std::vector<std::byte>, status_code> encode_to_bytes(T &&value, const Options & = {}) noexcept {
-    try {
-        std::vector<std::byte> bytes;
-        auto                   enc    = make_encoder_with_options<Options, Codecs...>(bytes);
-        auto                   result = enc(std::forward<T>(value));
-        if (!result.has_value()) {
-            return unexpected<status_code>{result.error()};
-        }
+namespace detail {
 
-        return bytes;
+// Segment counts measure bytes, even when size() counts segments.
+template <typename Buffer>
+concept MeasurableOutput =
+    CborOutputBuffer<Buffer> &&
+    (CborSegmentOutputBuffer<Buffer> ? (HasOutputPositionOffset<Buffer> || OutputByteSegmentRange<Buffer> || HasOutputTotalSize<Buffer>)
+                                     : (IsFixedArray<Buffer> || std::ranges::sized_range<const Buffer>));
+
+struct message_encoder_access {
+    template <typename Encoder, typename... Args> static auto write(Encoder &enc, Args &&...args) noexcept {
+        return enc.template encode_values<expected<std::size_t, status_code>>(std::forward<Args>(args)...);
+    }
+};
+
+} // namespace detail
+
+/** Encode the arguments in order and return the number of bytes written.
+ * Growable buffers append. Each call starts at zero in fixed storage.
+ * Segmented output can borrow payloads. Keep them alive and unchanged until written or flattened.
+ * On failure the buffer may contain a partial write.
+ */
+template <template <typename> typename... Codecs, detail::MeasurableOutput Output, typename... Args>
+[[nodiscard]] expected<std::size_t, status_code> encode_to(Output &buffer, Args &&...args) noexcept {
+    // An extension can throw before the encoder's call operator takes over.
+    try {
+        auto enc = tags::make_encoder<Codecs...>(buffer);
+        return detail::message_encoder_access::write(enc, std::forward<Args>(args)...);
     } catch (const std::bad_alloc &) { return unexpected<status_code>{status_code::out_of_memory}; } catch (...) {
         return unexpected<status_code>{status_code::error};
     }
@@ -84,7 +99,7 @@ expected<std::conditional_t<Exact, T, decoded_prefix<T>>, decode_error> decode_m
 
 /** Decode a fresh value and require full input consumption. Keep input alive for any borrowed fields. */
 template <detail::FreshDecodeValue T, template <typename> typename... Codecs, CborInputBuffer Input, IsOptions Options = default_options>
-[[nodiscard]] expected<T, decode_error> decode_exact(Input &input, const Options & = {}) noexcept {
+[[nodiscard]] expected<T, decode_error> decode_from(Input &input, const Options & = {}) noexcept {
     return detail::decode_message<true, T, Options, Codecs...>(input);
 }
 

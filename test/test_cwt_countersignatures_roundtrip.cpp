@@ -93,9 +93,11 @@ TEST_SUITE("roundtrip/cwt/countersignatures") {
         target->signature.front() ^= std::byte{1};
         CHECK_FALSE(verify_countersignature<openssl_esp256_backend>(notary.get(), *target, *countersignature, aad));
         target->signature.front() ^= std::byte{1};
-        target->payload->front() ^= std::byte{1};
+        auto &embedded = require_optional(target->payload);
+        REQUIRE_EQ(embedded, payload);
+        embedded.front() ^= std::byte{1};
         CHECK_FALSE(verify_countersignature<openssl_esp256_backend>(notary.get(), *target, *countersignature, aad));
-        target->payload->front() ^= std::byte{1};
+        embedded.front() ^= std::byte{1};
 
         target->payload.reset();
         CHECK_FALSE(verify_countersignature<openssl_esp256_backend>(notary.get(), *target, *countersignature, aad));
@@ -115,7 +117,9 @@ TEST_SUITE("roundtrip/cwt/countersignatures") {
         REQUIRE(verify_countersignature<openssl_esp256_backend>(key.get(), *countersignature, *chain));
         REQUIRE(verify_countersignature<openssl_esp256_backend>(notary.get(), target->signatures.front(), *countersignature));
 
-        target->payload->front() ^= std::byte{1};
+        auto &embedded = require_optional(target->payload);
+        REQUIRE_EQ(embedded, payload);
+        embedded.front() ^= std::byte{1};
         CHECK_FALSE(verify_sign<openssl_esp256_backend>(key.get(), *target));
         CHECK(verify_countersignature<openssl_esp256_backend>(notary.get(), target->signatures.front(), *countersignature));
         countersignature->signature.front() ^= std::byte{1};
@@ -195,17 +199,19 @@ TEST_SUITE("roundtrip/cwt/countersignatures") {
         source.abbreviated = std::vector<std::byte>{std::byte{3}};
 
         basic_header_map<false, headers> header{.extra = source};
-        auto                             bytes = encode_to_bytes(header);
-        REQUIRE(bytes);
+
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt>(bytes)(header));
+
         basic_header_map<true, countersignature_headers_view> decoded;
-        REQUIRE(make_decoder<codec::cwt>(*bytes)(decoded));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(decoded));
         const auto &signatures = require_optional(decoded.extra.full).signatures;
         REQUIRE(signatures.size() == 1);
         const auto &countersignature = signatures.front();
         REQUIRE(countersignature.signature.size() == 1);
         CHECK(countersignature.signature.front() == std::byte{2});
-        CHECK(countersignature.signature.data() >= bytes->data());
-        CHECK(countersignature.signature.data() < bytes->data() + bytes->size());
+        CHECK(countersignature.signature.data() >= bytes.data());
+        CHECK(countersignature.signature.data() < bytes.data() + bytes.size());
         const auto &nested = require_optional(countersignature.unprotected.extra.full).signatures;
         REQUIRE(nested.size() == 1);
         REQUIRE(nested.front().signature.size() == 1);

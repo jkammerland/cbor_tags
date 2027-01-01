@@ -36,13 +36,11 @@ int main() {
     // Store decoded claims in a claims_set that owns its strings.
     cwt::claims_set received;
 
-    // Decode the claims, copying strings from the buffer.
     auto decoder = make_decoder<codec::cwt>(buffer);
     if (!decoder(received)) {
         return 1;
     }
 
-    // Check the three claim values and complete consumption.
     if (received.issuer != source.issuer || received.subject != source.subject ||
         received.expiration != source.expiration || decoder.tell() != buffer.end()) {
         return 2;

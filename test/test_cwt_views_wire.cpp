@@ -18,9 +18,10 @@ TEST_SUITE("cbor_wire/cwt") {
         CHECK(issuer.size() == 2);
         CHECK(id.size() == 2);
         CHECK(to_hex(*result) == "a30162696402617507420102");
-        const auto encoded = encode_to_bytes(claims);
-        REQUIRE(encoded);
-        CHECK(to_hex(*encoded) == "a30162696402617507420102");
+
+        std::vector<std::byte> encoded;
+        REQUIRE(make_encoder<codec::cwt>(encoded)(claims));
+        CHECK(to_hex(encoded) == "a30162696402617507420102");
         int following{};
         REQUIRE(dec(following));
         CHECK(following == 9);
@@ -175,9 +176,10 @@ TEST_SUITE("cbor_wire/cwt") {
         CHECK(audiences[0].data() == reinterpret_cast<const char *>(bytes.data() + 4));
         CHECK(audiences[1].data() == reinterpret_cast<const char *>(bytes.data() + 6));
         CHECK(to_hex(*result) == "bf039f61616162ffff");
-        const auto encoded = encode_to_bytes(view);
-        REQUIRE(encoded);
-        CHECK(to_hex(*encoded) == "a1038261616162");
+
+        std::vector<std::byte> encoded;
+        REQUIRE(make_encoder<codec::cwt>(encoded)(view));
+        CHECK(to_hex(encoded) == "a1038261616162");
         int following{};
         REQUIRE(dec(following));
         CHECK(following == 9);

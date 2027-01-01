@@ -14,7 +14,6 @@ int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
     std::vector<std::byte> buffer;
 
-    // Define a present value and an absent value.
     std::optional<int> present = 42;
     std::optional<int> absent;
 
@@ -24,17 +23,15 @@ int main() {
         return 1;
     }
 
-    // Declare receivers for both optional states.
     std::optional<int> received_present;
     std::optional<int> received_absent = 99;
 
-    // Decode CBOR null as an empty optional.
+    // CBOR null clears the receiver's previous value.
     auto decoder = make_decoder(buffer);
     if (!decoder(received_present, received_absent)) {
         return 1;
     }
 
-    // Check both optional states.
     if (received_present != present || received_absent.has_value() ||
         decoder.tell() != buffer.end()) {
         return 2;
