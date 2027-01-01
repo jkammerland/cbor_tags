@@ -82,8 +82,9 @@ struct validation_request {
     validation_options options{};
 };
 
-template <typename Source> class resumable_validation_context : public resumable_decode_context<Source, default_options> {
-    using base           = resumable_decode_context<Source, default_options>;
+template <typename Source, typename ContextOptions = default_options>
+class resumable_validation_context : public resumable_decode_context<Source, ContextOptions> {
+    using base           = resumable_decode_context<Source, ContextOptions>;
     using window_decoder = decoder<std::span<const std::byte>, default_options, cbor_header_decoder, cbor_indefinite_decoder>;
 
     // Borrowed from the source. Every wait flushes first, the caller may

@@ -39,6 +39,7 @@ template <> inline constexpr bool                                   is_core_deco
 
 template <typename Source, typename Options, template <typename> typename... Codecs> class resumable_decode_context;
 template <typename Source, typename Options, template <typename> typename... Codecs> class resumable_encode_context;
+template <typename Source, typename Options> class resumable_validation_context;
 
 template <typename T> inline constexpr bool is_resumable_context = false;
 template <typename Source, typename Options, template <typename> typename... Codecs>

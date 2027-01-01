@@ -27,6 +27,15 @@ template <typename Context> struct resumable_factory : resumable_view_types<Cont
     typename Context::source_type &source;
 
     template <typename... T> [[nodiscard]] auto operator()(T &&...values) const { return operation{source, std::forward<T>(values)...}; }
+
+#if CBOR_TAGS_HAS_MEMORY_RESOURCE
+    using resource_operation = resume_operation<typename resource_context<Context>::type>;
+
+    /** Runs the operation and its codec coroutines in the resource, which must outlive the operation. */
+    template <typename... T> [[nodiscard]] auto start_with_resource(std::pmr::memory_resource &resource, T &&...values) const {
+        return resource_operation{resource, source, std::forward<T>(values)...};
+    }
+#endif
 };
 
 /**
@@ -47,6 +56,15 @@ template <typename Context> class storage_resumable_factory : public resumable_v
     storage_resumable_factory &operator=(storage_resumable_factory &&)      = delete;
 
     template <typename... T> [[nodiscard]] auto operator()(T &&...values) & { return operation{source_, std::forward<T>(values)...}; }
+
+#if CBOR_TAGS_HAS_MEMORY_RESOURCE
+    using resource_operation = resume_operation<typename resource_context<Context>::type>;
+
+    /** Runs the operation and its codec coroutines in the resource, which must outlive the operation. */
+    template <typename... T> [[nodiscard]] auto start_with_resource(std::pmr::memory_resource &resource, T &&...values) & {
+        return resource_operation{resource, source_, std::forward<T>(values)...};
+    }
+#endif
 
     template <typename... T> auto operator()(T &&...) && = delete;
 };
@@ -146,6 +164,16 @@ template <ResumableInputSource Source>
         source, detail::validation_request{.count = count, .options = options}};
 }
 
+#if CBOR_TAGS_HAS_MEMORY_RESOURCE
+/** Validates like the overload above and runs in the resource, which must outlive the operation. */
+template <ResumableInputSource Source>
+[[nodiscard]] auto make_resumable_validator(Source &source, std::pmr::memory_resource &resource, std::size_t count = 1,
+                                            validation_options options = {}) {
+    return detail::resume_operation<detail::resumable_validation_context<Source, detail::resource_options<default_options>>>{
+        resource, source, detail::validation_request{.count = count, .options = options}};
+}
+#endif
+
 /**
  * Decodes a sequence from a borrowed source, keeping one current value and one operation.
  * Each successful decode must consume input. Serialize access to the generator and its source.
@@ -158,12 +186,23 @@ class resumable_generator {
     // A sequence has no count bound. A zero-byte result would repeat forever.
     static_assert(!detail::resumable_context_access::consumes_zero_bytes<context_type, T>(), "Generator values must consume input");
 
-    Source                       &source_;
-    T                             value_{};
-    std::optional<operation_type> operation_;
+    Source &source_;
+    // Only takes room when the generator has a resource.
+    struct no_resource {};
+    using resource_pointer = std::conditional_t<context_type::has_resource, detail::frame_resource *, no_resource>;
+
+    CBOR_TAGS_DETAIL_NO_UNIQUE_ADDRESS resource_pointer resource_{};
+    T                                                   value_{};
+    std::optional<operation_type>                       operation_;
 
   public:
-    explicit resumable_generator(Source &source) : source_(source) {}
+    explicit resumable_generator(Source &source)
+        requires(!context_type::has_resource)
+        : source_(source) {}
+
+    resumable_generator(Source &source, detail::frame_resource &resource)
+        requires context_type::has_resource
+        : source_(source), resource_(&resource) {}
 
     resumable_generator(const resumable_generator &)            = delete;
     resumable_generator &operator=(const resumable_generator &) = delete;
@@ -178,7 +217,10 @@ class resumable_generator {
 
         operation_.reset();
         value_ = T{};
-        operation_.emplace(source_, value_);
+        if constexpr (context_type::has_resource)
+            operation_.emplace(*resource_, source_, value_);
+        else
+            operation_.emplace(source_, value_);
         return *operation_;
     }
 
@@ -205,4 +247,12 @@ class resumable_generator {
 template <typename T, template <typename> typename... Codecs, ResumableInputSource Source> auto make_resumable_generator(Source &source) {
     return resumable_generator<T, Source, default_options, Codecs...>{source};
 }
+
+#if CBOR_TAGS_HAS_MEMORY_RESOURCE
+/** Runs every operation started by next() in the resource, which must outlive the generator. */
+template <typename T, template <typename> typename... Codecs, ResumableInputSource Source>
+auto make_resumable_generator(Source &source, std::pmr::memory_resource &resource) {
+    return resumable_generator<T, Source, detail::resource_options<default_options>, Codecs...>{source, resource};
+}
+#endif
 } // namespace cbor::tags

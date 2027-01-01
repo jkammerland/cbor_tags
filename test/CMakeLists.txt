@@ -32,6 +32,17 @@ add_executable(tests)
 file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
 target_sources(tests PRIVATE ${TEST_SOURCES})
 
+# Clang can pass the required alignment of suspended locals to promise
+# allocation. Exercise that path in the resource tests on supported hosts.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC)
+  check_cxx_compiler_flag("-fcoro-aligned-allocation" CBOR_TAGS_TEST_HAS_CORO_ALIGNED_ALLOCATION)
+  if(CBOR_TAGS_TEST_HAS_CORO_ALIGNED_ALLOCATION)
+    set_source_files_properties(test_resumable_memory.cpp PROPERTIES
+      COMPILE_OPTIONS "-fcoro-aligned-allocation"
+      COMPILE_DEFINITIONS "CBOR_TAGS_TEST_ALIGNED_COROUTINE_ALLOCATION=1")
+  endif()
+endif()
+
 # add test include directories
 target_link_libraries(tests PUBLIC test_util)
 
