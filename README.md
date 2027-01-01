@@ -5,7 +5,8 @@
 [![Windows CI](https://github.com/jkammerland/cbor_tags/actions/workflows/windows.yml/badge.svg)](https://github.com/jkammerland/cbor_tags/actions/workflows/windows.yml)
 [![Quality CI](https://github.com/jkammerland/cbor_tags/actions/workflows/quality.yml/badge.svg)](https://github.com/jkammerland/cbor_tags/actions/workflows/quality.yml)
 
-Encode C++ values as [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html) and decode them into your own types. The C++20 core needs no external libraries.
+Encode C++ values as [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html) and decode them into your own types.
+The C++20 core and the full [C++26 STL-only build](#c26-stl-only) need no external libraries.
 
 [Introduction](#introduction) · [Build with CMake](#install-and-link) · [Examples](examples/README.md) · [Documentation](#-documentation) · [Requirements](#-requirements)
 
@@ -1038,6 +1039,9 @@ pattern.
 | C++23 | `CBOR_TAGS_USE_STD_EXPECTED=ON` | fmt 11.0.2+, nameof 0.10.4+ |
 | C++26 STL-only | `CBOR_TAGS_STL_ONLY=ON` | None |
 
+Enabling the optional [OpenSSL backend for CWT](doc/cwt_openssl.md#build-and-package)
+adds OpenSSL Crypto to the full package's dependencies, even in STL-only mode.
+
 The built-in expected header also works independently of the codec. See
 [Expected](doc/expected.md) for its C++23 API, examples, and backend selection.
 
@@ -1139,16 +1143,19 @@ cmake -B build \
   -DCBOR_TAGS_USE_STD_EXPECTED=ON
 ```
 
-For the full API without third-party dependencies, use the C++26 STL-only preset.
+### C++26 STL-only
+
+The full library includes named maps, diagnostic output and CDDL generation.
+This mode requires [C++26 static reflection](#-requirements). The preset
+builds tests by default. Disable them to install offline.
 
 ```bash
-cmake --preset=release-cxx26-stl-only
+cmake --preset=release-cxx26-stl-only \
+  -DCBOR_TAGS_BUILD_TESTS=OFF \
+  -DCBOR_TAGS_OFFLINE=ON
 cmake --build --preset=release-cxx26-stl-only
-cmake --install build/release-cxx26-stl-only
+cmake --install build/release-cxx26-stl-only --prefix "$HOME/.local"
 ```
-
-This mode requires a compiler with C++26 static reflection support. The current
-CI path uses GCC on Fedora with `-std=gnu++26 -freflection`.
 
 ### Package managers
 
