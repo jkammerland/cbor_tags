@@ -7,7 +7,7 @@
 
 Encode C++ values as [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html) and decode them into your own types. The C++20 core needs no external libraries.
 
-[Build with CMake](#install-and-link) · [Examples](examples/README.md) · [Documentation](#-documentation) · [Requirements](#-requirements)
+[Introduction](#introduction) · [Build with CMake](#install-and-link) · [Examples](examples/README.md) · [Documentation](#-documentation) · [Requirements](#-requirements)
 
 ## 🔧 Quick Start
 
@@ -128,6 +128,24 @@ value can follow, [read the first value and its length](doc/options.md#reading-c
 | Validate one item | [`validate_item`](doc/traversal.md) checks CBOR structure and UTF-8. |
 | Process chunks | [Resumable codecs](doc/resumable.md) continue as input or output space becomes available. |
 | Extend the codec | [Custom codecs](doc/codec_extensions.md) define how an application type maps to CBOR. |
+
+## Introduction
+
+This is a library for encoding and decoding Concise Binary Object Representation (CBOR) data. CBOR is a data format designed for small encoded sizes and extensibility without version negotiation. As an information model, CBOR is a superset of JSON, supporting additional data types and custom type definitions via tags 🏷️. Some good examples of different binary formats can be found here [rfc8949-name-conciseness-on-the-wire](https://www.rfc-editor.org/rfc/rfc8949.html#name-conciseness-on-the-wire). Also obligatory [xkcd/927](https://xkcd.com/927/).
+
+The primary advantage of using this library is the ability to define your own data structures and encode/decode them in a way that is both efficient and easy to distribute. All another party needs is to know the tag number and the Concise Data Definition of the object. If using this library on both ends, just the struct definition is enough to encode/decode the data.
+
+See standard specifications for more information:
+
+- CDDL [RFC8610](https://datatracker.ietf.org/doc/html/rfc8610) (Concise Data Definition Language)
+- CBOR [RFC8949](https://datatracker.ietf.org/doc/html/rfc8949) (Concise Binary Object Representation)
+- CBOR Typed Arrays [RFC8746](https://datatracker.ietf.org/doc/html/rfc8746)
+- [experimental] [CBOR Web Token support](doc/experimental_cwt.md)
+
+See [CBOR Conformance](doc/conformance.md) for the library's interoperability
+profile, intentional permissive behavior, and validation boundaries.
+
+The library design is inspired by [zpp_bits](https://github.com/eyalz800/zpp_bits) and [bitsery](https://github.com/fraillt/bitsery), but uses the CBOR standard as binary format instead of a custom one. It also provides intuitive error handling and gives full control over memory layouts and buffer management. By supporting all standard containers and abstractions, the API for handling the data before/after encoding/decoding should be familiar without requiring detailed knowledge of the CBOR format.
 
 ## C++ types and CBOR
 
