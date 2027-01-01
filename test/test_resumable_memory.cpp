@@ -619,6 +619,38 @@ TEST_SUITE("roundtrip/resumable_memory") {
         CHECK(arena.balanced());
     }
 
+    TEST_CASE("initial encoder frame allocation failure preserves the output and permits retry") {
+        storage prefix;
+        REQUIRE(make_encoder(prefix)(1));
+        auto          wire    = prefix;
+        auto          output  = make_output_buffer(wire);
+        auto          encoder = make_resumable_encoder(output);
+        checked_arena arena;
+
+        // Only the operation state fits. Starting the coroutine must release it on failure.
+        arena.grants = 1;
+        CHECK_THROWS_AS(static_cast<void>(encoder.start_with_resource(arena, 93)), std::bad_alloc);
+        CHECK(arena.requests == 1);
+        CHECK(arena.balanced());
+        CHECK(wire == prefix);
+
+        // A successful retry appends one item and reports only the bytes it wrote.
+        arena.grants = -1;
+        {
+            auto       operation = encoder.start_with_resource(arena, 93);
+            const auto result    = operation.result();
+            REQUIRE(result);
+            REQUIRE(wire.size() > prefix.size());
+            CHECK(*result == wire.size() - prefix.size());
+        }
+        CHECK(arena.balanced());
+
+        int first{}, second{};
+        REQUIRE(make_decoder(wire)(first, second));
+        CHECK(first == 1);
+        CHECK(second == 93);
+    }
+
     TEST_CASE("frame allocation honors a requested alignment") {
         checked_arena arena;
         for (const std::size_t size : {1U, 255U, 256U}) {

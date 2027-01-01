@@ -304,15 +304,15 @@ template <typename Context> class [[nodiscard]] resume_operation {
     struct operation_state {
         control_type                       control;
         Context                            context;
-        resumable<status_code>             work{status_code::success};
+        std::size_t                        start;
+        resumable<status_code>             work;
         expected<std::size_t, status_code> result{unexpected<status_code>{status_code::incomplete}};
-        std::size_t                        start{};
         bool                               finished{};
 
         template <typename... Args>
         operation_state(control_type memory, typename Context::source_type &source, Args &&...args)
-            : control(memory), context(source, control), start(resumable_context_access::offset(context)) {
-            work         = context(std::forward<Args>(args)...);
+            : control(memory), context(source, control), start(resumable_context_access::offset(context)),
+              work(context(std::forward<Args>(args)...)) {
             control.leaf = resumable_access::handle(work);
         }
     };
@@ -334,13 +334,13 @@ template <typename Context> class [[nodiscard]] resume_operation {
     static operation_state *make_state(control_type control, typename Context::source_type &source, Args &&...args) {
         if constexpr (has_resource) {
             auto &resource = *control.resource;
-            auto *storage  = resource.allocate(sizeof(operation_state), alignof(operation_state));
-            try {
-                return std::construct_at(static_cast<operation_state *>(storage), control, source, std::forward<Args>(args)...);
-            } catch (...) {
-                resource.deallocate(storage, sizeof(operation_state), alignof(operation_state));
-                throw;
-            }
+            // Keep the raw allocation guarded until all members, including the first frame, exist.
+            auto deallocate = [&resource](void *p) noexcept { resource.deallocate(p, sizeof(operation_state), alignof(operation_state)); };
+            std::unique_ptr<void, decltype(deallocate)> storage{resource.allocate(sizeof(operation_state), alignof(operation_state)),
+                                                                deallocate};
+            auto *state = std::construct_at(static_cast<operation_state *>(storage.get()), control, source, std::forward<Args>(args)...);
+            storage.release();
+            return state;
         } else
             return new operation_state(control, source, std::forward<Args>(args)...);
     }
@@ -397,15 +397,17 @@ template <typename Context> class [[nodiscard]] resume_operation {
         // Acquire before constructing a context: an ordinary codec can finish
         // eagerly while the operation state is being constructed.
         source.acquire();
-        try {
-            source.refresh();
-            state_.reset(make_state(control, source, std::forward<Args>(args)...));
-            drive(*state_);
-        } catch (...) {
-            state_.reset();
-            source.release();
-            throw;
-        }
+
+        // MSVC 19.52 can crash when the first frame allocation throws (#371).
+        // Keep coroutine startup outside try blocks. On failure, destroy the state before releasing the adapter.
+        auto release_source = [](typename Context::source_type *adapter) noexcept { adapter->release(); };
+        std::unique_ptr<typename Context::source_type, decltype(release_source)> acquired{std::addressof(source), release_source};
+        source.refresh();
+        decltype(state_) pending{make_state(control, source, std::forward<Args>(args)...)};
+        drive(*pending);
+
+        state_ = std::move(pending);
+        acquired.release();
     }
 
   public:
