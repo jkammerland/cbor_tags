@@ -341,11 +341,11 @@ template <typename Self, typename Argument> struct resumable_retry_traits<static
 } // namespace cbor::tags
 
 namespace {
-using marker_test::explicit_tokens;
-
 template <typename T> struct marker_setup {
     T initial{};
 };
+
+using marker_test::explicit_tokens;
 
 template <typename T, template <typename> typename Codec = explicit_tokens>
 void check_marker_splits(std::string_view hex, const T &expected, const marker_setup<T> &setup = {}) {
