@@ -162,7 +162,7 @@ TEST_SUITE("roundtrip/resumable_factory") {
         chunks.emplace_back(first);
         CHECK(operation.resume() == resume_state::need_output);
         CHECK(operation.committed_bytes() == 0);
-        chunks.emplace_back(std::span<std::byte>{});
+        chunks.emplace_back();
         CHECK(operation.resume() == resume_state::need_output);
         CHECK(chunks.size() == 2);
         chunks.emplace_back(second);
@@ -181,7 +181,8 @@ TEST_SUITE("roundtrip/resumable_factory") {
     }
 
     TEST_CASE("named factories combine strict integer options with typed array codecs") {
-        const typed_record     expected{"typed", rfc8746::typed_array<std::uint32_t>{std::vector<std::uint32_t>{1, 24, 65536}}};
+        const typed_record     expected{.name   = "typed",
+                                        .values = rfc8746::typed_array<std::uint32_t>{std::vector<std::uint32_t>{1, 24, 65536}}};
         std::vector<std::byte> reference;
         REQUIRE(make_encoder_with_options<strict_integer_decoder_options, codec::typed_array>(reference)(expected));
 
@@ -191,7 +192,7 @@ TEST_SUITE("roundtrip/resumable_factory") {
         auto                   encoder  = make_resumable_encoder_with_options<strict_integer_decoder_options, codec::typed_array>(outputs);
         auto                   encoding = encoder(expected);
         for (auto &byte : bytes) {
-            outputs.emplace_back(std::span{&byte, 1});
+            outputs.emplace_back(&byte, 1);
             encoding.resume();
         }
         REQUIRE(encoding.done());
@@ -208,7 +209,7 @@ TEST_SUITE("roundtrip/resumable_factory") {
         typed_record actual;
         auto         decoding = decoder(actual);
         for (const auto &byte : reference) {
-            inputs.emplace_back(std::span{&byte, 1});
+            inputs.emplace_back(&byte, 1);
             decoding.resume();
         }
         REQUIRE(decoding.done());

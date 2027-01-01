@@ -125,7 +125,7 @@ template <typename Iter1, typename Iter2> class zip_iterator {
     Iter2 it2;
 
   public:
-    zip_iterator(Iter1 it1, Iter2 it2) : it1(std::move(it1)), it2(std::move(it2)) {}
+    zip_iterator(const Iter1 &it1, const Iter2 &it2) : it1(it1), it2(it2) {}
 
     auto operator*() const { return std::make_pair(*it1, *it2); }
 
@@ -362,7 +362,7 @@ TEST_CASE("explicit map range wrappers encode transformed pair views") {
     CHECK_EQ(to_hex(buffer), "a201020304");
 
     buffer.clear();
-    auto member_pairs = std::array{member_pair_entry{1, 2}, member_pair_entry{3, 4}};
+    auto member_pairs = std::array{member_pair_entry{.first = 1, .second = 2}, member_pair_entry{.first = 3, .second = 4}};
     REQUIRE(enc(as_map_range(member_pairs)));
     CHECK_EQ(to_hex(buffer), "a201020304");
 

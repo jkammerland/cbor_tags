@@ -28,9 +28,9 @@ struct packet_message {
 };
 
 packet_message expected_message() {
-    packet_message value{{0, 1ULL << 40, 24, (1ULL << 40) + 1, 65536, (1ULL << 40) + 2},
-                         std::string(157, 's'),
-                         std::vector<std::byte>(197)};
+    packet_message value{.readings = {0, 1ULL << 40, 24, (1ULL << 40) + 1, 65536, (1ULL << 40) + 2},
+                         .station  = std::string(157, 's'),
+                         .payload  = std::vector<std::byte>(197)};
     for (std::size_t index = 0; index != value.payload.size(); ++index)
         value.payload[index] = static_cast<std::byte>(index);
     return value;

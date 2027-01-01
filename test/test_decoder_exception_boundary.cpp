@@ -31,7 +31,7 @@ TEST_CASE("decoder exception boundary preserves consumed input and specific stat
     std::vector<std::byte> wire;
     REQUIRE(make_encoder(wire)(42));
 
-    throwing_record value{0, [] { throw 42; }};
+    throwing_record value{.value = 0, .raise = [] { throw 42; }};
     auto            expected_status = status_code::error;
     SUBCASE("nonstandard exception") {}
     SUBCASE("standard exception") {

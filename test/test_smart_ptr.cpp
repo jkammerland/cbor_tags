@@ -48,7 +48,7 @@ class encode_table {
             if (entry.state != shared_ptr_entry_state::complete) {
                 return cbor::tags::unexpected<status_code>{status_code::error};
             }
-            return shared_ptr_observation{shared_ptr_observation_kind::reference, index};
+            return shared_ptr_observation{.kind = shared_ptr_observation_kind::reference, .index = index};
         }
 
         if (entries_.size() >= limit_) {
@@ -56,8 +56,8 @@ class encode_table {
         }
 
         const auto index = entries_.size();
-        entries_.push_back(entry{key, shared_ptr_entry_state::encoding});
-        return shared_ptr_observation{shared_ptr_observation_kind::first, index};
+        entries_.push_back(entry{.key = key, .state = shared_ptr_entry_state::encoding});
+        return shared_ptr_observation{.kind = shared_ptr_observation_kind::first, .index = index};
     }
 
     [[nodiscard]] expected<void, status_code> observe_untracked() {
@@ -990,7 +990,7 @@ TEST_CASE("unique pointers distinguish tagged and array-wrapped null members fro
         int                count{};
     };
     const auto first  = std::make_unique<tagged>();
-    const auto second = std::make_unique<pair>(pair{std::nullopt, 7});
+    const auto second = std::make_unique<pair>(pair{.item = std::nullopt, .count = 7});
 
     std::vector<std::byte> bytes;
     REQUIRE(make_encoder<codec::unique_ptr>(bytes)(first, second));
@@ -1109,7 +1109,7 @@ TEST_CASE("unique pointer variants dispatch a tagged child through one-member gr
         smart_ptr_test::tagged_record child;
     };
     using choice      = std::variant<int, std::unique_ptr<wrapper>>;
-    const choice sent = std::make_unique<wrapper>(wrapper{{{}, 73}});
+    const choice sent = std::make_unique<wrapper>(wrapper{{.cbor_tag = {}, .value = 73}});
 
     std::vector<std::byte> bytes;
     REQUIRE(make_encoder<codec::unique_ptr>(bytes)(sent, 19));
@@ -1134,7 +1134,7 @@ TEST_CASE("unique pointer variants select the matching tag inside nested tuples"
 
     auto sent                             = std::make_unique<child>();
     std::get<0>(std::get<0>(*sent)).value = 84;
-    const smart_ptr_test::ordinary_shareable other{{}, 9};
+    const smart_ptr_test::ordinary_shareable other{.cbor_tag = {}, .value = 9};
     std::vector<std::byte>                   bytes;
     REQUIRE(make_encoder<codec::unique_ptr>(bytes)(other, sent));
 
@@ -1289,8 +1289,8 @@ TEST_CASE("smart pointer scope callbacks preserve shared state across translatio
     shared_ptr_encode_scope       encode_scope;
     shared_ptr_decode_scope       decode_scope;
     auto                          owner = std::make_shared<int>(42);
-    const shared_ptr_encode_key   key{owner.get(), owner.get()};
-    const shared_ptr_decode_entry entry{owner, key.pointer_type, shared_ptr_entry_state::encoding};
+    const shared_ptr_encode_key   key{.target = owner.get(), .pointer_type = owner.get()};
+    const shared_ptr_decode_entry entry{.pointer = owner, .pointer_type = key.pointer_type, .state = shared_ptr_entry_state::encoding};
 
     const smart_ptr::detail::encode_scope_ref local_encode{encode_scope};
     const auto                                remote_encode = smart_ptr_scope_ref_test::make_encode_ref(encode_scope);
@@ -1597,7 +1597,7 @@ TEST_CASE("a full table rejects a shareable before its payload is read") {
         if (truncated)
             bytes.pop_back();
 
-        smart_ptr_test::ordinary_shareable typed{{}, 9};
+        smart_ptr_test::ordinary_shareable typed{.cbor_tag = {}, .value = 9};
         check(typed);
         CHECK_EQ(typed.value, 9);
 
@@ -1687,7 +1687,7 @@ TEST_CASE("a bounded table resolves both references when a codec rereads the fir
 }
 
 TEST_CASE("a reference-taking observer cannot change the tags seen by the shared pointer codec") {
-    const smart_ptr_test::ordinary_shareable first{{}, 1U};
+    const smart_ptr_test::ordinary_shareable first{.cbor_tag = {}, .value = 1U};
     const auto                               pointer = std::make_shared<std::uint64_t>(2U);
     const std::vector<std::uint64_t>         tags{28, 28, 29};
 
@@ -1937,7 +1937,7 @@ TEST_CASE("shared_ptr identity uses the exact pointer type and target address") 
         std::uint64_t second{};
     };
 
-    auto                                              owner  = std::make_shared<pair>(pair{1U, 2U});
+    auto                                              owner  = std::make_shared<pair>(pair{.first = 1U, .second = 2U});
     auto                                              first  = std::shared_ptr<std::uint64_t>{owner, &owner->first};
     auto                                              second = std::shared_ptr<std::uint64_t>{owner, &owner->second};
     const std::vector<std::shared_ptr<std::uint64_t>> values{first, second};

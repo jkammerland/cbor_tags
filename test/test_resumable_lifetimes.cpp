@@ -188,8 +188,8 @@ struct throwing_offset_output : output_buffer<output_chunks> {
 
     // Instrument the committed cursor and count releases through the derived protocol.
     // NOLINTBEGIN(bugprone-derived-method-shadowing-base-method)
-    position_type position() const { return {base::position(), {}}; }
-    position_type committed_position() const noexcept { return {base::committed_position(), failure}; }
+    position_type position() const { return {.cursor = base::position(), .failure = {}}; }
+    position_type committed_position() const noexcept { return {.cursor = base::committed_position(), .failure = failure}; }
     void          restore(const position_type &position) noexcept { base::restore(position.cursor); }
     void          release() noexcept {
         base::release();
@@ -695,7 +695,7 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         input_chunks  storage;
         auto          source = make_input_source(storage);
         int           frames_destroyed{};
-        hook_lifetime actual{{}, &frames_destroyed};
+        hook_lifetime actual{.value = {}, .frames_destroyed = &frames_destroyed};
         auto          operation = make_resumable_decoder(source)(actual);
         storage.emplace_back(std::span<const std::byte>{bytes}.first(2));
         operation.resume();
@@ -721,7 +721,7 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         input_chunks  storage;
         auto          source = make_input_source(storage);
         int           frames_destroyed{};
-        hook_lifetime actual{{}, &frames_destroyed};
+        hook_lifetime actual{.value = {}, .frames_destroyed = &frames_destroyed};
 
         {
             auto operation = make_resumable_decoder(source)(actual);

@@ -147,9 +147,10 @@ TEST_SUITE("segments/storage") {
     TEST_CASE("custom storage append hooks coalesce dynamic owned bytes") {
         int                                                 append_calls{};
         int                                                 make_owned_calls{};
-        basic_byte_segments<appending_byte_segment_storage> segments{appending_byte_segment_storage{&append_calls, &make_owned_calls}};
-        const auto                                          prefix = patterned_bytes(4096);
-        const auto                                          suffix = patterned_bytes(67);
+        basic_byte_segments<appending_byte_segment_storage> segments{
+            appending_byte_segment_storage{.append_calls = &append_calls, .make_owned_calls = &make_owned_calls}};
+        const auto prefix = patterned_bytes(4096);
+        const auto suffix = patterned_bytes(67);
 
         segments.append_owned(prefix);
         segments.append_owned(suffix);
@@ -182,7 +183,7 @@ TEST_SUITE("segments/storage") {
     }
 
     TEST_CASE("segmented encoder copies an owning encoded item after a borrowed item") {
-        const byte_payload_frame expected{{std::byte{7}, std::byte{3}, std::byte{9}}, patterned_bytes(4096)};
+        const byte_payload_frame expected{.routing = {std::byte{7}, std::byte{3}, std::byte{9}}, .payload = patterned_bytes(4096)};
         std::vector<std::byte>   routing_item;
         auto                     routing_encoder = make_encoder(routing_item);
         REQUIRE(routing_encoder(expected.routing));

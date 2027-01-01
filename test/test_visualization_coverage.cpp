@@ -55,7 +55,7 @@ bool has_annotation_row(std::string_view annotation, std::string_view left, std:
 
         const auto row  = annotation.substr(row_begin, row_end - row_begin);
         const auto hash = row.find('#');
-        if (hash != std::string_view::npos && row.substr(0, left.size()) == left && row.substr(hash) == comment) {
+        if (hash != std::string_view::npos && row.starts_with(left) && row.substr(hash) == comment) {
             auto padding_only = true;
             for (auto index = left.size(); index < hash; ++index) {
                 padding_only = padding_only && row[index] == ' ';

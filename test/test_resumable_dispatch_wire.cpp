@@ -410,18 +410,18 @@ template <typename T, typename Self> struct resumable_retry_traits<T, tag_log<Se
 
 TEST_SUITE("cbor_wire/resumable") {
     TEST_CASE("mutable codec selection matches the argument at every output split") {
-        point value{1, 2};
+        point value{.x = 1, .y = 2};
         check_encoding_splits<reverse_point>([&]() -> point & { return value; }, {0x82, 2, 1});
         check_encoding_splits<reverse_point>([&]() -> const point & { return value; }, {0x82, 1, 2});
-        check_encoding_splits<reverse_point>([] { return point{1, 2}; }, {0x82, 1, 2});
+        check_encoding_splits<reverse_point>([] { return point{.x = 1, .y = 2}; }, {0x82, 1, 2});
         check_encoding_splits<reverse_point>([] { return std::uint32_t{1}; }, {1});
     }
 
     TEST_CASE("one codec distinguishes mutable, const and temporary points at every output split") {
-        point value{4, 5};
+        point value{.x = 4, .y = 5};
         check_encoding_splits<point_overloads>([&]() -> point & { return value; }, {0x83, 1, 4, 5});
         check_encoding_splits<point_overloads>([&]() -> const point & { return value; }, {0x83, 2, 4, 5});
-        check_encoding_splits<point_overloads>([] { return point{4, 5}; }, {0x83, 3, 4, 5});
+        check_encoding_splits<point_overloads>([] { return point{.x = 4, .y = 5}; }, {0x83, 3, 4, 5});
     }
 
     TEST_CASE("a converted temporary keeps its value category across retries") {
@@ -431,7 +431,7 @@ TEST_SUITE("cbor_wire/resumable") {
     }
 
     TEST_CASE("a temporary codec receives owned arguments and generated values as rvalues") {
-        check_encoding_splits<temporary_codec>([] { return point{1, 2}; }, {0x82, 2, 1});
+        check_encoding_splits<temporary_codec>([] { return point{.x = 1, .y = 2}; }, {0x82, 2, 1});
         check_encoding_splits<temporary_codec>([] { return ct::as_array_range(std::views::iota(std::uint32_t{1}, std::uint32_t{3})); },
                                                {0x82, 2, 3});
     }
@@ -473,7 +473,7 @@ TEST_SUITE("cbor_wire/resumable") {
             int                value;
         };
         ten           inline_tag{1};
-        tagged_field  field{{}, 1};
+        tagged_field  field{.cbor_tag = {}, .value = 1};
         ten_with_hook hooked{1};
         auto          tuple = std::tuple{ct::static_tag<10>{}, 1};
 
@@ -486,21 +486,21 @@ TEST_SUITE("cbor_wire/resumable") {
     }
 
     TEST_CASE("implicit group headers dispatch through the ordinary array header overload") {
-        check_encoding_splits<tagged_group>([] { return point{1, 2}; }, {0xc7, 0x82, 1, 2});
+        check_encoding_splits<tagged_group>([] { return point{.x = 1, .y = 2}; }, {0xc7, 0x82, 1, 2});
         check_encoding_splits<tagged_group>([] { return std::tuple{1, 2}; }, {0xc7, 0x82, 1, 2});
         check_encoding_splits<tagged_group>([] { return ct::wrap_as_array{1, 2}; }, {0x82, 1, 2});
     }
 
     TEST_CASE("implicit array headers count only the fields following a tag") {
         check_encoding_splits<tagged_group>([] { return ten{1}; }, {0xca, 1});
-        check_encoding_splits<tagged_group>([] { return inline_pair{1, 2}; }, {0xca, 0xc7, 0x82, 1, 2});
-        check_encoding_splits<tagged_group>([] { return field_pair{{}, 1, 2}; }, {0xca, 0xc7, 0x82, 1, 2});
+        check_encoding_splits<tagged_group>([] { return inline_pair{.x = 1, .y = 2}; }, {0xca, 0xc7, 0x82, 1, 2});
+        check_encoding_splits<tagged_group>([] { return field_pair{.cbor_tag = {}, .x = 1, .y = 2}; }, {0xca, 0xc7, 0x82, 1, 2});
         check_encoding_splits<tagged_group>([] { return std::tuple{ct::static_tag<10>{}, 1, 2}; }, {0xca, 0xc7, 0x82, 1, 2});
     }
 
     TEST_CASE("tagged records and tuples ignore unrelated application tuple helpers") {
         using group_adl_test::record;
-        check_encoding_splits<tagged_group>([] { return record{{}, {1}}; }, {0xca, 1});
+        check_encoding_splits<tagged_group>([] { return record{.cbor_tag = {}, .item = {1}}; }, {0xca, 1});
         check_encoding_splits<tagged_group>([] { return std::tuple{ct::static_tag<10>{}, group_adl_test::field{1}}; }, {0xca, 1});
 
         const std::array bytes{std::byte{0xca}, std::byte{1}};
@@ -540,7 +540,7 @@ TEST_SUITE("cbor_wire/resumable") {
             CHECK(resumed == bytes);
         };
 
-        point                    value{1, 2};
+        point                    value{.x = 1, .y = 2};
         std::optional<point>     optional{value};
         std::variant<point, int> variant{value};
         struct record {
@@ -651,9 +651,11 @@ TEST_SUITE("cbor_wire/resumable") {
         };
         const std::array samples{
             // 10(5), 1000(5) with two more bytes of tag number, 11("abc")
-            sample{{std::byte{0xca}, std::byte{0x05}}, 10, 0},
-            sample{{std::byte{0xd9}, std::byte{0x03}, std::byte{0xe8}, std::byte{0x05}}, 1000, 1},
-            sample{{std::byte{0xcb}, std::byte{0x63}, std::byte{0x61}, std::byte{0x62}, std::byte{0x63}}, 11, 2},
+            sample{.wire = {std::byte{0xca}, std::byte{0x05}}, .tag = 10, .alternative = 0},
+            sample{.wire = {std::byte{0xd9}, std::byte{0x03}, std::byte{0xe8}, std::byte{0x05}}, .tag = 1000, .alternative = 1},
+            sample{.wire        = {std::byte{0xcb}, std::byte{0x63}, std::byte{0x61}, std::byte{0x62}, std::byte{0x63}},
+                   .tag         = 11,
+                   .alternative = 2},
         };
 
         for (const auto &[wire, tag, alternative] : samples) {

@@ -97,9 +97,9 @@ template <typename T> void check_ready_and_missing(const T &expected) {
 TEST_SUITE("roundtrip/resumable") {
 
     TEST_CASE("ready metadata forwarding keeps temporary tuples and aggregates alive while suspended") {
-        check_ready_and_missing(ready_record{"owned aggregate text", 0.125F});
+        check_ready_and_missing(ready_record{.text = "owned aggregate text", .value = 0.125F});
         check_ready_and_missing(std::tuple{std::string{"owned tuple text"}, 0.125F});
-        check_ready_and_missing(std::optional<ready_record>{ready_record{"optional group", 32.5F}});
+        check_ready_and_missing(std::optional<ready_record>{ready_record{.text = "optional group", .value = 32.5F}});
         check_ready_and_missing(std::optional<ready_record>{});
     }
 
@@ -167,7 +167,8 @@ TEST_SUITE("roundtrip/resumable") {
     TEST_CASE("payload continuations observe each single pass byte once across empty output windows") {
         const std::list<std::byte> bytes{std::byte{0x13}, std::byte{0x29}, std::byte{0x57}};
         std::size_t                reads{};
-        auto range = std::ranges::subrange{observed_byte_iterator{bytes.begin(), &reads}, observed_byte_iterator{bytes.end(), &reads}};
+        auto                       range = std::ranges::subrange{observed_byte_iterator{.current = bytes.begin(), .reads = &reads},
+                                                                 observed_byte_iterator{.current = bytes.end(), .reads = &reads}};
         static_assert(std::ranges::input_range<decltype(range)>);
         static_assert(!std::ranges::forward_range<decltype(range)>);
         std::vector<std::byte>                                            output(bytes.size());
@@ -182,7 +183,7 @@ TEST_SUITE("roundtrip/resumable") {
         std::exchange(control.leaf, {}).resume();
         CHECK(reads == 1U);
         for (auto &byte : output) {
-            storage.emplace_back(std::span{&byte, 1});
+            storage.emplace_back(&byte, 1);
             sink.refresh();
             REQUIRE(control.leaf);
             std::exchange(control.leaf, {}).resume();
@@ -196,7 +197,7 @@ TEST_SUITE("roundtrip/resumable") {
     TEST_CASE("optional and variant availability wait and cancel without changing their values") {
         input_chunks                storage;
         auto                        source = make_input_source(storage);
-        std::optional<ready_record> optional{ready_record{"retained", 1.25F}};
+        std::optional<ready_record> optional{ready_record{.text = "retained", .value = 1.25F}};
         {
             auto operation = make_resumable_decoder(source)(optional);
             REQUIRE_FALSE(operation.done());

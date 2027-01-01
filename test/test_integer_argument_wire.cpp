@@ -38,10 +38,12 @@ struct argument_fixture {
 };
 
 constexpr std::array argument_fixtures{
-    argument_fixture{{0x18, 0xa5, 0x07}, 1, 0xa5},
-    argument_fixture{{0x19, 0x81, 0x23, 0x07}, 2, 0x8123},
-    argument_fixture{{0x1a, 0x89, 0xab, 0xcd, 0xef, 0x07}, 4, 0x89abcdef},
-    argument_fixture{{0x1b, 0x81, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x07}, 8, 0x8123456789abcdefULL},
+    argument_fixture{.bytes = {0x18, 0xa5, 0x07}, .payload_size = 1, .value = 0xa5},
+    argument_fixture{.bytes = {0x19, 0x81, 0x23, 0x07}, .payload_size = 2, .value = 0x8123},
+    argument_fixture{.bytes = {0x1a, 0x89, 0xab, 0xcd, 0xef, 0x07}, .payload_size = 4, .value = 0x89abcdef},
+    argument_fixture{.bytes        = {0x1b, 0x81, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x07},
+                     .payload_size = 8,
+                     .value        = 0x8123456789abcdefULL},
 };
 
 constexpr std::array constexpr_payload{std::byte{0x81}, std::byte{0x23}, std::byte{0x45}, std::byte{0x67},
@@ -87,8 +89,8 @@ struct counting_unsized_argument_range {
     std::span<const std::byte> bytes;
     mutable std::size_t        increments{};
 
-    iterator begin() const noexcept { return {bytes.data(), &increments}; }
-    iterator end() const noexcept { return {bytes.data() + bytes.size(), &increments}; }
+    iterator begin() const noexcept { return {.current = bytes.data(), .increments = &increments}; }
+    iterator end() const noexcept { return {.current = bytes.data() + bytes.size(), .increments = &increments}; }
 };
 
 static_assert(CborInputBuffer<counting_unsized_argument_range>);
@@ -200,7 +202,7 @@ TEST_SUITE("cbor_wire/integer_arguments") {
                 CHECK_EQ(value, 99);
                 CHECK(sized_dec.tell() == sized.begin() + (size == 0 ? 0 : 1));
 
-                const counting_unsized_argument_range unsized{{storage.data(), size}};
+                const counting_unsized_argument_range unsized{.bytes = {storage.data(), size}};
                 auto                                  unsized_dec    = make_decoder(unsized);
                 const auto                            unsized_result = unsized_dec(value);
                 REQUIRE_FALSE(unsized_result);
@@ -209,7 +211,7 @@ TEST_SUITE("cbor_wire/integer_arguments") {
                 CHECK(unsized_dec.tell() == unsized.end());
                 CHECK_EQ(unsized.increments, size);
             }
-            const counting_unsized_argument_range input{{storage.data(), fixture.payload_size + 2}};
+            const counting_unsized_argument_range input{.bytes = {storage.data(), fixture.payload_size + 2}};
             auto                                  dec = make_decoder(input);
             std::uint64_t                         value{};
             REQUIRE(dec(value));

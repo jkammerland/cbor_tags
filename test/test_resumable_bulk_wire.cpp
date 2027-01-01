@@ -67,9 +67,9 @@ class named_helper_source {
     };
 
     explicit named_helper_source(std::span<const std::byte> bytes) : bytes_(bytes) {}
-    position_type begin() const { return {this, 0}; }
-    position_type end() const { return {this, bytes_.size()}; }
-    position_type committed_position() const noexcept { return {this, committed_}; }
+    position_type begin() const { return {.source = this, .index = 0}; }
+    position_type end() const { return {.source = this, .index = bytes_.size()}; }
+    position_type committed_position() const noexcept { return {.source = this, .index = committed_}; }
     void          commit(position_type position) { committed_ = position.index; }
     auto          remaining(position_type position) const { return std::ranges::subrange(position, end()); }
     void          refresh() {}
@@ -250,10 +250,10 @@ struct counted_node_chunk {
     std::list<std::byte> bytes;
     node_read_counts    *counts;
 
-    node_read_iterator begin() { return {bytes.begin(), counts}; }
+    node_read_iterator begin() { return {.position = bytes.begin(), .counts = counts}; }
     node_read_iterator end() {
         ++counts->ends;
-        return {bytes.end(), counts};
+        return {.position = bytes.end(), .counts = counts};
     }
     std::size_t size() const { return bytes.size(); }
 };
@@ -577,10 +577,11 @@ TEST_SUITE("cbor_wire/resumable_bulk") {
         std::array<std::size_t, 2> boundary_calls{};
         for (const std::size_t length : {1U, 600U}) {
             node_read_counts              counts;
-            std::list<counted_node_chunk> chunks{{{expected.begin(), expected.begin() + static_cast<std::ptrdiff_t>(length)}, &counts}};
-            auto                          source   = ct::make_input_source(chunks);
-            auto                          position = source.begin();
-            counts                                 = {};
+            std::list<counted_node_chunk> chunks{
+                {.bytes = {expected.begin(), expected.begin() + static_cast<std::ptrdiff_t>(length)}, .counts = &counts}};
+            auto source   = ct::make_input_source(chunks);
+            auto position = source.begin();
+            counts        = {};
             std::vector<std::byte> actual(length);
             REQUIRE(position.read_bytes(actual) == length);
             CHECK(position.offset() == length);
@@ -602,7 +603,7 @@ TEST_SUITE("cbor_wire/resumable_bulk") {
         const auto                    expected = node_payload();
         const auto                    wire     = node_payload_wire(expected);
         node_read_counts              counts;
-        std::list<counted_node_chunk> chunks{{{wire.begin(), wire.begin() + 211}, &counts}};
+        std::list<counted_node_chunk> chunks{{.bytes = {wire.begin(), wire.begin() + 211}, .counts = &counts}};
         auto                          source  = ct::make_input_source(chunks);
         auto                          decoder = ct::make_resumable_decoder(source);
         std::list<std::byte>          actual;
@@ -613,7 +614,7 @@ TEST_SUITE("cbor_wire/resumable_bulk") {
 
         // Establish progress through public admission, then fail inside a
         // later read without requiring any particular internal batch size.
-        chunks.push_back({{wire.begin() + 211, wire.end()}, &counts});
+        chunks.push_back({.bytes = {wire.begin() + 211, wire.end()}, .counts = &counts});
         source.refresh();
         counts.throw_at = counts.dereferences + 44;
         REQUIRE(operation.resume() == ct::resume_state::done);

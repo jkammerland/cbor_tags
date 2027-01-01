@@ -151,8 +151,8 @@ struct counted_unsized_input {
     std::span<const std::byte> bytes;
     mutable std::size_t        increments{};
 
-    auto begin() const noexcept { return iterator{bytes.data(), &increments}; }
-    auto end() const noexcept { return iterator{bytes.data() + bytes.size(), &increments}; }
+    auto begin() const noexcept { return iterator{.current = bytes.data(), .increments = &increments}; }
+    auto end() const noexcept { return iterator{.current = bytes.data() + bytes.size(), .increments = &increments}; }
 };
 
 static_assert(CborInputBuffer<counted_unsized_input>);
@@ -611,7 +611,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         std::vector<unsigned> numbers;
         const auto            result = dec(numbers);
         REQUIRE_FALSE(result);
-        const decode_error failure{result.error(), dec.byte_offset()};
+        const decode_error failure{.code = result.error(), .byte_offset = dec.byte_offset()};
         CHECK_EQ(failure.code, status_code::no_match_for_uint_on_buffer);
         CHECK_EQ(failure.byte_offset, 5U);
         CHECK(dec.tell() == input.cbegin() + 5);
@@ -629,7 +629,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK_EQ(dec.byte_offset(), 1U);
 
         // The unsized reader discovers the same truncation at the end.
-        counted_unsized_input input{bytes};
+        counted_unsized_input input{.bytes = bytes};
         auto                  unsized = make_decoder(input);
         const auto            partial = unsized(text);
         REQUIRE_FALSE(partial);
@@ -666,7 +666,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         static_assert(std::same_as<narrow_range::size_type, std::size_t>);
 
         const auto             bytes = to_bytes("4161");
-        narrow_range           input{{bytes}};
+        narrow_range           input{{.bytes = bytes}};
         auto                   decoder = make_decoder(input);
         std::vector<std::byte> received;
         const auto             result = decoder(as_bstr_sink([&](std::span<const std::byte> piece) {
@@ -695,14 +695,14 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         bytes.insert(bytes.end(), 254, std::byte{'a'});
         bytes.push_back(std::byte{1});
 
-        narrow_input input{{bytes}};
+        narrow_input input{{.bytes = bytes}};
         const auto   prefix = decode_prefix<std::string>(input);
         REQUIRE(prefix);
         CHECK_EQ(prefix->value, std::string(254, 'a'));
         CHECK_EQ(prefix->bytes_consumed, 256U);
         CHECK_EQ(input.increments, 256U);
 
-        narrow_input other{{bytes}};
+        narrow_input other{{.bytes = bytes}};
         const auto   exact = decode_exact<std::string>(other);
         REQUIRE_FALSE(exact);
         CHECK_EQ(exact.error().code, status_code::trailing_input);
@@ -712,14 +712,14 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
 
     TEST_CASE("exact messages reject untouched trailing input and prefixes count only the requested value") {
         const auto            bytes = to_bytes("62616207");
-        counted_unsized_input input{bytes};
+        counted_unsized_input input{.bytes = bytes};
         const auto            exact = decode_exact<std::string>(input);
         REQUIRE_FALSE(exact);
         CHECK_EQ(exact.error().code, status_code::trailing_input);
         CHECK_EQ(exact.error().byte_offset, 3U);
         CHECK_EQ(input.increments, 3U);
 
-        counted_unsized_input other{bytes};
+        counted_unsized_input other{.bytes = bytes};
         const auto            prefix = decode_prefix<std::string>(other);
         REQUIRE(prefix);
         CHECK_EQ(prefix->value, "ab");
@@ -800,7 +800,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK_EQ(short_text.error().code, status_code::incomplete);
         CHECK_EQ(short_text.error().byte_offset, 1U);
 
-        counted_unsized_input input{bytes};
+        counted_unsized_input input{.bytes = bytes};
         const auto            prefix = decode_prefix<std::string>(input);
         REQUIRE_FALSE(prefix);
         CHECK_EQ(prefix.error().code, status_code::incomplete);
@@ -828,7 +828,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
 
     TEST_CASE("unsized non-contiguous byte counts add no input traversal") {
         const auto            bytes = to_bytes("011818d84e48010000000200000007");
-        counted_unsized_input input{bytes};
+        counted_unsized_input input{.bytes = bytes};
         auto                  dec = make_decoder_with_options<count_options, codec::typed_array>(input);
         unsigned              one{}, twenty_four{};
         const auto            scalars = dec(one, twenty_four);
@@ -851,7 +851,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK_EQ(input.increments, bytes.size());
 
         const auto            truncated_bytes = to_bytes("d84e4801000000ff");
-        counted_unsized_input truncated{truncated_bytes};
+        counted_unsized_input truncated{.bytes = truncated_bytes};
         const auto failure = make_decoder_with_options<count_options, codec::typed_array>(truncated)(rfc8746::as_typed_array(values));
         REQUIRE_FALSE(failure);
         CHECK_EQ(failure.error(), status_code::incomplete);

@@ -35,7 +35,7 @@ namespace {
 using input_chunks  = std::list<std::span<const std::byte>>;
 using output_chunks = std::list<std::span<std::byte>>;
 
-std::string make_label() { return std::string(40, 'x'); }
+auto make_label() { return std::string(40, 'x'); }
 
 // The label is put together in the call, so what the wrapper gets is a temporary
 struct relabelled {
@@ -103,7 +103,7 @@ template <typename Self> struct weight_doubling_codec : codec::base<Self> {
         if (!result)
             return result.error();
 
-        value = {id, doubled / 2};
+        value = {.id = id, .weight = doubled / 2};
         return status_code::success;
     }
 
@@ -117,7 +117,7 @@ template <typename Self> struct weight_doubling_codec : codec::base<Self> {
         int        doubled{};
         const auto status = co_await static_cast<Self &>(*this)(wrap_as_array{id, doubled});
         if (status == status_code::success)
-            value = {id, doubled / 2};
+            value = {.id = id, .weight = doubled / 2};
         co_return status;
     }
 };
@@ -125,7 +125,7 @@ template <typename Self> struct weight_doubling_codec : codec::base<Self> {
 // Encodes and decodes weighted{1, 111} with a resumable encoder and decoder
 // that have Codecs installed, and expects these bytes in between
 template <template <typename> typename... Codecs> void check_weighted_wire(std::string_view expected_hex) {
-    const weighted         expected{1, 111};
+    const weighted         expected{.id = 1, .weight = 111};
     std::vector<std::byte> wire;
 
     // Encode
@@ -274,12 +274,12 @@ TEST_SUITE("cbor_wire/resumable") {
         std::vector<std::byte> bytes;
         auto                   encoder = make_resumable_encoder(bytes);
         SUBCASE("nested free hooks") {
-            const std::vector<explicitly_resumable_record> records{{65536, "nested continuation"}};
+            const std::vector<explicitly_resumable_record> records{{.number = 65536, .text = "nested continuation"}};
             REQUIRE(encoder(records).result());
             CHECK(to_hex(bytes) == "81821a00010000736e657374656420636f6e74696e756174696f6e");
         }
         SUBCASE("transcode") {
-            const explicitly_transcoded_record record{65536, "shared continuation"};
+            const explicitly_transcoded_record record{.number = 65536, .text = "shared continuation"};
             REQUIRE(encoder(record).result());
             CHECK(to_hex(bytes) == "821a000100007373686172656420636f6e74696e756174696f6e");
         }
@@ -291,7 +291,7 @@ TEST_SUITE("cbor_wire/resumable") {
     }
 
     TEST_CASE("an installed mixin hook goes before the hooks a type has itself") {
-        const weighted expected{1, 111};
+        const weighted expected{.id = 1, .weight = 111};
 
         // The ordinary encoder and decoder let the installed codec go first
         std::vector<std::byte> reference;
@@ -307,7 +307,7 @@ TEST_SUITE("cbor_wire/resumable") {
     }
 
     TEST_CASE("a mutable value's hook is not tried on a const one") {
-        visited_point          value{1, 2};
+        visited_point          value{.x = 1, .y = 2};
         std::vector<std::byte> wire;
 
         // Encode
@@ -329,7 +329,7 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(actual.y == 2);
 
         // An encode hook goes through the same checks
-        visited_encode_point   encode_only{1, 2};
+        visited_encode_point   encode_only{.x = 1, .y = 2};
         std::vector<std::byte> encode_only_wire;
         auto                   encode_only_encoder   = make_resumable_encoder(encode_only_wire);
         auto                   encode_only_operation = encode_only_encoder(encode_only);

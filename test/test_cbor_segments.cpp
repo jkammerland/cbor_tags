@@ -291,15 +291,15 @@ TEST_CASE("segment header encoding covers CBOR size boundaries") {
     };
 
     constexpr std::array cases{
-        header_case{0, "40", "c0"},
-        header_case{23, "57", "d7"},
-        header_case{24, "5818", "d818"},
-        header_case{255, "58ff", "d8ff"},
-        header_case{256, "590100", "d90100"},
-        header_case{65535, "59ffff", "d9ffff"},
-        header_case{65536, "5a00010000", "da00010000"},
-        header_case{0xFFFFFFFFULL, "5affffffff", "daffffffff"},
-        header_case{0x100000000ULL, "5b0000000100000000", "db0000000100000000"},
+        header_case{.value = 0, .bstr_hex = "40", .tag_hex = "c0"},
+        header_case{.value = 23, .bstr_hex = "57", .tag_hex = "d7"},
+        header_case{.value = 24, .bstr_hex = "5818", .tag_hex = "d818"},
+        header_case{.value = 255, .bstr_hex = "58ff", .tag_hex = "d8ff"},
+        header_case{.value = 256, .bstr_hex = "590100", .tag_hex = "d90100"},
+        header_case{.value = 65535, .bstr_hex = "59ffff", .tag_hex = "d9ffff"},
+        header_case{.value = 65536, .bstr_hex = "5a00010000", .tag_hex = "da00010000"},
+        header_case{.value = 0xFFFFFFFFULL, .bstr_hex = "5affffffff", .tag_hex = "daffffffff"},
+        header_case{.value = 0x100000000ULL, .bstr_hex = "5b0000000100000000", .tag_hex = "db0000000100000000"},
     };
 
     for (const auto &test_case : cases) {
@@ -346,15 +346,20 @@ TEST_CASE("cbor segments can be used as the normal encoder output backend") {
 TEST_CASE("segmented output roundtrips realistic aggregate composition") {
     std::vector<std::byte>        payload{std::byte{0x00}, std::byte{0x7f}, std::byte{0xff}};
     std::vector<segmented_sample> samples{
-        {"temperature", std::int64_t{-12}, std::string{"C"}},
-        {"mode", std::string{"maintenance"}, std::nullopt},
-        {"interlock", true, std::nullopt},
+        {.name = "temperature", .value = std::int64_t{-12}, .unit = std::string{"C"}},
+        {.name = "mode", .value = std::string{"maintenance"}, .unit = std::nullopt},
+        {.name = "interlock", .value = true, .unit = std::nullopt},
     };
     std::map<std::string, std::vector<int>> metrics{{"recent", {1, 2, 3}}, {"older", {4}}};
 
-    auto check_roundtrip = [&](std::variant<std::string, bool> result, std::optional<std::string> note) {
+    auto check_roundtrip = [&](const std::variant<std::string, bool> &result, const std::optional<std::string> &note) {
         auto input = segmented_report_input{
-            segmented_report_state::active, note, samples, result, metrics, as_bstr_range(std::span<const std::byte>{payload}),
+            .state   = segmented_report_state::active,
+            .note    = note,
+            .samples = samples,
+            .result  = result,
+            .metrics = metrics,
+            .payload = as_bstr_range(std::span<const std::byte>{payload}),
         };
 
         byte_segments segmented;
@@ -368,7 +373,12 @@ TEST_CASE("segmented output roundtrips realistic aggregate composition") {
         REQUIRE(dec(output));
         REQUIRE(dec.tell() == flattened.end());
 
-        const segmented_report_output expected{segmented_report_state::active, note, samples, result, metrics, payload};
+        const segmented_report_output expected{.state   = segmented_report_state::active,
+                                               .note    = note,
+                                               .samples = samples,
+                                               .result  = result,
+                                               .metrics = metrics,
+                                               .payload = payload};
         CHECK(output == expected);
     };
 

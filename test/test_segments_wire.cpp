@@ -53,10 +53,10 @@ TEST_SUITE("cbor_wire/segments") {
             status_code      strict_status;
         };
         constexpr std::array cases{
-            fixture{"61ff", status_code::invalid_utf8_sequence},
-            fixture{"f800", status_code::malformed_structure},
-            fixture{"6161", status_code::success},
-            fixture{"f820", status_code::success},
+            fixture{.hex = "61ff", .strict_status = status_code::invalid_utf8_sequence},
+            fixture{.hex = "f800", .strict_status = status_code::malformed_structure},
+            fixture{.hex = "6161", .strict_status = status_code::success},
+            fixture{.hex = "f820", .strict_status = status_code::success},
         };
 
         for (const auto &test : cases) {

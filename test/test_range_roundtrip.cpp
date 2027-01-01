@@ -92,9 +92,9 @@ template <typename Encoded, typename Decoded> std::vector<std::byte> roundtrip_t
 
 TEST_CASE("explicit range wrappers roundtrip realistic aggregate composition") {
     std::vector<ranged_sample> samples{
-        {"temperature", std::int64_t{-12}, std::string{"C"}, {{1, 2, 3}, {4}}},
-        {"mode", std::string{"maintenance"}, std::nullopt, {{5, 6}}},
-        {"interlock", true, std::nullopt, {}},
+        {.name = "temperature", .value = std::int64_t{-12}, .unit = std::string{"C"}, .windows = {{1, 2, 3}, {4}}},
+        {.name = "mode", .value = std::string{"maintenance"}, .unit = std::nullopt, .windows = {{5, 6}}},
+        {.name = "interlock", .value = true, .unit = std::nullopt, .windows = {}},
     };
     std::vector<std::pair<std::string, std::vector<int>>> metrics{
         {"recent", {1, 2, 3}},
@@ -104,13 +104,20 @@ TEST_CASE("explicit range wrappers roundtrip realistic aggregate composition") {
     std::string            label{"line-controller"};
 
     auto input = ranged_report_input{
-        ranged_report_state::active, std::optional<std::string>{"calibrated"},
-        as_array_range(samples),     as_map_range(metrics),
-        as_bstr_range(payload),      as_tstr_range(label),
+        .state   = ranged_report_state::active,
+        .note    = std::optional<std::string>{"calibrated"},
+        .samples = as_array_range(samples),
+        .metrics = as_map_range(metrics),
+        .payload = as_bstr_range(payload),
+        .label   = as_tstr_range(label),
     };
     ranged_report_output output;
-    ranged_report_output expected{
-        ranged_report_state::active, std::string{"calibrated"}, samples, {{"older", {4}}, {"recent", {1, 2, 3}}}, payload, label};
+    ranged_report_output expected{.state   = ranged_report_state::active,
+                                  .note    = std::string{"calibrated"},
+                                  .samples = samples,
+                                  .metrics = {{"older", {4}}, {"recent", {1, 2, 3}}},
+                                  .payload = payload,
+                                  .label   = label};
 
     test_support::roundtrip_into(input, output);
     CHECK(output == expected);
@@ -215,7 +222,7 @@ TEST_CASE("explicit map range wrappers roundtrip tuple, member, and nested value
     }
 
     {
-        auto               member_pairs = std::array{roundtrip_member_pair{1, 2}, roundtrip_member_pair{3, 4}};
+        auto member_pairs = std::array{roundtrip_member_pair{.first = 1, .second = 2}, roundtrip_member_pair{.first = 3, .second = 4}};
         std::map<int, int> decoded;
 
         roundtrip_through_vector(as_map_range(member_pairs), decoded);

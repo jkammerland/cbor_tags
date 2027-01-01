@@ -419,7 +419,7 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
             auto                   operation = make_operation(sink);
             REQUIRE_FALSE(operation.done());
             for (auto &byte : output) {
-                chunks.emplace_back(std::span{&byte, 1});
+                chunks.emplace_back(&byte, 1);
                 operation.resume();
             }
             REQUIRE(operation.done());
@@ -451,7 +451,7 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         array_type             actual;
         auto                   decoder = make_resumable_decoder<codec::typed_array>(source)(actual);
         for (auto iterator = linked.cbegin(); iterator != linked.cend(); ++iterator) {
-            input_storage.emplace_back(input_chunk{iterator, std::next(iterator)});
+            input_storage.emplace_back(iterator, std::next(iterator));
             decoder.resume();
         }
         REQUIRE(decoder.done());
@@ -466,7 +466,7 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         auto                    sink    = make_output_buffer(output_storage);
         auto                    encoder = make_resumable_encoder<codec::typed_array>(sink)(expected);
         for (auto iterator = output.begin(); iterator != output.end(); ++iterator) {
-            output_storage.emplace_back(output_chunk{iterator, std::next(iterator)});
+            output_storage.emplace_back(iterator, std::next(iterator));
             encoder.resume();
         }
         REQUIRE(encoder.done());
@@ -497,8 +497,8 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         static_assert(!std::ranges::sized_range<decltype(source)>);
         array_type actual;
         auto       operation = make_resumable_decoder<codec::typed_array>(source)(actual);
-        chunks.emplace_back(counted_input_chunk{counted_typed_array_iterator{header.cbegin(), &increments},
-                                                counted_typed_array_iterator{header.cend(), &increments}});
+        chunks.emplace_back(counted_typed_array_iterator{.position = header.cbegin(), .increments = &increments},
+                            counted_typed_array_iterator{.position = header.cend(), .increments = &increments});
         operation.resume();
         REQUIRE_FALSE(operation.done());
         CHECK(actual.values().empty());
@@ -506,8 +506,8 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         CHECK(increments == header.size());
 
         // A complete admitted payload catches both prewalks and repeated decoding.
-        chunks.emplace_back(counted_input_chunk{counted_typed_array_iterator{payload.cbegin(), &increments},
-                                                counted_typed_array_iterator{payload.cend(), &increments}});
+        chunks.emplace_back(counted_typed_array_iterator{.position = payload.cbegin(), .increments = &increments},
+                            counted_typed_array_iterator{.position = payload.cend(), .increments = &increments});
 
         operation.resume();
         REQUIRE(operation.done());
@@ -531,7 +531,7 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         array_type   actual;
         auto         decoder = make_resumable_decoder<codec::typed_array>(source)(actual);
         for (const auto &byte : reference) {
-            chunks.emplace_back(std::span{&byte, 1});
+            chunks.emplace_back(&byte, 1);
             decoder.resume();
         }
         REQUIRE(decoder.result());
@@ -543,7 +543,7 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         auto                   sink    = make_output_buffer(output_storage);
         auto                   encoder = make_resumable_encoder<codec::typed_array>(sink)(expected);
         for (auto &byte : output) {
-            output_storage.emplace_back(std::span{&byte, 1});
+            output_storage.emplace_back(&byte, 1);
             encoder.resume();
         }
         REQUIRE(encoder.result());
@@ -562,7 +562,7 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         output_chunks          output_storage;
         auto                   sink    = make_output_buffer(output_storage);
         auto                   encoder = make_resumable_encoder<typed_array_override, codec::typed_array>(sink)(expected);
-        output_storage.emplace_back(std::span{output});
+        output_storage.emplace_back(output);
         encoder.resume();
         REQUIRE(encoder.result());
         CHECK(*encoder.result() == reference.size());
@@ -571,7 +571,7 @@ TEST_SUITE("roundtrip/resumable_typed_array") {
         auto                                source = make_input_source(input_storage);
         rfc8746::typed_array<std::uint32_t> actual;
         auto                                decoder = make_resumable_decoder<typed_array_override, codec::typed_array>(source)(actual);
-        input_storage.emplace_back(std::span<const std::byte>{output});
+        input_storage.emplace_back(output);
         decoder.resume();
         REQUIRE(decoder.result());
         CHECK(*decoder.result() == reference.size());

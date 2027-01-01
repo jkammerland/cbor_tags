@@ -144,8 +144,8 @@ struct CountingUnsizedTraversalRange {
 
     std::vector<std::byte> bytes;
     mutable std::size_t    increments{};
-    iterator               begin() const { return {bytes.data(), &increments}; }
-    iterator               end() const { return {bytes.data() + bytes.size(), &increments}; }
+    iterator               begin() const { return {.current = bytes.data(), .increments = &increments}; }
+    iterator               end() const { return {.current = bytes.data() + bytes.size(), .increments = &increments}; }
 };
 
 static_assert(std::ranges::bidirectional_range<CountingUnsizedTraversalRange>);
@@ -200,8 +200,8 @@ struct ThrowingUtf8TraversalRange {
     std::vector<std::byte> bytes;
     bool                   allocation_failure{};
     mutable bool           payload_dereferenced{};
-    iterator               begin() const { return {bytes.data(), this}; }
-    iterator               end() const { return {bytes.data() + bytes.size(), this}; }
+    iterator               begin() const { return {.current = bytes.data(), .owner = this}; }
+    iterator               end() const { return {.current = bytes.data() + bytes.size(), .owner = this}; }
 };
 
 static_assert(CborInputBuffer<ThrowingUtf8TraversalRange>);
@@ -321,13 +321,13 @@ TEST_SUITE("cbor_wire/traversal") {
             auto       bytes     = to_bytes(hex);
             const auto root_size = bytes.size();
             bytes.resize(root_size + 4096, std::byte{0});
-            const CountingUnsizedTraversalRange input{bytes};
+            const CountingUnsizedTraversalRange input{.bytes = bytes};
             auto                                dec = make_decoder(input);
             REQUIRE(walk_item(dec, [](const auto &, const auto &) {}));
             CHECK_EQ(input.increments, root_size);
             CHECK(dec.tell().current == input.bytes.data() + root_size);
         }
-        const CountingUnsizedTraversalRange incomplete{to_bytes("430102")};
+        const CountingUnsizedTraversalRange incomplete{.bytes = to_bytes("430102")};
         auto                                dec    = make_decoder(incomplete);
         const auto                          result = walk_item(dec, [](const auto &, const auto &) {});
         REQUIRE_FALSE(result);
@@ -335,7 +335,7 @@ TEST_SUITE("cbor_wire/traversal") {
         CHECK_EQ(incomplete.increments, 3);
         CHECK(dec.tell() == incomplete.end());
 
-        const CountingUnsizedTraversalRange valid{to_bytes("a1014200ff07")};
+        const CountingUnsizedTraversalRange valid{.bytes = to_bytes("a1014200ff07")};
         auto                                validator = make_decoder(valid);
         REQUIRE(validate_item(validator));
         CHECK_EQ(valid.increments, 5);
@@ -348,32 +348,32 @@ TEST_SUITE("cbor_wire/traversal") {
             status_code status;
         };
         const std::array cases{
-            malformed_case{"", status_code::incomplete},
-            malformed_case{"18", status_code::incomplete},
-            malformed_case{"1a0000", status_code::incomplete},
-            malformed_case{"6268", status_code::incomplete},
-            malformed_case{"4201", status_code::incomplete},
-            malformed_case{"81", status_code::incomplete},
-            malformed_case{"a101", status_code::incomplete},
-            malformed_case{"9f", status_code::incomplete},
-            malformed_case{"9f01", status_code::incomplete},
-            malformed_case{"bf01", status_code::incomplete},
-            malformed_case{"7f6161", status_code::incomplete},
-            malformed_case{"5f4101", status_code::incomplete},
-            malformed_case{"c0", status_code::incomplete},
-            malformed_case{"ff", status_code::malformed_structure},
-            malformed_case{"81ff", status_code::malformed_structure},
-            malformed_case{"a101ff", status_code::malformed_structure},
-            malformed_case{"bf01ff", status_code::malformed_structure},
-            malformed_case{"c0ff", status_code::malformed_structure},
-            malformed_case{"7f4101ff", status_code::malformed_structure},
-            malformed_case{"5f6161ff", status_code::malformed_structure},
-            malformed_case{"5f5fffff", status_code::malformed_structure},
-            malformed_case{"7f7fffff", status_code::malformed_structure},
-            malformed_case{"7f01ff", status_code::malformed_structure},
-            malformed_case{"1c", status_code::invalid_additional_info},
-            malformed_case{"7c", status_code::invalid_additional_info},
-            malformed_case{"fc", status_code::invalid_additional_info},
+            malformed_case{.hex = "", .status = status_code::incomplete},
+            malformed_case{.hex = "18", .status = status_code::incomplete},
+            malformed_case{.hex = "1a0000", .status = status_code::incomplete},
+            malformed_case{.hex = "6268", .status = status_code::incomplete},
+            malformed_case{.hex = "4201", .status = status_code::incomplete},
+            malformed_case{.hex = "81", .status = status_code::incomplete},
+            malformed_case{.hex = "a101", .status = status_code::incomplete},
+            malformed_case{.hex = "9f", .status = status_code::incomplete},
+            malformed_case{.hex = "9f01", .status = status_code::incomplete},
+            malformed_case{.hex = "bf01", .status = status_code::incomplete},
+            malformed_case{.hex = "7f6161", .status = status_code::incomplete},
+            malformed_case{.hex = "5f4101", .status = status_code::incomplete},
+            malformed_case{.hex = "c0", .status = status_code::incomplete},
+            malformed_case{.hex = "ff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "81ff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "a101ff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "bf01ff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "c0ff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "7f4101ff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "5f6161ff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "5f5fffff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "7f7fffff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "7f01ff", .status = status_code::malformed_structure},
+            malformed_case{.hex = "1c", .status = status_code::invalid_additional_info},
+            malformed_case{.hex = "7c", .status = status_code::invalid_additional_info},
+            malformed_case{.hex = "fc", .status = status_code::invalid_additional_info},
         };
         for (const auto &test : cases) {
             CAPTURE(test.hex);
@@ -418,7 +418,7 @@ TEST_SUITE("cbor_wire/traversal") {
             };
             check(input);
             check(std::list<std::byte>{input.begin(), input.end()});
-            check(CountingUnsizedTraversalRange{input});
+            check(CountingUnsizedTraversalRange{.bytes = input});
         }
     }
 
@@ -485,7 +485,7 @@ TEST_SUITE("cbor_wire/traversal") {
     TEST_CASE("strict validation converts payload iterator exceptions after advancing the decoder") {
         for (const bool allocation_failure : {false, true}) {
             CAPTURE(allocation_failure);
-            const ThrowingUtf8TraversalRange input{to_bytes("6161"), allocation_failure};
+            const ThrowingUtf8TraversalRange input{.bytes = to_bytes("6161"), .allocation_failure = allocation_failure};
             const auto                       expected_status = allocation_failure ? status_code::out_of_memory : status_code::error;
 
             auto permissive_dec = make_decoder(input);
@@ -531,10 +531,16 @@ TEST_SUITE("cbor_wire/traversal") {
             std::size_t required_depth;
         };
         const std::array cases{
-            depth_case{"80", 1},     depth_case{"a0", 1},     depth_case{"60", 1},       depth_case{"40", 1},       depth_case{"6100", 1},
-            depth_case{"4100", 1},   depth_case{"8101", 1},   depth_case{"a10102", 1},   depth_case{"c001", 1},     depth_case{"9fff", 1},
-            depth_case{"bfff", 1},   depth_case{"7fff", 1},   depth_case{"5fff", 1},     depth_case{"8180", 2},     depth_case{"c080", 2},
-            depth_case{"7f60ff", 2}, depth_case{"5f40ff", 2}, depth_case{"9f9fffff", 2}, depth_case{"bfa0a0ff", 2},
+            depth_case{.hex = "80", .required_depth = 1},       depth_case{.hex = "a0", .required_depth = 1},
+            depth_case{.hex = "60", .required_depth = 1},       depth_case{.hex = "40", .required_depth = 1},
+            depth_case{.hex = "6100", .required_depth = 1},     depth_case{.hex = "4100", .required_depth = 1},
+            depth_case{.hex = "8101", .required_depth = 1},     depth_case{.hex = "a10102", .required_depth = 1},
+            depth_case{.hex = "c001", .required_depth = 1},     depth_case{.hex = "9fff", .required_depth = 1},
+            depth_case{.hex = "bfff", .required_depth = 1},     depth_case{.hex = "7fff", .required_depth = 1},
+            depth_case{.hex = "5fff", .required_depth = 1},     depth_case{.hex = "8180", .required_depth = 2},
+            depth_case{.hex = "c080", .required_depth = 2},     depth_case{.hex = "7f60ff", .required_depth = 2},
+            depth_case{.hex = "5f40ff", .required_depth = 2},   depth_case{.hex = "9f9fffff", .required_depth = 2},
+            depth_case{.hex = "bfa0a0ff", .required_depth = 2},
         };
         for (const auto &test : cases) {
             CAPTURE(test.hex);

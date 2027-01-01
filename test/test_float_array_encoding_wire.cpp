@@ -202,7 +202,7 @@ TEST_SUITE("cbor_wire/float_arrays") {
 
     TEST_CASE("custom output allocator keeps scalar construction and failure prefix") {
         const std::array<float, 2>                                      source{1.0F, -2.5F};
-        construction_state                                              state{0, 6};
+        construction_state                                              state{.calls = 0, .successful_limit = 6};
         std::vector<std::byte, throwing_construct_allocator<std::byte>> output{throwing_construct_allocator<std::byte>{state}};
         output.reserve(32);
         const auto result = make_encoder(output)(source);

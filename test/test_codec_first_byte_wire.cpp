@@ -618,19 +618,19 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
 
     TEST_CASE("a direct aggregate decode uses the first-byte codec before reflecting fields") {
         // Reflection would assign 7 to x. The codec reads y first.
-        check_reads<position, y_first>("820703", position{3, 7});
+        check_reads<position, y_first>("820703", position{.x = 3, .y = 7});
     }
 
     TEST_CASE("a decode(T &) codec reads a struct right inside an optional") {
-        check_reads<std::optional<position>, y_first>("820703", position{3, 7});
+        check_reads<std::optional<position>, y_first>("820703", position{.x = 3, .y = 7});
     }
 
     TEST_CASE("a decode(T &) codec reads the structs of an indefinite array") {
-        check_reads<std::vector<position>, y_first>("9f820703820905ff", {position{3, 7}, position{5, 9}});
+        check_reads<std::vector<position>, y_first>("9f820703820905ff", {position{.x = 3, .y = 7}, position{.x = 5, .y = 9}});
     }
 
     TEST_CASE("a decode(T &) codec reads the only field of a struct whose header is read") {
-        check_reads<std::optional<holder>, y_first>("820703", holder{position{3, 7}});
+        check_reads<std::optional<holder>, y_first>("820703", holder{position{.x = 3, .y = 7}});
     }
 
     TEST_CASE("a variant with no tagged alternatives rejects the first byte without observing a tag") {
@@ -828,10 +828,11 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
         using codec::unique_ptr;
 
         check_reads_as<std::unique_ptr<std::uint32_t>, unique_ptr, offset_numbers>("07", points_at<std::unique_ptr<std::uint32_t>>(1007));
-        check_reads_as<std::unique_ptr<position>, unique_ptr, y_first>("820703", points_at<std::unique_ptr<position>>({3, 7}));
+        check_reads_as<std::unique_ptr<position>, unique_ptr, y_first>("820703", points_at<std::unique_ptr<position>>({.x = 3, .y = 7}));
 
         // The pointer hands the header on to the only field of the struct
-        check_reads_as<std::unique_ptr<holder>, unique_ptr, y_first>("820703", points_at<std::unique_ptr<holder>>({position{3, 7}}));
+        check_reads_as<std::unique_ptr<holder>, unique_ptr, y_first>("820703",
+                                                                     points_at<std::unique_ptr<holder>>({position{.x = 3, .y = 7}}));
     }
 
     TEST_CASE("a decode(T &) codec reads the tagged struct a unique pointer points at") {
@@ -858,7 +859,8 @@ TEST_SUITE("cbor_wire/codec_first_byte") {
         using codec::shared_ptr;
 
         // Tag 28 goes around what the pointer shares. No resumable side for this codec
-        check_one_shot_reads<std::shared_ptr<position>, shared_ptr, y_first>("d81c820703", points_at<std::shared_ptr<position>>({3, 7}));
+        check_one_shot_reads<std::shared_ptr<position>, shared_ptr, y_first>("d81c820703",
+                                                                             points_at<std::shared_ptr<position>>({.x = 3, .y = 7}));
         check_one_shot_reads<std::shared_ptr<reading<100>>, shared_ptr, offset_readings>("d81cd86405",
                                                                                          points_at<std::shared_ptr<reading<100>>>({1005}));
     }

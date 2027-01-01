@@ -29,7 +29,7 @@ struct trivial_copy_nontrivial_move {
     int number{};
     trivial_copy_nontrivial_move()                                     = default;
     trivial_copy_nontrivial_move(const trivial_copy_nontrivial_move &) = default;
-    trivial_copy_nontrivial_move(trivial_copy_nontrivial_move &&other) : number(std::exchange(other.number, -1)) {}
+    trivial_copy_nontrivial_move(trivial_copy_nontrivial_move &&other) noexcept : number(std::exchange(other.number, -1)) {}
 };
 struct trivial_move_only {
     int number{};

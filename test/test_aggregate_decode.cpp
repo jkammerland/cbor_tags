@@ -27,9 +27,9 @@ TEST_SUITE("roundtrip/aggregate_decode") {
 
     TEST_CASE_TEMPLATE("aggregate containers preserve typed values and following items", Buffer, std::vector<std::byte>,
                        std::deque<std::byte>, std::list<std::byte>) {
-        const std::vector<point>   array{{1, 2}, {3, 4}};
-        const std::map<int, point> map{{3, {5, 6}}};
-        const std::optional<point> optional{point{7, 8}};
+        const std::vector<point>   array{{.x = 1, .y = 2}, {.x = 3, .y = 4}};
+        const std::map<int, point> map{{3, {.x = 5, .y = 6}}};
+        const std::optional<point> optional{point{.x = 7, .y = 8}};
         std::vector<std::byte>     bytes;
         REQUIRE(make_encoder(bytes)(array, map, optional, 9));
         const Buffer         input(bytes.begin(), bytes.end());
@@ -46,7 +46,7 @@ TEST_SUITE("roundtrip/aggregate_decode") {
     }
 
     TEST_CASE("recursive aggregates preserve nested children") {
-        const node             original{1, {{2, {{3, {}}}}, {4, {}}}};
+        const node original{.id = 1, .children = {{.id = 2, .children = {{.id = 3, .children = {}}}}, {.id = 4, .children = {}}}};
         std::vector<std::byte> bytes;
         REQUIRE(make_encoder(bytes)(original));
         node decoded;

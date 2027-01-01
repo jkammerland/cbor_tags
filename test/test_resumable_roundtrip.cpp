@@ -432,14 +432,16 @@ struct adl_tagged_resumable_record : explicitly_resumable_record {
     static constexpr std::uint64_t cbor_tag = 45003;
 
     adl_tagged_resumable_record() = default;
-    adl_tagged_resumable_record(std::uint32_t number, std::string text) : explicitly_resumable_record{number, std::move(text)} {}
+    adl_tagged_resumable_record(std::uint32_t number, std::string text)
+        : explicitly_resumable_record{.number = number, .text = std::move(text)} {}
 };
 
 struct member_tagged_resumable_record : explicitly_resumable_record {
     static constexpr std::uint64_t cbor_tag = 45004;
 
     member_tagged_resumable_record() = default;
-    member_tagged_resumable_record(std::uint32_t number, std::string text) : explicitly_resumable_record{number, std::move(text)} {}
+    member_tagged_resumable_record(std::uint32_t number, std::string text)
+        : explicitly_resumable_record{.number = number, .text = std::move(text)} {}
 
     template <typename Context> resumable<status_code> resumable_encode(Context &context) const {
         ++resumable_encode_calls;
@@ -456,7 +458,8 @@ struct static_tag_metadata_record : explicitly_resumable_record {
     static_tag<45005> cbor_tag;
 
     static_tag_metadata_record() = default;
-    static_tag_metadata_record(std::uint32_t number, std::string text) : explicitly_resumable_record{number, std::move(text)} {}
+    static_tag_metadata_record(std::uint32_t number, std::string text)
+        : explicitly_resumable_record{.number = number, .text = std::move(text)} {}
 };
 
 struct rvalue_numeric_tag {
@@ -467,7 +470,8 @@ struct rvalue_numeric_metadata_record : explicitly_resumable_record {
     rvalue_numeric_tag cbor_tag;
 
     rvalue_numeric_metadata_record() = default;
-    rvalue_numeric_metadata_record(std::uint32_t number, std::string text) : explicitly_resumable_record{number, std::move(text)} {}
+    rvalue_numeric_metadata_record(std::uint32_t number, std::string text)
+        : explicitly_resumable_record{.number = number, .text = std::move(text)} {}
 };
 
 struct metadata_tag_calls {
@@ -584,13 +588,13 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("custom string pair hooks preserve values across every transport split") {
-        const string_pair expected{"a", "b"};
+        const string_pair expected{.first = "a", .second = "b"};
         check_every_decode_split(expected);
         check_every_encode_split(expected);
     }
 
     TEST_CASE("declared transactional decoder publishes once across every transport split") {
-        const retry_safe_record expected{65536, "retry-safe payload", 0, {}};
+        const retry_safe_record expected{.number = 65536, .text = "retry-safe payload", .attempts = 0, .completed = {}};
         const auto              bytes = ordinary_bytes(expected);
         for (std::size_t cut = 0; cut <= bytes.size(); ++cut) {
             CAPTURE(cut);
@@ -640,7 +644,7 @@ TEST_SUITE("roundtrip/resumable") {
         integer_codec_calls::encoded          = 0;
         auto encoder                          = make_resumable_encoder<ordinary_uint32_codec>(sink)(expected);
         for (auto &byte : bytes) {
-            output_storage.emplace_back(std::span{&byte, 1});
+            output_storage.emplace_back(&byte, 1);
             encoder.resume();
         }
 
@@ -658,7 +662,7 @@ TEST_SUITE("roundtrip/resumable") {
         integer_codec_calls::decoded = 0;
         auto decoder                 = make_resumable_decoder<ordinary_uint32_codec>(source)(actual);
         for (const auto &byte : reference) {
-            input_storage.emplace_back(std::span{&byte, 1});
+            input_storage.emplace_back(&byte, 1);
             decoder.resume();
         }
 
@@ -734,7 +738,7 @@ TEST_SUITE("roundtrip/resumable") {
         integer_codec_calls::encoded          = 0;
         auto encoder                          = make_resumable_encoder<explicit_uint32_codec>(sink)(expected);
         for (auto &byte : bytes) {
-            output_storage.emplace_back(std::span{&byte, 1});
+            output_storage.emplace_back(&byte, 1);
             encoder.resume();
         }
 
@@ -751,7 +755,7 @@ TEST_SUITE("roundtrip/resumable") {
         integer_codec_calls::decoded = 0;
         auto decoder                 = make_resumable_decoder<explicit_uint32_codec>(source)(actual);
         for (const auto &byte : reference) {
-            input_storage.emplace_back(std::span{&byte, 1});
+            input_storage.emplace_back(&byte, 1);
             decoder.resume();
         }
 
@@ -775,7 +779,7 @@ TEST_SUITE("roundtrip/resumable") {
             auto encoder                 = make_resumable_encoder<explicit_only_uint32_codec>(sink)(expected);
             if (bytewise) {
                 for (auto &byte : bytes) {
-                    output_storage.emplace_back(std::span{&byte, 1});
+                    output_storage.emplace_back(&byte, 1);
                     encoder.resume();
                 }
             } else {
@@ -798,7 +802,7 @@ TEST_SUITE("roundtrip/resumable") {
             auto decoder                 = make_resumable_decoder<explicit_only_uint32_codec>(source)(actual);
             if (bytewise) {
                 for (const auto &byte : reference) {
-                    input_storage.emplace_back(std::span{&byte, 1});
+                    input_storage.emplace_back(&byte, 1);
                     decoder.resume();
                 }
             } else {
@@ -848,7 +852,7 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("reflected message survives every three-chunk partition") {
-        const resumable_message          expected{"abc", {1, 24}};
+        const resumable_message          expected{.name = "abc", .values = {1, 24}};
         const auto                       bytes = ordinary_bytes(expected);
         const std::span<const std::byte> input{bytes};
 
@@ -887,7 +891,7 @@ TEST_SUITE("roundtrip/resumable") {
         check_every_decode_split(std::variant<int, std::string>{std::string{"variant text"}});
         check_every_decode_split(std::optional<std::string>{"optional text"});
         check_every_decode_split(std::array<int, 3>{1, 24, 65536});
-        check_every_decode_split(tagged_message{"tagged", {1, -2, 65536}});
+        check_every_decode_split(tagged_message{.name = "tagged", .values = {1, -2, 65536}});
         check_every_decode_split(std::vector<std::byte>{std::byte{1}, std::byte{2}, std::byte{3}});
         check_every_decode_split(std::array<std::byte, 3>{std::byte{1}, std::byte{2}, std::byte{3}});
         check_every_decode_split(std::tuple<int, std::string>{65536, "tuple"});
@@ -895,11 +899,11 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("encoding resumes inside strings arrays maps and fixed containers") {
-        check_every_encode_split(resumable_message{"a split string", {1, 24, 65536}});
+        check_every_encode_split(resumable_message{.name = "a split string", .values = {1, 24, 65536}});
         check_every_encode_split(std::deque<int>{1, -24, 65536});
         check_every_encode_split(std::map<std::string, std::vector<int>>{{"first", {1, 24}}, {"second", {-1, 65536}}});
         check_every_encode_split(std::array<int, 3>{1, 24, 65536});
-        check_every_encode_split(tagged_message{"tagged", {1, -2, 65536}});
+        check_every_encode_split(tagged_message{.name = "tagged", .values = {1, -2, 65536}});
         check_every_encode_split(std::vector<std::byte>{std::byte{1}, std::byte{2}, std::byte{3}});
     }
 
@@ -1036,7 +1040,7 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("runtime chunk ranges preserve order and can contain empty chunks") {
-        const resumable_message          expected{"runtime chunks", {1, 24, 65536}};
+        const resumable_message          expected{.name = "runtime chunks", .values = {1, 24, 65536}};
         const auto                       bytes = ordinary_bytes(expected);
         const std::span<const std::byte> input{bytes};
         const std::array                 chunks{input.first(0), input.first(2), input.subspan(2, 0), input.subspan(2)};
@@ -1055,7 +1059,7 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("ordinary customization retries its complete item without duplicate destination effects") {
-        const retry_safe_record expected{65536, "retry-safe payload", 0, {}};
+        const retry_safe_record expected{.number = 65536, .text = "retry-safe payload", .attempts = 0, .completed = {}};
         const auto              bytes = ordinary_bytes(expected);
         input_chunks            storage;
         auto                    source = make_input_source(storage);
@@ -1072,7 +1076,7 @@ TEST_SUITE("roundtrip/resumable") {
         CHECK(std::ranges::distance(operation.remaining_input()) == static_cast<std::ptrdiff_t>(bytes.size() - 1));
         const auto attempts = actual.attempts;
 
-        storage.emplace_back(std::span<const std::byte>{});
+        storage.emplace_back();
 
         operation.resume();
         // Explicit resumption retries the ordinary call even without new bytes.
@@ -1091,9 +1095,10 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("a supplied batch invokes an ordinary codec only after all chunks are visible") {
-        const retry_safe_record                 expected{65536, "one attempt for a whole batch", 0, {}};
-        const auto                              bytes = ordinary_bytes(expected);
+        const retry_safe_record expected{.number = 65536, .text = "one attempt for a whole batch", .attempts = 0, .completed = {}};
+        const auto              bytes = ordinary_bytes(expected);
         std::vector<std::span<const std::byte>> chunks;
+        chunks.reserve(bytes.size());
         for (std::size_t index = 0; index < bytes.size(); ++index) {
             chunks.emplace_back(bytes.data() + index, 1);
         }
@@ -1113,7 +1118,7 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("ordinary encoder customization keeps nested writes tentative until its complete item succeeds") {
-        const retry_safe_encoder_record expected{65536, "tentative output"};
+        const retry_safe_encoder_record expected{.number = 65536, .text = "tentative output"};
         const auto                      reference = ordinary_bytes(std::tuple{expected.number, expected.text});
         std::vector<std::byte>          bytes(reference.size());
         output_chunks                   storage;
@@ -1126,7 +1131,7 @@ TEST_SUITE("roundtrip/resumable") {
         REQUIRE_FALSE(operation.done());
         CHECK(operation.committed_bytes() == 0);
         const auto attempts = expected.attempts;
-        storage.emplace_back(std::span<std::byte>{});
+        storage.emplace_back();
         operation.resume();
         // Explicit resumption retries but still cannot publish tentative writes.
         CHECK(expected.attempts == attempts + 1);
@@ -1145,7 +1150,10 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("explicit resumable hook takes precedence over ordinary forwarding customization") {
-        const explicitly_resumable_record expected{65536, "opt-in continuation", 0, 0};
+        const explicitly_resumable_record expected{.number          = 65536,
+                                                   .text            = "opt-in continuation",
+                                                   .ordinary_calls  = 0,
+                                                   .resumable_calls = 0};
         const auto                        bytes = ordinary_bytes(expected);
         input_chunks                      storage;
         auto                              source = make_input_source(storage);
@@ -1165,13 +1173,14 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("nested explicit encode and decode hooks bypass ordinary forwarding customizations") {
-        const std::vector<explicitly_resumable_record> expected{{65536, "nested continuation", 0, 0}};
-        const auto                                     reference        = ordinary_bytes(expected);
-        const auto                                     ordinary_encodes = expected.front().ordinary_encode_calls;
-        std::vector<std::byte>                         bytes(reference.size());
-        output_chunks                                  outputs;
-        auto                                           sink    = make_output_buffer(outputs);
-        auto                                           encoder = make_resumable_encoder(sink)(expected);
+        const std::vector<explicitly_resumable_record> expected{
+            {.number = 65536, .text = "nested continuation", .ordinary_calls = 0, .resumable_calls = 0}};
+        const auto             reference        = ordinary_bytes(expected);
+        const auto             ordinary_encodes = expected.front().ordinary_encode_calls;
+        std::vector<std::byte> bytes(reference.size());
+        output_chunks          outputs;
+        auto                   sink    = make_output_buffer(outputs);
+        auto                   encoder = make_resumable_encoder(sink)(expected);
 
         for (std::size_t index = 0; index < bytes.size(); ++index) {
             outputs.emplace_back(std::span{bytes}.subspan(index, 1));
@@ -1303,7 +1312,7 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("explicit transcode hook works symmetrically with const encode input") {
-        const explicitly_transcoded_record expected{65536, "shared continuation"};
+        const explicitly_transcoded_record expected{.number = 65536, .text = "shared continuation"};
         const auto                         reference        = ordinary_bytes(expected);
         const auto                         ordinary_encodes = expected.ordinary_calls;
         std::vector<std::byte>             bytes(reference.size());
@@ -1374,7 +1383,7 @@ TEST_SUITE("roundtrip/resumable") {
     }
 
     TEST_CASE("a suspended record retains its array header with explicit options") {
-        const resumable_message expected{"group", {1, 24, 65536}};
+        const resumable_message expected{.name = "group", .values = {1, 24, 65536}};
         const auto              bytes = ordinary_bytes(expected);
 
         input_chunks      storage;

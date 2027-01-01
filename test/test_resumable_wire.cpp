@@ -327,7 +327,7 @@ TEST_SUITE("cbor_wire/resumable") {
             output_chunks             storage;
             auto                      sink      = make_output_buffer(storage);
             auto                      operation = make_resumable_encoder(sink)(values);
-            storage.emplace_back(std::span<std::byte>{});
+            storage.emplace_back();
             operation.resume();
             REQUIRE_FALSE(operation.done());
             for (std::size_t offset = 0; offset < bytes.size(); offset += chunk_size) {
@@ -406,7 +406,7 @@ TEST_SUITE("cbor_wire/resumable") {
         CHECK(resource.allocations == 1U);
 
         for (const auto &byte : std::span<const std::byte>{bytes}.subspan(1)) {
-            storage.emplace_back(std::span{&byte, 1});
+            storage.emplace_back(&byte, 1);
             operation.resume();
             CHECK(resource.allocations == 1U);
         }
@@ -739,7 +739,7 @@ TEST_SUITE("cbor_wire/resumable") {
         const auto capacity = actual.capacity();
 
         for (const auto &byte : payload) {
-            storage.emplace_back(std::span{&byte, 1});
+            storage.emplace_back(&byte, 1);
             operation.resume();
             CHECK(actual.capacity() == capacity);
             CHECK(resource.allocations == 1U);
@@ -995,7 +995,7 @@ TEST_SUITE("cbor_wire/resumable") {
             auto                   operation = make_resumable_encoder<retry_container_codec>(sink)(sent);
             for (auto &byte : bytes) {
                 REQUIRE_FALSE(operation.done());
-                storage.emplace_back(std::span{&byte, 1});
+                storage.emplace_back(&byte, 1);
                 operation.resume();
             }
 
@@ -1008,7 +1008,7 @@ TEST_SUITE("cbor_wire/resumable") {
         };
 
         encode_bytewise(std::vector<int>{1, -24, 65536, 7, -1000});
-        encode_bytewise(retried_record{"a record", {1, -24, 65536}});
+        encode_bytewise(retried_record{.name = "a record", .values = {1, -24, 65536}});
     }
 
     TEST_CASE("a hook's retry starts the value over until all of it arrives") {
@@ -1208,7 +1208,7 @@ TEST_SUITE("cbor_wire/resumable") {
 
         operation.resume();
         REQUIRE_FALSE(operation.done());
-        storage.emplace_back(std::span<const std::byte>{});
+        storage.emplace_back();
         operation.resume();
         CHECK_FALSE(operation.done());
 
@@ -1531,7 +1531,7 @@ TEST_SUITE("cbor_wire/resumable") {
     TEST_CASE("group arities and standalone tags retain ordinary wire shapes") {
         empty_group              empty;
         single_group             single{7};
-        two_group                pair{1, 2};
+        two_group                pair{.first = 1, .second = 2};
         auto                     tag    = static_tag<100>{};
         int                      tagged = 9;
         std::array<std::byte, 7> output{};

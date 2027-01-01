@@ -106,25 +106,30 @@ TEST_CASE("contiguous borrowed views roundtrip aggregate composition") {
     };
 
     SUBCASE("text variant and engaged optional") {
-        check_roundtrip({view_report_state::active,
-                         "line-controller",
-                         {std::byte{0x00}, std::byte{0x7f}, std::byte{0xff}},
-                         std::string{"calibrated"},
-                         std::string{"ready"},
-                         {1, 2, 3}});
+        check_roundtrip({.state   = view_report_state::active,
+                         .name    = "line-controller",
+                         .payload = {std::byte{0x00}, std::byte{0x7f}, std::byte{0xff}},
+                         .note    = std::string{"calibrated"},
+                         .result  = std::string{"ready"},
+                         .samples = {1, 2, 3}});
     }
 
     SUBCASE("binary variant and disengaged optional") {
-        check_roundtrip({view_report_state::idle,
-                         "sensor",
-                         {std::byte{0x01}, std::byte{0x02}},
-                         std::nullopt,
-                         std::vector<std::byte>{std::byte{0xaa}, std::byte{0xbb}},
-                         {4, 5, 6}});
+        check_roundtrip({.state   = view_report_state::idle,
+                         .name    = "sensor",
+                         .payload = {std::byte{0x01}, std::byte{0x02}},
+                         .note    = std::nullopt,
+                         .result  = std::vector<std::byte>{std::byte{0xaa}, std::byte{0xbb}},
+                         .samples = {4, 5, 6}});
     }
 
     SUBCASE("simple variant") {
-        check_roundtrip({view_report_state::active, "interlock", {std::byte{0x10}}, std::string{"armed"}, true, {7, 8, 9}});
+        check_roundtrip({.state   = view_report_state::active,
+                         .name    = "interlock",
+                         .payload = {std::byte{0x10}},
+                         .note    = std::string{"armed"},
+                         .result  = true,
+                         .samples = {7, 8, 9}});
     }
 }
 

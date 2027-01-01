@@ -686,15 +686,16 @@ TEST_CASE("lazy tag scanner decodes nested aggregate payloads after no-allocatio
 TEST_CASE("lazy tag scanner roundtrips realistic aggregate matches") {
     auto make_report = [](lazy_report_state state, lazy_report_result result, std::optional<std::string> note) {
         return lazy_report{
-            state,
-            std::move(note),
-            {
-                {"temperature", std::int64_t{-12}, std::string{"C"}},
-                {"mode", std::string{"maintenance"}, std::nullopt},
-                {"interlock", true, std::nullopt},
-            },
-            std::move(result),
-            {{"recent", {1, 2, 3}}, {"older", {4}}},
+            .state = state,
+            .note  = std::move(note),
+            .events =
+                {
+                    {.name = "temperature", .value = std::int64_t{-12}, .unit = std::string{"C"}},
+                    {.name = "mode", .value = std::string{"maintenance"}, .unit = std::nullopt},
+                    {.name = "interlock", .value = true, .unit = std::nullopt},
+                },
+            .result  = std::move(result),
+            .history = {{"recent", {1, 2, 3}}, {"older", {4}}},
         };
     };
 
@@ -703,14 +704,15 @@ TEST_CASE("lazy tag scanner roundtrips realistic aggregate matches") {
         make_report(lazy_report_state::idle, std::string{"offline"}, std::nullopt),
         make_report(lazy_report_state::active, std::vector<std::byte>{std::byte{0x00}, std::byte{0x7f}, std::byte{0xff}},
                     std::string{"binary"}),
-        make_report(lazy_report_state::degraded, lazy_report_detail{19, {{"phase-a", {1, 3}}, {"phase-b", {2, 4}}}}, std::nullopt),
+        make_report(lazy_report_state::degraded, lazy_report_detail{.code = 19, .channels = {{"phase-a", {1, 3}}, {"phase-b", {2, 4}}}},
+                    std::nullopt),
     };
 
     using tagged_report = tagged_object<static_tag<902>, lazy_report>;
     std::vector<tagged_report> tagged;
     tagged.reserve(expected.size());
     for (const auto &report : expected) {
-        tagged.push_back(make_tag_pair(static_tag<902>{}, report));
+        tagged.emplace_back(make_tag_pair(static_tag<902>{}, report));
     }
 
     std::vector<std::byte> buffer;

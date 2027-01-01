@@ -9,6 +9,7 @@
 namespace {
 template <typename Storage> std::vector<unsigned> append_end_values(const Storage &storage) {
     std::vector<unsigned> values;
+    values.reserve(storage.size());
     for (auto byte : storage)
         values.push_back(static_cast<unsigned>(byte));
     return values;

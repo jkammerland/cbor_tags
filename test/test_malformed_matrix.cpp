@@ -95,17 +95,18 @@ struct short_report_source {
 
 malformed_report make_report(malformed_payload payload, std::optional<std::string> note) {
     return {
-        42,
-        malformed_report_state::degraded,
-        std::move(note),
-        {
-            {"temperature", std::int64_t{-12}, std::string{"C"}, {{1, 2, 3}, {4}}},
-            {"mode", std::string{"maintenance"}, std::nullopt, {{5, 6}}},
-            {"interlock", true, std::nullopt, {}},
-        },
-        std::move(payload),
-        {{"recent", {1, 2, 3}}, {"older", {4}}},
-        {11, 22, 33},
+        .sequence = 42,
+        .state    = malformed_report_state::degraded,
+        .note     = std::move(note),
+        .events =
+            {
+                {.name = "temperature", .value = std::int64_t{-12}, .unit = std::string{"C"}, .windows = {{1, 2, 3}, {4}}},
+                {.name = "mode", .value = std::string{"maintenance"}, .unit = std::nullopt, .windows = {{5, 6}}},
+                {.name = "interlock", .value = true, .unit = std::nullopt, .windows = {}},
+            },
+        .payload     = std::move(payload),
+        .history     = {{"recent", {1, 2, 3}}, {"older", {4}}},
+        .calibration = {11, 22, 33},
     };
 }
 
@@ -207,44 +208,45 @@ TEST_CASE("complex aggregate variants reject every strict encoded prefix") {
             make_report(std::vector<std::byte>{std::byte{0x00}, std::byte{0x7f}, std::byte{0xff}}, std::string{"binary"}));
     }
     SUBCASE("tagged aggregate payload") {
-        check_strict_prefixes(make_report(malformed_detail{19, {{"phase-a", {1, 3}}, {"phase-b", {2, 4}}}}, std::nullopt));
+        check_strict_prefixes(
+            make_report(malformed_detail{.code = 19, .channels = {{"phase-a", {1, 3}}, {"phase-b", {2, 4}}}}, std::nullopt));
     }
 }
 
 TEST_CASE("malformed structural matrix has contiguous and non-contiguous status parity") {
     SUBCASE("arrays") {
         constexpr std::array cases{
-            malformed_case{"truncated definite array", "830102", status_code::incomplete},
-            malformed_case{"indefinite array without break", "9f0102", status_code::incomplete},
+            malformed_case{.name = "truncated definite array", .hex = "830102", .expected = status_code::incomplete},
+            malformed_case{.name = "indefinite array without break", .hex = "9f0102", .expected = status_code::incomplete},
         };
         check_malformed_backends<std::vector<int>>(cases);
     }
 
     SUBCASE("maps") {
         constexpr std::array cases{
-            malformed_case{"truncated definite map value", "a101", status_code::incomplete},
-            malformed_case{"indefinite map without break", "bf0102", status_code::incomplete},
-            malformed_case{"break used as map value", "bf01ff", status_code::malformed_structure},
+            malformed_case{.name = "truncated definite map value", .hex = "a101", .expected = status_code::incomplete},
+            malformed_case{.name = "indefinite map without break", .hex = "bf0102", .expected = status_code::incomplete},
+            malformed_case{.name = "break used as map value", .hex = "bf01ff", .expected = status_code::malformed_structure},
         };
         check_malformed_backends<std::map<int, int>>(cases);
     }
 
     SUBCASE("byte strings") {
         constexpr std::array cases{
-            malformed_case{"truncated definite byte string", "45010203", status_code::incomplete},
-            malformed_case{"indefinite byte string without break", "5f4101", status_code::incomplete},
-            malformed_case{"text chunk in byte string", "5f6161ff", status_code::malformed_structure},
-            malformed_case{"nested indefinite byte string", "5f5fff", status_code::malformed_structure},
+            malformed_case{.name = "truncated definite byte string", .hex = "45010203", .expected = status_code::incomplete},
+            malformed_case{.name = "indefinite byte string without break", .hex = "5f4101", .expected = status_code::incomplete},
+            malformed_case{.name = "text chunk in byte string", .hex = "5f6161ff", .expected = status_code::malformed_structure},
+            malformed_case{.name = "nested indefinite byte string", .hex = "5f5fff", .expected = status_code::malformed_structure},
         };
         check_malformed_backends<std::vector<std::byte>>(cases);
     }
 
     SUBCASE("text strings") {
         constexpr std::array cases{
-            malformed_case{"truncated definite text string", "65616263", status_code::incomplete},
-            malformed_case{"indefinite text string without break", "7f6161", status_code::incomplete},
-            malformed_case{"byte chunk in text string", "7f4101ff", status_code::malformed_structure},
-            malformed_case{"nested indefinite text string", "7f7fff", status_code::malformed_structure},
+            malformed_case{.name = "truncated definite text string", .hex = "65616263", .expected = status_code::incomplete},
+            malformed_case{.name = "indefinite text string without break", .hex = "7f6161", .expected = status_code::incomplete},
+            malformed_case{.name = "byte chunk in text string", .hex = "7f4101ff", .expected = status_code::malformed_structure},
+            malformed_case{.name = "nested indefinite text string", .hex = "7f7fff", .expected = status_code::malformed_structure},
         };
         check_malformed_backends<std::string>(cases);
     }
@@ -252,8 +254,8 @@ TEST_CASE("malformed structural matrix has contiguous and non-contiguous status 
     SUBCASE("variants") {
         using target = std::variant<std::uint64_t, std::string, bool>;
         constexpr std::array cases{
-            malformed_case{"truncated selected text alternative", "6261", status_code::incomplete},
-            malformed_case{"unmatched array alternative", "80", status_code::no_match_in_variant_on_buffer},
+            malformed_case{.name = "truncated selected text alternative", .hex = "6261", .expected = status_code::incomplete},
+            malformed_case{.name = "unmatched array alternative", .hex = "80", .expected = status_code::no_match_in_variant_on_buffer},
         };
         check_malformed_backends<target>(cases);
     }
@@ -261,17 +263,17 @@ TEST_CASE("malformed structural matrix has contiguous and non-contiguous status 
     SUBCASE("tags") {
         using target = tagged_object<static_tag<100>, int>;
         constexpr std::array cases{
-            malformed_case{"tag without payload", "d864", status_code::incomplete},
-            malformed_case{"wrong tag", "d86501", status_code::no_match_for_tag},
-            malformed_case{"missing tag wrapper", "01", status_code::no_match_for_tag_on_buffer},
+            malformed_case{.name = "tag without payload", .hex = "d864", .expected = status_code::incomplete},
+            malformed_case{.name = "wrong tag", .hex = "d86501", .expected = status_code::no_match_for_tag},
+            malformed_case{.name = "missing tag wrapper", .hex = "01", .expected = status_code::no_match_for_tag_on_buffer},
         };
         check_malformed_backends<target>(cases);
     }
 
     SUBCASE("aggregate envelopes") {
         constexpr std::array cases{
-            malformed_case{"wrong aggregate size", "80", status_code::unexpected_group_size},
-            malformed_case{"empty valid-size aggregate", "87", status_code::incomplete},
+            malformed_case{.name = "wrong aggregate size", .hex = "80", .expected = status_code::unexpected_group_size},
+            malformed_case{.name = "empty valid-size aggregate", .hex = "87", .expected = status_code::incomplete},
         };
         check_malformed_backends<malformed_report>(cases);
     }
@@ -282,13 +284,13 @@ TEST_CASE("typed valid inputs reject incompatible nested aggregate shapes") {
 
     SUBCASE("nested event variant has no matching alternative") {
         report_source<incompatible_event, std::string> input{
-            42,
-            malformed_report_state::active,
-            std::string{"calibrated"},
-            {{"temperature", {1, 2, 3}, std::string{"C"}, {{1}, {2}}}},
-            std::string{"ready"},
-            history,
-            {11, 22, 33},
+            .sequence    = 42,
+            .state       = malformed_report_state::active,
+            .note        = std::string{"calibrated"},
+            .events      = {{.name = "temperature", .value = {1, 2, 3}, .unit = std::string{"C"}, .windows = {{1}, {2}}}},
+            .payload     = std::string{"ready"},
+            .history     = history,
+            .calibration = {11, 22, 33},
         };
         malformed_report output;
         auto             result = decode_report(input, output);
@@ -300,13 +302,13 @@ TEST_CASE("typed valid inputs reject incompatible nested aggregate shapes") {
 
     SUBCASE("nested event tag does not match") {
         report_source<wrong_tag_event, std::string> input{
-            42,
-            malformed_report_state::active,
-            std::nullopt,
-            {{"temperature", std::int64_t{-12}, std::string{"C"}, {{1}, {2}}}},
-            std::string{"ready"},
-            history,
-            {11, 22, 33},
+            .sequence    = 42,
+            .state       = malformed_report_state::active,
+            .note        = std::nullopt,
+            .events      = {{.name = "temperature", .value = std::int64_t{-12}, .unit = std::string{"C"}, .windows = {{1}, {2}}}},
+            .payload     = std::string{"ready"},
+            .history     = history,
+            .calibration = {11, 22, 33},
         };
         malformed_report output;
         auto             result = decode_report(input, output);
@@ -318,13 +320,13 @@ TEST_CASE("typed valid inputs reject incompatible nested aggregate shapes") {
 
     SUBCASE("top-level payload variant has no matching alternative") {
         report_source<malformed_event, std::map<std::string, int>> input{
-            42,
-            malformed_report_state::active,
-            std::nullopt,
-            {{"interlock", true, std::nullopt, {}}},
-            {{"unexpected", 1}},
-            history,
-            {11, 22, 33},
+            .sequence    = 42,
+            .state       = malformed_report_state::active,
+            .note        = std::nullopt,
+            .events      = {{.name = "interlock", .value = true, .unit = std::nullopt, .windows = {}}},
+            .payload     = {{"unexpected", 1}},
+            .history     = history,
+            .calibration = {11, 22, 33},
         };
         malformed_report output;
         auto             result = decode_report(input, output);
@@ -336,10 +338,14 @@ TEST_CASE("typed valid inputs reject incompatible nested aggregate shapes") {
     }
 
     SUBCASE("aggregate has too few fields") {
-        short_report_source input{
-            42, malformed_report_state::active, std::nullopt, {{"interlock", true, std::nullopt, {}}}, std::string{"ready"}, history};
-        malformed_report output;
-        auto             result = decode_report(input, output);
+        short_report_source input{.sequence = 42,
+                                  .state    = malformed_report_state::active,
+                                  .note     = std::nullopt,
+                                  .events   = {{.name = "interlock", .value = true, .unit = std::nullopt, .windows = {}}},
+                                  .payload  = std::string{"ready"},
+                                  .history  = history};
+        malformed_report    output;
+        auto                result = decode_report(input, output);
 
         REQUIRE_FALSE(result);
         CHECK_EQ(result.error(), status_code::unexpected_group_size);

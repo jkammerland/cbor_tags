@@ -129,7 +129,7 @@ template <template <typename> typename Codec> void check_indefinite_integer_over
         auto operation          = make_resumable_decoder<Codec>(source)(actual);
         if (bytewise) {
             for (const auto &byte : bytes) {
-                storage.emplace_back(std::span{&byte, 1});
+                storage.emplace_back(&byte, 1);
                 operation.resume();
             }
         } else {
@@ -160,7 +160,7 @@ template <template <typename> typename Codec> void check_integer_map_override(st
             auto decoder            = make_resumable_decoder<Codec>(source)(actual);
             if (bytewise) {
                 for (const auto &byte : wire) {
-                    input_storage.emplace_back(std::span{&byte, 1});
+                    input_storage.emplace_back(&byte, 1);
                     decoder.resume();
                 }
             } else {
@@ -185,7 +185,7 @@ template <template <typename> typename Codec> void check_integer_map_override(st
 
             if (bytewise) {
                 for (auto &byte : bytes) {
-                    output_storage.emplace_back(std::span{&byte, 1});
+                    output_storage.emplace_back(&byte, 1);
                     encoder.resume();
                 }
             } else {
@@ -247,7 +247,8 @@ TEST_SUITE("roundtrip/resumable") {
         auto             source = make_input_source(storage);
         T                actual;
         auto             operation = make_resumable_decoder(source)(actual);
-        storage.emplace_back(chunk{counted_byte_iterator{header.begin(), &increments}, counted_byte_iterator{header.end(), &increments}});
+        storage.emplace_back(counted_byte_iterator{.position = header.begin(), .increments = &increments},
+                             counted_byte_iterator{.position = header.end(), .increments = &increments});
         operation.resume();
         REQUIRE_FALSE(operation.done());
         CHECK(actual.empty());
@@ -255,7 +256,8 @@ TEST_SUITE("roundtrip/resumable") {
         CHECK(increments == header.size());
         const auto capacity = actual.capacity();
 
-        storage.emplace_back(chunk{counted_byte_iterator{payload.begin(), &increments}, counted_byte_iterator{payload.end(), &increments}});
+        storage.emplace_back(counted_byte_iterator{.position = payload.begin(), .increments = &increments},
+                             counted_byte_iterator{.position = payload.end(), .increments = &increments});
 
         operation.resume();
         REQUIRE(operation.done());
@@ -361,8 +363,8 @@ TEST_SUITE("roundtrip/resumable") {
         auto               source = make_input_source(storage);
         signed_ordered_map actual;
         auto               operation = make_resumable_decoder(source)(actual);
-        storage.emplace_back(chunk{bytes.begin(), middle});
-        storage.emplace_back(chunk{middle, bytes.end()});
+        storage.emplace_back(bytes.begin(), middle);
+        storage.emplace_back(middle, bytes.end());
         operation.resume();
         REQUIRE(operation.done());
         REQUIRE(operation.result());
@@ -418,8 +420,8 @@ TEST_SUITE("roundtrip/resumable") {
         auto                      source = make_input_source(storage);
         std::vector<std::int64_t> actual{99};
         auto                      operation = make_resumable_decoder(source)(actual);
-        storage.emplace_back(chunk{bytes.begin(), middle});
-        storage.emplace_back(chunk{middle, bytes.end()});
+        storage.emplace_back(bytes.begin(), middle);
+        storage.emplace_back(middle, bytes.end());
         operation.resume();
 
         REQUIRE(operation.done());

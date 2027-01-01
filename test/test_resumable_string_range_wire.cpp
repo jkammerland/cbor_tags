@@ -73,15 +73,15 @@ TEST_SUITE("cbor_wire/resumable") {
             std::string_view hex;
         };
         constexpr std::array cases{
-            fixture{"", 1, "7fff"},
-            fixture{"A\xc3\xa9", 2, "7f614162c3a9ff"},
-            fixture{"A\xe2\x82\xac", 3, "7f614163e282acff"},
-            fixture{"A\xf0\x9f\x98\x80", 4, "7f614164f09f9880ff"},
-            fixture{"AB\xf0\x9f\x98\x80", 4, "7f62414264f09f9880ff"},
-            fixture{"ABC\xf0\x9f\x98\x80", 4, "7f6341424364f09f9880ff"},
-            fixture{"A\xe2\x82\xacZ", 2, "7f614163e282ac615aff"},
-            fixture{"A\xc3\xa9\xe2\x82\xacZ", 4, "7f6341c3a964e282ac5aff"},
-            fixture{"\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80Z", 1, "7f62c3a963e282ac64f09f9880615aff"},
+            fixture{.text = "", .chunk_size = 1, .hex = "7fff"},
+            fixture{.text = "A\xc3\xa9", .chunk_size = 2, .hex = "7f614162c3a9ff"},
+            fixture{.text = "A\xe2\x82\xac", .chunk_size = 3, .hex = "7f614163e282acff"},
+            fixture{.text = "A\xf0\x9f\x98\x80", .chunk_size = 4, .hex = "7f614164f09f9880ff"},
+            fixture{.text = "AB\xf0\x9f\x98\x80", .chunk_size = 4, .hex = "7f62414264f09f9880ff"},
+            fixture{.text = "ABC\xf0\x9f\x98\x80", .chunk_size = 4, .hex = "7f6341424364f09f9880ff"},
+            fixture{.text = "A\xe2\x82\xacZ", .chunk_size = 2, .hex = "7f614163e282ac615aff"},
+            fixture{.text = "A\xc3\xa9\xe2\x82\xacZ", .chunk_size = 4, .hex = "7f6341c3a964e282ac5aff"},
+            fixture{.text = "\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80Z", .chunk_size = 1, .hex = "7f62c3a963e282ac64f09f9880615aff"},
         };
 
         for (const bool resumable : {false, true}) {

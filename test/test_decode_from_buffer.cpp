@@ -148,7 +148,7 @@ TEST_CASE_TEMPLATE("Test decode tag 1 optional", T, std::vector<char>, std::dequ
     }
 }
 
-template <typename MajorType, typename... T> bool contains_major(MajorType major, std::variant<T...>) {
+template <typename MajorType, typename... T> bool contains_major(MajorType major, const std::variant<T...> &) {
     return (... || (major == ConceptType<MajorType, T>::value));
 }
 

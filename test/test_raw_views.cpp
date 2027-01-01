@@ -157,8 +157,8 @@ struct counting_random_access_bytes {
     mutable size_type      increments{};
     mutable size_type      jumps{};
 
-    [[nodiscard]] iterator  begin() const { return iterator{this, 0}; }
-    [[nodiscard]] iterator  end() const { return iterator{this, bytes.size()}; }
+    [[nodiscard]] iterator  begin() const { return iterator{.owner = this, .index = 0}; }
+    [[nodiscard]] iterator  end() const { return iterator{.owner = this, .index = bytes.size()}; }
     [[nodiscard]] size_type size() const noexcept { return bytes.size(); }
 };
 

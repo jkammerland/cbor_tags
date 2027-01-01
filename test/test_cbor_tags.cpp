@@ -53,7 +53,7 @@ TEST_CASE("Basic tag") {
         auto data = std::vector<std::byte>{};
         auto enc  = make_encoder(data);
 
-        auto tag_B = make_tag_pair(140_tag, B{-42, "Hello world!"});
+        auto tag_B = make_tag_pair(140_tag, B{.a = -42, .s = "Hello world!"});
         CHECK(enc(tag_B));
         s1 = to_hex(data);
     }
