@@ -116,6 +116,12 @@ static_assert(CborOutputBuffer<measured_output>);
 static_assert(CborOutputBuffer<unsized_output>);
 static_assert(!std::ranges::sized_range<unsized_output>);
 
+template <typename Output>
+concept CanEncodeTo = requires(Output &output) { encode_to(output, 1U); };
+
+static_assert(CanEncodeTo<measured_output> && CanEncodeTo<byte_segments>);
+static_assert(!CanEncodeTo<unsized_output> && !CanEncodeTo<const std::vector<std::byte>>);
+
 struct counted_unsized_input {
     struct iterator {
         using value_type        = std::byte;
@@ -652,7 +658,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK_EQ(consumed->size(), 1U);
         CHECK_EQ(dec.byte_offset(), 1U);
 
-        const auto exact = decode_exact<unsigned>(input, consumed_bytes_decoder_options{});
+        const auto exact = decode_from<unsigned>(input, consumed_bytes_decoder_options{});
         REQUIRE(exact);
         CHECK_EQ(*exact, 1U);
     }
@@ -703,7 +709,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK_EQ(input.increments, 256U);
 
         narrow_input other{{.bytes = bytes}};
-        const auto   exact = decode_exact<std::string>(other);
+        const auto   exact = decode_from<std::string>(other);
         REQUIRE_FALSE(exact);
         CHECK_EQ(exact.error().code, status_code::trailing_input);
         CHECK_EQ(exact.error().byte_offset, 256U);
@@ -713,7 +719,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
     TEST_CASE("exact messages reject untouched trailing input and prefixes count only the requested value") {
         const auto            bytes = to_bytes("62616207");
         counted_unsized_input input{.bytes = bytes};
-        const auto            exact = decode_exact<std::string>(input);
+        const auto            exact = decode_from<std::string>(input);
         REQUIRE_FALSE(exact);
         CHECK_EQ(exact.error().code, status_code::trailing_input);
         CHECK_EQ(exact.error().byte_offset, 3U);
@@ -728,7 +734,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
 
         // The extra byte need not itself start a valid CBOR item.
         const auto malformed_tail = to_bytes("6261621c");
-        const auto rejected       = decode_exact<std::string>(malformed_tail);
+        const auto rejected       = decode_from<std::string>(malformed_tail);
         REQUIRE_FALSE(rejected);
         CHECK_EQ(rejected.error().code, status_code::trailing_input);
         CHECK_EQ(rejected.error().byte_offset, 3U);
@@ -737,11 +743,11 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
     TEST_CASE("exactness checks typed consumption independently of complete item validation") {
         // The entire supplied range is a header. An array destination also needs its children.
         const auto bytes  = to_bytes("82");
-        const auto header = decode_exact<as_array_any>(bytes);
+        const auto header = decode_from<as_array_any>(bytes);
         REQUIRE(header);
         CHECK_EQ(header->size, 2U);
 
-        const auto items = decode_exact<std::vector<unsigned>>(bytes);
+        const auto items = decode_from<std::vector<unsigned>>(bytes);
         REQUIRE_FALSE(items);
         CHECK_EQ(items.error().code, status_code::incomplete);
         CHECK_EQ(items.error().byte_offset, 1U);
@@ -757,17 +763,17 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
 
         REQUIRE(enc(group{}));
         CHECK(bytes.empty());
-        REQUIRE(decode_exact<group>(bytes));
+        REQUIRE(decode_from<group>(bytes));
 
         REQUIRE(enc(wrap_as_array{}));
         CHECK_EQ(to_hex(bytes), "80");
-        REQUIRE(decode_exact<wrap_as_array<>>(bytes));
+        REQUIRE(decode_from<wrap_as_array<>>(bytes));
 
         const auto prefix = decode_prefix<group>(bytes);
         REQUIRE(prefix);
         CHECK_EQ(prefix->bytes_consumed, 0U);
 
-        const auto exact = decode_exact<group>(bytes);
+        const auto exact = decode_from<group>(bytes);
         REQUIRE_FALSE(exact);
         CHECK_EQ(exact.error().code, status_code::trailing_input);
         CHECK_EQ(exact.error().byte_offset, 0U);
@@ -780,14 +786,14 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         REQUIRE(prefix);
         CHECK_EQ(prefix->bytes_consumed, 0U);
 
-        const auto exact = decode_exact<empty_group>(bytes);
+        const auto exact = decode_from<empty_group>(bytes);
         REQUIRE_FALSE(exact);
         CHECK_EQ(exact.error().code, status_code::trailing_input);
         CHECK_EQ(exact.error().byte_offset, 0U);
 
         const std::vector<std::byte> empty;
-        REQUIRE(decode_exact<empty_group>(empty));
-        const auto missing = decode_exact<unsigned>(empty);
+        REQUIRE(decode_from<empty_group>(empty));
+        const auto missing = decode_from<unsigned>(empty);
         REQUIRE_FALSE(missing);
         CHECK_EQ(missing.error().code, status_code::incomplete);
         CHECK_EQ(missing.error().byte_offset, 0U);
@@ -795,7 +801,7 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
 
     TEST_CASE("failed message decoding preserves the status and cursor before checking for trailing input") {
         const auto bytes      = to_bytes("636162");
-        const auto short_text = decode_exact<std::string>(bytes);
+        const auto short_text = decode_from<std::string>(bytes);
         REQUIRE_FALSE(short_text);
         CHECK_EQ(short_text.error().code, status_code::incomplete);
         CHECK_EQ(short_text.error().byte_offset, 1U);
@@ -808,19 +814,21 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         CHECK_EQ(input.increments, 3U);
 
         const auto nested = to_bytes("82016178");
-        const auto wrong  = decode_exact<std::vector<unsigned>>(nested);
+        const auto wrong  = decode_from<std::vector<unsigned>>(nested);
         REQUIRE_FALSE(wrong);
         CHECK_EQ(wrong.error().code, status_code::no_match_for_uint_on_buffer);
         CHECK_EQ(wrong.error().byte_offset, 3U);
     }
 
     TEST_CASE("message helpers propagate application errors after partial writes and reads") {
-        const auto encoded = encode_to_bytes(failing_value{});
+        std::vector<std::byte> output;
+        const auto             encoded = encode_to(output, failing_value{}, 2U);
         REQUIRE_FALSE(encoded);
         CHECK_EQ(encoded.error(), status_code::size_limit_exceeded);
+        CHECK_EQ(to_hex(output), "01");
 
         const auto bytes   = to_bytes("0102");
-        const auto decoded = decode_exact<failing_value>(bytes);
+        const auto decoded = decode_from<failing_value>(bytes);
         REQUIRE_FALSE(decoded);
         CHECK_EQ(decoded.error().code, status_code::size_limit_exceeded);
         CHECK_EQ(decoded.error().byte_offset, 1U);
@@ -866,11 +874,12 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         static_assert(detail::CodecStatusResult<options::return_type>);
         static_assert(!std::is_constructible_v<bool, options::return_type>);
 
-        const auto bytes = encode_to_bytes(24U, options{});
-        REQUIRE(bytes);
-        CHECK_EQ(to_hex(*bytes), "1818");
+        std::vector<std::byte> bytes;
+        const auto             encoded = make_encoder_with_options<options>(bytes)(24U);
+        REQUIRE(encoded.has_value());
+        CHECK_EQ(to_hex(bytes), "1818");
 
-        const auto decoded = decode_exact<unsigned>(*bytes, options{});
+        const auto decoded = decode_from<unsigned>(bytes, options{});
         REQUIRE(decoded);
         CHECK_EQ(*decoded, 24U);
 

@@ -1,6 +1,7 @@
 #include <cbor_tags/cbor.h>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/cbor_message.h>
 #include <cbor_tags/cbor_reflection_config.h>
 #include <cbor_tags/codec/typed_array.h>
 #include <cbor_tags/cwt/cwt.h>
@@ -73,6 +74,19 @@ int main() {
         }
     }
 #endif
+
+    {
+        std::vector<std::byte> bytes;
+        const auto             written = cbor::tags::encode_to(bytes, 42U);
+        if (!written || *written != 2 || bytes != std::vector{std::byte{0x18}, std::byte{0x2a}}) {
+            return 19;
+        }
+
+        const auto value = cbor::tags::decode_from<unsigned>(bytes);
+        if (!value || *value != 42U) {
+            return 20;
+        }
+    }
 
     {
         std::vector<std::byte> bytes;

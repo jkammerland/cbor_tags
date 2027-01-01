@@ -1,9 +1,14 @@
 #pragma once
 
-#include "cbor_tags/cbor_message.h"
+#include "cbor_tags/cbor_decoder.h"
+#include "cbor_tags/cbor_encoder.h"
 #include "cbor_tags/cbor_segments.h"
 #include "cbor_tags/codec/cwt.h"
 #include "cbor_tags/cwt/detail/signature_input.h"
+
+#include <new>
+#include <utility>
+#include <vector>
 
 namespace cbor::tags::cwt {
 
@@ -25,17 +30,27 @@ inline expected<void, status_code> validate_verification_algorithm(const std::op
     }
     return {};
 }
-
-template <template <typename> typename Codec> inline constexpr bool is_cwt_codec             = false;
-template <> inline constexpr bool                                   is_cwt_codec<codec::cwt> = true;
 } // namespace detail
 
-// Argument-dependent lookup finds both helpers for CWT models. Supply the codec
-// only when the caller has not already selected it on the generic helper.
-template <template <typename> typename... Codecs, typename T, IsOptions Options = default_options>
-    requires(!detail::is_cwt_codec<Codecs> && ...)
-[[nodiscard]] inline expected<std::vector<std::byte>, status_code> encode_to_bytes(T &&value, const Options &options = {}) noexcept {
-    return tags::encode_to_bytes<codec::cwt, Codecs...>(std::forward<T>(value), options);
+/** Encode a CWT value into an owned byte vector using the CWT codec. */
+template <template <typename> typename... Codecs, typename T, IsOptions Options>
+[[nodiscard]] inline expected<std::vector<std::byte>, status_code> encode_to_bytes(T &&value, const Options &) noexcept {
+    try {
+        std::vector<std::byte> bytes;
+        auto                   enc    = tags::make_encoder_with_options<Options, codec::cwt, Codecs...>(bytes);
+        auto                   result = enc(std::forward<T>(value));
+        if (!result.has_value()) {
+            return unexpected<status_code>{result.error()};
+        }
+        return bytes;
+    } catch (const std::bad_alloc &) { return unexpected<status_code>{status_code::out_of_memory}; } catch (...) {
+        return unexpected<status_code>{status_code::error};
+    }
+}
+
+template <template <typename> typename... Codecs, typename T>
+[[nodiscard]] inline expected<std::vector<std::byte>, status_code> encode_to_bytes(T &&value) noexcept {
+    return cwt::encode_to_bytes<Codecs...>(std::forward<T>(value), default_options{});
 }
 
 template <template <typename> typename... Codecs, bool Borrowed, class Extra>
