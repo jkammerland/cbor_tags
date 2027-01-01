@@ -15,7 +15,8 @@ namespace cbor::tags {
 
 namespace detail {
 struct resumable_access;
-}
+struct resource_promise;
+} // namespace detail
 
 /**
  * Move-only result returned by resumable codec hooks. A ready value is stored inline.
@@ -26,20 +27,16 @@ template <typename T> class [[nodiscard]] resumable {
     struct promise_type;
     using handle_type = std::coroutine_handle<promise_type>;
 
-    struct promise_type {
+  private:
+    friend struct detail::resource_promise;
+
+    // Each concrete promise creates its own handle. Only the result and
+    // continuation machinery are shared between the two frame allocators.
+    struct promise_state {
         std::optional<T>        value;
         std::exception_ptr      error;
         std::coroutine_handle<> continuation{std::noop_coroutine()};
 
-        resumable get_return_object() noexcept { return make_result(*this); }
-
-      protected:
-        // from_promise needs the actual promise object, including for resource frames.
-        template <typename Promise> static resumable make_result(Promise &promise) noexcept {
-            return resumable{std::coroutine_handle<Promise>::from_promise(promise), promise};
-        }
-
-      public:
         std::suspend_always initial_suspend() const noexcept { return {}; }
 
         struct final_awaiter {
@@ -57,6 +54,11 @@ template <typename T> class [[nodiscard]] resumable {
         void return_value(T result) { value.emplace(std::move(result)); }
 
         void unhandled_exception() noexcept { error = std::current_exception(); }
+    };
+
+  public:
+    struct promise_type : promise_state {
+        resumable get_return_object() noexcept { return resumable{handle_type::from_promise(*this), *this}; }
     };
 
     resumable(T value) : ready_(std::move(value)) {}
@@ -134,11 +136,11 @@ template <typename T> class [[nodiscard]] resumable {
 
     // Resume and destroy through the erased handle. Access shared state through
     // the base pointer without reconstructing a handle of the wrong type.
-    resumable(std::coroutine_handle<> handle, promise_type &promise) noexcept : handle_(handle), promise_(std::addressof(promise)) {}
+    resumable(std::coroutine_handle<> handle, promise_state &promise) noexcept : handle_(handle), promise_(std::addressof(promise)) {}
 
     std::optional<T>        ready_;
     std::coroutine_handle<> handle_{};
-    promise_type           *promise_{};
+    promise_state          *promise_{};
 };
 
 /** Indicates whether the operation needs more input, more output space, or has finished. */
@@ -237,8 +239,10 @@ concept LeadsToResource = is_resource_context<typename argument_context<std::rem
 
 // The promise of every coroutine that takes such a context, or runs as one of
 // its members. It shares the result and continuation with the ordinary promise.
-struct resource_promise : resumable<status_code>::promise_type {
-    resumable<status_code> get_return_object() noexcept { return make_result(*this); }
+struct resource_promise : resumable<status_code>::promise_state {
+    resumable<status_code> get_return_object() noexcept {
+        return resumable<status_code>{std::coroutine_handle<resource_promise>::from_promise(*this), *this};
+    }
 
     template <typename... Arguments> static void *operator new(std::size_t size, const Arguments &...arguments) {
         return resource_frame::allocate(*find(arguments...), size);
