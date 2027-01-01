@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace cbor::tags::detail {
@@ -15,6 +16,20 @@ struct ignore_decoded_element {
 struct decode_elements_available {
     constexpr bool operator()() const noexcept { return true; }
 };
+
+// The ordinary decoder throws when a header is cut off. The reader of a retry
+// loop returns incomplete instead.
+template <typename Decoder>
+concept ReportsArrivingHeader = requires { typename Decoder::reports_arriving_header; };
+
+template <typename Decoder> constexpr status_code read_element_header(Decoder &decoder, major_type &major, std::byte &info) {
+    if constexpr (ReportsArrivingHeader<Decoder>)
+        return decoder.read_header(major, info);
+    else {
+        std::tie(major, info) = decoder.read_initial_byte();
+        return status_code::success;
+    }
+}
 
 // The caller owns count and append progress. Ordinary decoding uses the empty
 // completion callback; resumable decoding retains only completed child items.
@@ -47,7 +62,11 @@ constexpr status_code decode_indefinite_array_elements(Decoder &decoder, Contain
                                                        Available available = {}) {
     // NOLINTEND(bugprone-easily-swappable-parameters)
     while (available()) {
-        const auto [major, info] = decoder.read_initial_byte();
+        major_type major{};
+        std::byte  info{};
+        const auto header_status = read_element_header(decoder, major, info);
+        if (header_status != status_code::success)
+            return header_status;
         if (major == major_type::Simple && info == std::byte{31}) {
             ended = true;
             completed();
@@ -93,7 +112,9 @@ constexpr status_code decode_map_elements(Decoder &decoder, Container &value, Ap
             major_type major{};
             std::byte  info{};
             if constexpr (Indefinite) {
-                std::tie(major, info) = decoder.read_initial_byte();
+                const auto header_status = read_element_header(decoder, major, info);
+                if (header_status != status_code::success)
+                    return header_status;
                 if (major == major_type::Simple && info == std::byte{31}) {
                     ended = true;
                     completed();
@@ -135,7 +156,11 @@ constexpr status_code decode_map_elements(Decoder &decoder, Container &value, Ap
 
         const auto status = [&] {
             if constexpr (Indefinite) {
-                const auto [major, info] = decoder.read_initial_byte();
+                major_type major{};
+                std::byte  info{};
+                const auto header_status = read_element_header(decoder, major, info);
+                if (header_status != status_code::success)
+                    return header_status;
                 if (major == major_type::Simple && info == std::byte{31})
                     return status_code::malformed_structure;
                 return decoder.decode_after_header(entry->second, major, info);

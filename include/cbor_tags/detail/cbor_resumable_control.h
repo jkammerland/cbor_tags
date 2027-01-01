@@ -136,8 +136,6 @@ struct resumable_access {
 
 // Hooks only call the context and retry(value). Library code gets the rest here
 struct resumable_context_access {
-    template <typename Context, typename T> static consteval void require_retry() { Context::template require_retry<T>(); }
-
     template <typename Context, typename T> static consteval bool consumes_zero_bytes() {
         return Context::template consumes_zero_bytes<T>();
     }
@@ -159,6 +157,10 @@ struct resumable_context_access {
     template <typename Context> static void commit(Context &context) { context.commit(); }
 
     template <typename Context> static void rollback(Context &context) { context.rollback(); }
+
+    template <typename Context, typename... Args> static auto tagged_bytes_header(Context &context, Args &&...args) {
+        return context.tagged_bytes_header(std::forward<Args>(args)...);
+    }
 
     template <typename Context, typename... Args> static auto payload(Context &context, Args &&...args) {
         return context.payload(std::forward<Args>(args)...);

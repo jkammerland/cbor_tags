@@ -968,7 +968,9 @@ public members directly; declaring `position_type` selects this contract:
 - A sized input source reports its retained size and supplies
   `remaining_size(position)` with the exact count of bytes left. A nonzero
   absolute offset is not an index into that retained size; unsized input needs
-  no total extent.
+  no total extent. The decoder asks for this size to wait for the rest of a
+  header or a borrowed string. Without it, some of those waits throw and catch
+  an exception internally, which allocates.
 
 Custom sources expose noncontiguous logical traversal even over contiguous
 allocations. Sources and output buffers can also lend windows, contiguous
