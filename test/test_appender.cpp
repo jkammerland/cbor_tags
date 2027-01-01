@@ -34,12 +34,17 @@ TEST_SUITE("detail/appender") {
     }
 
     TEST_CASE("fixed buffers accept elements with deleted move assignment") {
+        // Construct the by-value argument in place. MSVC tries to copy a braced temporary.
         struct element {
+            element(int n = 0) : value(n) {}
+
             int      value{};
             element &operator=(const element &) = default;
             element &operator=(element &&)      = delete;
         };
         struct mutable_source {
+            mutable_source(int n = 0) : value(n) {}
+
             int             value{};
             mutable_source &operator=(mutable_source &)  = default;
             mutable_source &operator=(mutable_source &&) = delete;
@@ -48,7 +53,7 @@ TEST_SUITE("detail/appender") {
         const auto check = []<typename T>() {
             std::array<T, 1>                              items{};
             cbor::tags::detail::appender<decltype(items)> append;
-            append(items, T{.value = 42});
+            append(items, 42);
             CHECK_EQ(items.front().value, 42);
         };
         check.template operator()<element>();
