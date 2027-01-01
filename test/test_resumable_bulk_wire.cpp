@@ -256,6 +256,13 @@ static_assert(std::ranges::bidirectional_range<counted_node_chunk>);
 static_assert(std::ranges::sized_range<counted_node_chunk>);
 static_assert(!std::ranges::random_access_range<counted_node_chunk>);
 
+template <typename Storage> struct remaining_only_input : ct::input_source<Storage> {
+    using ct::input_source<Storage>::input_source;
+
+  private:
+    using ct::input_source<Storage>::size;
+};
+
 // Relocation must move nodes even when the library's list move may throw.
 struct movable_bulk_chunk {
     std::list<std::byte> bytes;
@@ -564,6 +571,55 @@ TEST_SUITE("cbor_wire/resumable_bulk") {
         const auto tail = operation.remaining_input();
         REQUIRE(std::ranges::distance(tail) == 1);
         CHECK(*tail.begin() == std::byte{0xf6});
+    }
+
+    TEST_CASE("known short structural arguments leave node payload bytes unvisited") {
+        node_read_counts   counts;
+        counted_node_chunk input{{std::byte{0x5b}}, &counts};
+        input.bytes.insert(input.bytes.end(), 7, std::byte{});
+        remaining_only_input<counted_node_chunk> source{input};
+        static_assert(!std::ranges::sized_range<const decltype(source)>);
+        static_assert(!ct::detail::HasBulkUnsignedRead<decltype(source)::iterator>);
+        std::vector<std::byte> value;
+        auto                   operation = ct::make_resumable_decoder(source)(value);
+        REQUIRE_FALSE(operation.done());
+        CHECK(counts.dereferences == 1);
+
+        REQUIRE(operation.resume() == ct::resume_state::need_input);
+        CHECK(counts.dereferences == 2);
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(value.empty());
+
+        input.bytes.insert(input.bytes.end(), {std::byte{1}, std::byte{7}, std::byte{9}});
+        REQUIRE(operation.resume() == ct::resume_state::done);
+        REQUIRE(operation.result());
+        CHECK(operation.committed_bytes() == 10);
+        CHECK(value == std::vector<std::byte>{std::byte{7}});
+        CHECK(std::ranges::equal(operation.remaining_input(), std::array{std::byte{9}}));
+    }
+
+    TEST_CASE("known short structural arguments do not visit bulk payload positions") {
+        struct counted_source : remaining_only_input<std::vector<std::byte>> {
+            using remaining_only_input::remaining_only_input;
+            mutable std::array<std::size_t, 9> queries{};
+
+            std::size_t remaining_size(iterator from) const {
+                ++queries[from.offset()];
+                return remaining_only_input::remaining_size(from);
+            }
+        };
+        std::vector<std::byte> bytes(8);
+        bytes.front() = std::byte{0x5b};
+        counted_source source{bytes};
+        static_assert(ct::detail::HasBulkUnsignedRead<decltype(source)::iterator>);
+        std::vector<std::byte> value;
+        auto                   operation = ct::make_resumable_decoder(source)(value);
+        REQUIRE_FALSE(operation.done());
+        REQUIRE(operation.resume() == ct::resume_state::need_input);
+        CHECK(operation.committed_bytes() == 0);
+        CHECK(value.empty());
+        for (std::size_t offset = 2; offset < source.queries.size(); ++offset)
+            CHECK(source.queries[offset] == 0);
     }
 
     TEST_CASE("node bulk reads traverse once and do not probe a boundary per byte") {
