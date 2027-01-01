@@ -198,6 +198,12 @@ jobs:
         CLANG_TIDY_EXE=clang-tidy-22 \
         scripts/lint-cxx.sh
 
+    - name: Check clang-tidy in an embedded build
+      shell: bash
+      run: |
+        cmake -S . -B build/tidy -DCBOR_TAGS_BUILD_TESTS=ON -DCBOR_TAGS_TIDY_TESTS=ON
+        ctest --test-dir build/tidy -R '^embedded_tidy$' --no-tests=error --output-on-failure
+
   coverage:
     name: C++ Coverage Report
     runs-on: ubuntu-latest

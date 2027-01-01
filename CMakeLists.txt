@@ -385,14 +385,25 @@ if(CBOR_TAGS_TIDY_TARGET)
   endif()
 
   function(cbor_tags_register_tidy target)
-    # Only the generated reflection header needs a build before analysis.
-    if(NOT CBOR_TAGS_BUILD_TOOLS)
-      set_property(TARGET ${target} PROPERTY CXX_SCAN_FOR_MODULES OFF)
-    endif()
+    # Neither target imports modules. An object dependency would build the whole test suite on older CMake.
+    set_property(TARGET ${target} PROPERTY CXX_SCAN_FOR_MODULES OFF)
 
     # The parent directory may leave compile command export disabled.
     target_tidy_sources(${target})
     finalize_clang_tidy_target(${target})
+
+    # Order each analyzer after generation. A dependency on the aggregate alone would let them run in parallel.
+    foreach(aggregate IN ITEMS "tidy-${target}" "tidy-${target}-fix")
+      if(CBOR_TAGS_BUILD_TOOLS AND TARGET "${aggregate}")
+        get_property(
+          jobs
+          TARGET "${aggregate}"
+          PROPERTY MANUALLY_ADDED_DEPENDENCIES)
+        foreach(job IN LISTS jobs)
+          add_dependencies("${job}" generate_reflection_module)
+        endforeach()
+      endif()
+    endforeach()
   endfunction()
   cbor_tags_register_tidy(cbor_tags_tidy)
 endif()
