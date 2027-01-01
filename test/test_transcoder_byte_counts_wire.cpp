@@ -5,7 +5,9 @@
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/cbor_message.h>
 #include <cbor_tags/cbor_segments.h>
+#include <cbor_tags/codec/cwt.h>
 #include <cbor_tags/codec/typed_array.h>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -14,6 +16,7 @@
 #include <iterator>
 #include <limits>
 #include <list>
+#include <new>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -50,6 +53,21 @@ struct status_result : result_without_bool {
 struct status_options {
     using is_options  = void;
     using return_type = status_result;
+};
+
+struct encoder_only_options {
+    using is_options = void;
+    struct return_type;
+};
+
+// A custom result may grant construction only to the configured encoder.
+struct encoder_only_options::return_type : result_without_bool {
+  private:
+    using writer = decltype(make_encoder_with_options<encoder_only_options>(std::declval<std::array<std::byte, 1> &>()));
+    friend writer;
+
+    return_type() = default;
+    return_type(unexpected<status_code> failure) : result_without_bool(failure) {}
 };
 
 using strict_count_options = Options<return_byte_count, strict_integer_decoding>;
@@ -164,6 +182,30 @@ struct counted_unsized_input {
 static_assert(CborInputBuffer<counted_unsized_input>);
 static_assert(!std::ranges::sized_range<const counted_unsized_input>);
 
+template <typename Encoder> struct unavailable_codec {
+    void encode(std::nullptr_t) = delete;
+
+  private:
+    friend Encoder;
+    unavailable_codec() { throw std::bad_alloc{}; }
+};
+
+// Reflection would include the local field. Only the customized number belongs on the wire.
+struct concrete_encoder_record {
+    using writer = decltype(make_encoder(std::declval<std::vector<std::byte> &>()));
+    unsigned number;
+    unsigned local;
+
+    auto encode(writer &enc) const { return enc(number); }
+};
+
+struct status_only_record {
+    unsigned number;
+    unsigned local;
+
+    template <typename Encoder> expected<void, status_code> encode(Encoder &enc) const { return enc(number); }
+};
+
 struct nested_value {
     unsigned            first{24};
     unsigned            second{1};
@@ -273,6 +315,88 @@ std::uint64_t segmented_wire_size(const byte_segments &segments) {
 } // namespace
 
 TEST_SUITE("cbor_wire/transcoder_byte_counts") {
+
+    TEST_CASE("encode_to appends consecutive values and counts only the current call") {
+        auto       buffer  = to_bytes("f6");
+        const auto written = encode_to(buffer, 1U, 24U);
+        static_assert(std::same_as<decltype(written), const expected<std::size_t, status_code>>);
+        REQUIRE(written);
+        CHECK_EQ(*written, 3U);
+        CHECK_EQ(to_hex(buffer), "f6011818");
+
+        const auto empty = encode_to(buffer);
+        REQUIRE(empty);
+        CHECK_EQ(*empty, 0U);
+        CHECK_EQ(buffer.size(), 4U);
+    }
+
+    TEST_CASE("encode_to starts each fixed buffer at zero and reports the written prefix") {
+        std::array<std::byte, 4> storage{};
+        auto                     output = std::span{storage};
+        const auto               first  = encode_to(output, 24U);
+        REQUIRE(first);
+        CHECK_EQ(*first, 2U);
+
+        const auto second = encode_to(output, 7U);
+        REQUIRE(second);
+        REQUIRE_EQ(*second, 1U);
+        CHECK_EQ(storage, (std::array{std::byte{0x07}, std::byte{0x18}, std::byte{}, std::byte{}}));
+
+        const auto input = output.first(*second);
+        const auto value = decode_from<unsigned>(input);
+        REQUIRE(value);
+        CHECK_EQ(*value, 7U);
+
+        const auto full = decode_from<unsigned>(storage);
+        REQUIRE_FALSE(full);
+        CHECK_EQ(full.error().code, status_code::trailing_input);
+        CHECK_EQ(full.error().byte_offset, 1U);
+    }
+
+    TEST_CASE("encode_to includes borrowed payloads in the byte count for segmented output") {
+        const auto    payload = to_bytes("aabb");
+        byte_segments output;
+        const auto    written = encode_to(output, 1U, std::span{payload});
+        REQUIRE(written);
+        CHECK_EQ(*written, 4U);
+        CHECK_EQ(to_hex(output.flatten()), "0142aabb");
+
+        REQUIRE_EQ(output.size(), 2U);
+        CHECK(output[1].is_borrowed());
+        CHECK_EQ(output[1].data(), payload.data());
+    }
+
+    TEST_CASE("encode_to counts the CWT claims map with the selected codec") {
+        const cwt::claims_set  claims{.issuer = "station"};
+        std::vector<std::byte> buffer;
+        const auto             written = encode_to<codec::cwt>(buffer, claims);
+        REQUIRE(written);
+        CHECK_EQ(*written, 10U);
+        CHECK_EQ(to_hex(buffer), "a1016773746174696f6e");
+    }
+
+    TEST_CASE("encode_to reports codec construction failures before writing") {
+        auto       buffer = to_bytes("01");
+        const auto result = encode_to<unavailable_codec>(buffer, 42U);
+        REQUIRE_FALSE(result);
+        CHECK_EQ(result.error(), status_code::out_of_memory);
+        CHECK_EQ(to_hex(buffer), "01");
+    }
+
+    TEST_CASE_TEMPLATE("encode_to counts the same customized representation as make_encoder", Record, concrete_encoder_record,
+                       status_only_record) {
+        const Record           source{.number = 5U, .local = 17U};
+        std::vector<std::byte> reference;
+        REQUIRE(make_encoder(reference)(source));
+        REQUIRE_EQ(to_hex(reference), "05");
+
+        std::vector<std::byte> buffer;
+        const auto             written = encode_to(buffer, source);
+        REQUIRE(written);
+        CHECK_EQ(*written, 1U);
+        CHECK_EQ(to_hex(buffer), "05");
+        CHECK_EQ(buffer, reference);
+    }
 
     TEST_CASE_TEMPLATE("byte counts measure each call and all arguments", Options, count_options, legacy_count_options) {
         auto       output = to_bytes("ff");
@@ -887,6 +1011,18 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
         const auto result    = decode_prefix<unsigned>(truncated, options{});
         REQUIRE_FALSE(result);
         CHECK_EQ(result.error().code, status_code::incomplete);
+    }
+
+    TEST_CASE("the configured encoder constructs private success and failure results") {
+        std::array<std::byte, 1> output{};
+        auto                     enc = make_encoder_with_options<encoder_only_options>(output);
+        REQUIRE(enc(5U).has_value());
+        CHECK_EQ(output.front(), std::byte{0x05});
+
+        const auto full = enc(7U);
+        REQUIRE_FALSE(full.has_value());
+        CHECK_EQ(full.error(), status_code::error);
+        CHECK_EQ(output.front(), std::byte{0x05});
     }
 
     TEST_CASE("status-only results do not measure output size") {

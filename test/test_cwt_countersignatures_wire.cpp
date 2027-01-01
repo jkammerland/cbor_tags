@@ -144,8 +144,16 @@ TEST_SUITE("cbor_wire/cwt/countersignatures") {
         countersignature_collection<cose_signature, true> legacy;
         auto                                              bytes = valid.front();
         REQUIRE(make_decoder<codec::cwt>(bytes)(legacy));
-        CHECK_FALSE(encode_to_bytes(legacy));
-        CHECK_FALSE(encode_to_bytes(countersignature_collection<cose_signature>{}));
+
+        std::vector<std::byte> legacy_bytes;
+        const auto             legacy_result = make_encoder<codec::cwt>(legacy_bytes)(legacy);
+        REQUIRE_FALSE(legacy_result);
+        CHECK_EQ(legacy_result.error(), status_code::error);
+
+        std::vector<std::byte> empty_bytes;
+        const auto             empty_result = make_encoder<codec::cwt>(empty_bytes)(countersignature_collection<cose_signature>{});
+        REQUIRE_FALSE(empty_result);
+        CHECK_EQ(empty_result.error(), status_code::error);
     }
 
     TEST_CASE("countersignature collections decode once from unsized noncontiguous input") {
@@ -178,10 +186,11 @@ TEST_SUITE("cbor_wire/cwt/countersignatures") {
 
     TEST_CASE("standalone countersignature uses tag nineteen") {
         auto wrapped = as_countersignature(cose_signature{});
-        auto bytes   = encode_to_bytes(wrapped);
-        REQUIRE(bytes);
+
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt>(bytes)(wrapped));
         const std::vector<std::byte> expected{std::byte{0xd3}, std::byte{0x83}, std::byte{0x40}, std::byte{0xa0}, std::byte{0x40}};
-        CHECK(*bytes == expected);
+        CHECK(bytes == expected);
     }
 #if CBOR_TAGS_TEST_HAS_CWT_OPENSSL
     TEST_CASE("legacy full verification is explicit and preserves its historical sign1 coverage") {

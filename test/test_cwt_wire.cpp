@@ -88,9 +88,11 @@ TEST_SUITE("cbor_wire/cwt") {
                 .payload          = std::vector<std::byte>{std::byte{0x43}},
                 .signature        = std::vector<std::byte>{std::byte{0x44}},
             };
-            auto encoded = encode_to_bytes(source);
-            REQUIRE(encoded);
-            encoded->pop_back();
+
+            std::vector<std::byte> encoded;
+            REQUIRE(make_encoder<codec::cwt>(encoded)(source));
+            REQUIRE_FALSE(encoded.empty());
+            encoded.pop_back();
 
             cose_sign1 decoded{
                 .protected_header = std::vector<std::byte>{std::byte{0x51}},
@@ -98,7 +100,7 @@ TEST_SUITE("cbor_wire/cwt") {
                 .payload          = std::vector<std::byte>{std::byte{0x53}},
                 .signature        = std::vector<std::byte>{std::byte{0x54}},
             };
-            auto result = make_decoder<codec::cwt>(*encoded)(decoded);
+            auto result = make_decoder<codec::cwt>(encoded)(decoded);
             REQUIRE_FALSE(result);
             CHECK_EQ(decoded.protected_header, std::vector<std::byte>{std::byte{0x51}});
             CHECK_EQ(decoded.unprotected.kid, std::vector<std::byte>{std::byte{0x52}});
@@ -114,9 +116,11 @@ TEST_SUITE("cbor_wire/cwt") {
                 .external_aad   = std::vector<std::byte>{std::byte{0x93}},
                 .payload        = std::vector<std::byte>{std::byte{0x94}},
             };
-            auto encoded = encode_to_bytes(source);
-            REQUIRE(encoded);
-            encoded->pop_back();
+
+            std::vector<std::byte> encoded;
+            REQUIRE(make_encoder<codec::cwt>(encoded)(source));
+            REQUIRE_FALSE(encoded.empty());
+            encoded.pop_back();
 
             sig_structure decoded{
                 .context        = "old",
@@ -125,7 +129,7 @@ TEST_SUITE("cbor_wire/cwt") {
                 .external_aad   = std::vector<std::byte>{std::byte{0xA3}},
                 .payload        = std::vector<std::byte>{std::byte{0xA4}},
             };
-            auto result = make_decoder<codec::cwt>(*encoded)(decoded);
+            auto result = make_decoder<codec::cwt>(encoded)(decoded);
             REQUIRE_FALSE(result);
             CHECK_EQ(decoded.context, "old");
             CHECK_EQ(decoded.body_protected, std::vector<std::byte>{std::byte{0xA1}});
@@ -374,13 +378,14 @@ TEST_SUITE("cbor_wire/cwt") {
             .signature        = std::vector<std::byte>(64, std::byte{0xA5}),
         };
 
-        const auto to_be_signed = encode_to_bytes(sig_structure{.context        = "Signature1",
-                                                                .body_protected = message.protected_header,
-                                                                .sign_protected = std::nullopt,
-                                                                .external_aad   = {},
-                                                                .payload        = *message.payload});
-        REQUIRE(to_be_signed);
-        CHECK_EQ(to_hex(*to_be_signed), "846a5369676e61747572653143a101264043010203");
+        const sig_structure    structure{.context        = "Signature1",
+                                         .body_protected = message.protected_header,
+                                         .sign_protected = std::nullopt,
+                                         .external_aad   = {},
+                                         .payload        = *message.payload};
+        std::vector<std::byte> to_be_signed;
+        REQUIRE(make_encoder<codec::cwt>(to_be_signed)(structure));
+        CHECK_EQ(to_hex(to_be_signed), "846a5369676e61747572653143a101264043010203");
 
         std::vector<std::byte> encoded;
         auto                   enc = make_encoder<codec::cwt>(encoded);
@@ -502,13 +507,14 @@ TEST_SUITE("cbor_wire/cwt") {
         };
         message.signatures.push_back(signature);
 
-        const auto to_be_signed = encode_to_bytes(sig_structure{.context        = "Signature",
-                                                                .body_protected = message.protected_header,
-                                                                .sign_protected = signature.protected_header,
-                                                                .external_aad   = {},
-                                                                .payload        = *message.payload});
-        REQUIRE(to_be_signed);
-        CHECK_EQ(to_hex(*to_be_signed), "85695369676e617475726543a1012644a104410140420102");
+        const sig_structure    structure{.context        = "Signature",
+                                         .body_protected = message.protected_header,
+                                         .sign_protected = signature.protected_header,
+                                         .external_aad   = {},
+                                         .payload        = *message.payload};
+        std::vector<std::byte> to_be_signed;
+        REQUIRE(make_encoder<codec::cwt>(to_be_signed)(structure));
+        CHECK_EQ(to_hex(to_be_signed), "85695369676e617475726543a1012644a104410140420102");
 
         std::vector<std::byte> encoded;
         auto                   enc = make_encoder<codec::cwt>(encoded);

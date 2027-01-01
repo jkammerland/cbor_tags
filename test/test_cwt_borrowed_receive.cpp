@@ -40,9 +40,11 @@ void check_borrowed_from(std::span<const std::byte> field, const std::vector<std
 TEST_SUITE("roundtrip/cwt") {
     TEST_CASE("token output and receiver views retain original storage at each boundary") {
         const claims_set source{.subject = std::string(128, 's'), .expiration = std::int64_t{42}};
-        auto             payload = encode_to_bytes(source);
-        REQUIRE(payload);
-        auto owned = sign1<signature_presence_es256_backend>(nullptr, {}, {}, *payload);
+
+        std::vector<std::byte> payload;
+        REQUIRE(make_encoder<codec::cwt>(payload)(source));
+
+        auto owned = sign1<signature_presence_es256_backend>(nullptr, {}, {}, payload);
         REQUIRE(owned);
         const auto sent = as_view(*owned);
 
@@ -83,15 +85,16 @@ TEST_SUITE("roundtrip/cwt") {
 
     TEST_CASE("application claim requirements fail without overwriting its destination") {
         for (const auto &source : {claims_set{.expiration = std::int64_t{42}}, claims_set{.subject = "alice", .expiration = 42.5}}) {
-            auto bytes = encode_to_bytes(source);
-            REQUIRE(bytes);
+            std::vector<std::byte> bytes;
+            REQUIRE(make_encoder<codec::cwt>(bytes)(source));
+
             application::identity destination{.user = "previous", .deadline = 7};
-            auto                  decoder = make_decoder<codec::cwt>(*bytes);
+            auto                  decoder = make_decoder<codec::cwt>(bytes);
 
             CHECK_FALSE(decoder(destination));
             CHECK(destination.user == "previous");
             CHECK(destination.deadline == 7);
-            CHECK(decoder.tell() == bytes->end());
+            CHECK(decoder.tell() == bytes.end());
         }
     }
 }

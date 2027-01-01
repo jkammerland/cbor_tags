@@ -1,12 +1,10 @@
 #pragma once
 
-#include "cbor_tags/cbor_decoder.h"
-#include "cbor_tags/cbor_encoder.h"
+#include "cbor_tags/cbor_message.h"
 #include "cbor_tags/cbor_segments.h"
 #include "cbor_tags/codec/cwt.h"
 #include "cbor_tags/cwt/detail/signature_input.h"
 
-#include <new>
 #include <utility>
 #include <vector>
 
@@ -32,39 +30,24 @@ inline expected<void, status_code> validate_verification_algorithm(const std::op
 }
 } // namespace detail
 
-/** Encode a CWT value into an owned byte vector using the CWT codec. */
-template <template <typename> typename... Codecs, typename T, IsOptions Options>
-[[nodiscard]] inline expected<std::vector<std::byte>, status_code> encode_to_bytes(T &&value, const Options &) noexcept {
-    try {
-        std::vector<std::byte> bytes;
-        auto                   enc    = tags::make_encoder_with_options<Options, codec::cwt, Codecs...>(bytes);
-        auto                   result = enc(std::forward<T>(value));
-        if (!result.has_value()) {
-            return unexpected<status_code>{result.error()};
-        }
-        return bytes;
-    } catch (const std::bad_alloc &) { return unexpected<status_code>{status_code::out_of_memory}; } catch (...) {
-        return unexpected<status_code>{status_code::error};
-    }
-}
-
-template <template <typename> typename... Codecs, typename T>
-[[nodiscard]] inline expected<std::vector<std::byte>, status_code> encode_to_bytes(T &&value) noexcept {
-    return cwt::encode_to_bytes<Codecs...>(std::forward<T>(value), default_options{});
-}
-
 template <template <typename> typename... Codecs, bool Borrowed, class Extra>
 [[nodiscard]] inline expected<std::vector<std::byte>, status_code>
 encode_protected_header(const basic_header_map<Borrowed, Extra> &header) {
     if (detail::validate_protected_placement(header) != status_code::success) {
         return unexpected<status_code>{status_code::error};
     }
-    // No selected field is the zero-length bstr, which RFC 9052 section 3 asks
-    // senders for. An application header has its own fields to look at
+
+    // RFC 9052 section 3 recommends a zero-length bstr when no header fields are selected.
     if (header.empty() || (!std::same_as<Extra, std::monostate> && detail::selected_header_labels(header).empty())) {
         return std::vector<std::byte>{};
     }
-    return encode_to_bytes<Codecs...>(header);
+
+    std::vector<std::byte> bytes;
+    const auto             written = tags::encode_to<codec::cwt, Codecs...>(bytes, header);
+    if (!written) {
+        return unexpected<status_code>{written.error()};
+    }
+    return bytes;
 }
 
 // A borrowed destination keeps references into the caller's named input buffer.

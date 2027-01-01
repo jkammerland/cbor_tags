@@ -22,18 +22,25 @@ concept MeasurableOutput =
     (CborSegmentOutputBuffer<Buffer> ? (HasOutputPositionOffset<Buffer> || OutputByteSegmentRange<Buffer> || HasOutputTotalSize<Buffer>)
                                      : (IsFixedArray<Buffer> || std::ranges::sized_range<const Buffer>));
 
+struct message_encoder_access {
+    template <typename Encoder, typename... Args> static auto write(Encoder &enc, Args &&...args) noexcept {
+        return enc.template encode_values<expected<std::size_t, status_code>>(std::forward<Args>(args)...);
+    }
+};
+
 } // namespace detail
 
 /** Encode the arguments in order and return the number of bytes written.
  * Growable buffers append. Each call starts at zero in fixed storage.
+ * Segmented output can borrow payloads. Keep them alive and unchanged until written or flattened.
  * On failure the buffer may contain a partial write.
  */
 template <template <typename> typename... Codecs, detail::MeasurableOutput Output, typename... Args>
 [[nodiscard]] expected<std::size_t, status_code> encode_to(Output &buffer, Args &&...args) noexcept {
     // An extension can throw before the encoder's call operator takes over.
     try {
-        auto enc = tags::make_encoder_with_options<byte_count_options, Codecs...>(buffer);
-        return enc(std::forward<Args>(args)...);
+        auto enc = tags::make_encoder<Codecs...>(buffer);
+        return detail::message_encoder_access::write(enc, std::forward<Args>(args)...);
     } catch (const std::bad_alloc &) { return unexpected<status_code>{status_code::out_of_memory}; } catch (...) {
         return unexpected<status_code>{status_code::error};
     }

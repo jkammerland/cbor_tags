@@ -108,13 +108,14 @@ int main() {
     {
         namespace cwt = cbor::tags::cwt;
 
-        auto claims_bytes = cwt::encode_to_bytes(cwt::claims_set{.issuer = "issuer", .subject = "subject"});
-        if (!claims_bytes) {
+        const cwt::claims_set  claims{.issuer = "issuer", .subject = "subject"};
+        std::vector<std::byte> claims_bytes;
+        if (!cbor::tags::encode_to<cbor::tags::codec::cwt>(claims_bytes, claims)) {
             return 11;
         }
 
         cwt::claims_set decoded;
-        auto            dec = cbor::tags::make_decoder<cbor::tags::codec::cwt>(*claims_bytes);
+        auto            dec = cbor::tags::make_decoder<cbor::tags::codec::cwt>(claims_bytes);
         if (!dec(decoded)) {
             return 12;
         }
@@ -122,7 +123,7 @@ int main() {
             return 13;
         }
         cwt::claims_view view;
-        if (!cbor::tags::make_decoder<cbor::tags::codec::cwt>(*claims_bytes)(view) || view.issuer != decoded.issuer ||
+        if (!cbor::tags::make_decoder<cbor::tags::codec::cwt>(claims_bytes)(view) || view.issuer != decoded.issuer ||
             view.subject != decoded.subject) {
             return 14;
         }

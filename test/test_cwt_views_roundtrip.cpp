@@ -14,15 +14,18 @@ static_assert(!CanProject<cose_signature> && !CanProject<sig_structure>);
 static_assert(std::is_aggregate_v<claims_set> && std::is_aggregate_v<claims_view>);
 
 template <typename View, typename Owned, typename Inspect> void through_view(const Owned &source, Inspect inspect) {
-    const auto bytes = encode_to_bytes(source);
-    REQUIRE(bytes);
+    std::vector<std::byte> bytes;
+    REQUIRE(make_encoder<codec::cwt>(bytes)(source));
+
     View borrowed{};
-    REQUIRE(make_decoder<codec::cwt>(*bytes)(borrowed));
+    REQUIRE(make_decoder<codec::cwt>(bytes)(borrowed));
     inspect(borrowed);
-    const auto copied = encode_to_bytes(borrowed);
-    REQUIRE(copied);
+
+    std::vector<std::byte> copied;
+    REQUIRE(make_encoder<codec::cwt>(copied)(borrowed));
+
     Owned decoded{};
-    REQUIRE(make_decoder<codec::cwt>(*copied)(decoded));
+    REQUIRE(make_decoder<codec::cwt>(copied)(decoded));
     inspect(decoded);
 }
 } // namespace
@@ -73,25 +76,30 @@ TEST_SUITE("roundtrip/cwt") {
         REQUIRE(projected.size() == 2);
         CHECK(projected[0].data() == original[0].data());
         CHECK(projected[1].data() == original[1].data());
-        const auto bytes = encode_to_bytes(projection);
-        REQUIRE(bytes);
+
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt>(bytes)(projection));
+
         claims_view decoded;
-        REQUIRE(make_decoder<codec::cwt>(*bytes)(decoded));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(decoded));
         const auto &received = require_optional(decoded.audience);
         CHECK(std::get<std::vector<std::string_view>>(received) == projected);
-        const auto reencoded = encode_to_bytes(decoded);
-        REQUIRE(reencoded);
+
+        std::vector<std::byte> reencoded;
+        REQUIRE(make_encoder<codec::cwt>(reencoded)(decoded));
+
         claims_set restored;
-        REQUIRE(make_decoder<codec::cwt>(*reencoded)(restored));
+        REQUIRE(make_decoder<codec::cwt>(reencoded)(restored));
         CHECK(restored.audience == source.audience);
 
         source.audience            = std::vector<std::string>{};
         const auto  empty          = as_view(source);
         const auto &empty_audience = require_optional(empty.audience);
         CHECK(std::get<std::vector<std::string_view>>(empty_audience).empty());
-        const auto empty_bytes = encode_to_bytes(empty);
-        REQUIRE(empty_bytes);
-        REQUIRE(make_decoder<codec::cwt>(*empty_bytes)(decoded));
+
+        std::vector<std::byte> empty_bytes;
+        REQUIRE(make_encoder<codec::cwt>(empty_bytes)(empty));
+        REQUIRE(make_decoder<codec::cwt>(empty_bytes)(decoded));
         const auto &decoded_empty = require_optional(decoded.audience);
         CHECK(std::get<std::vector<std::string_view>>(decoded_empty).empty());
         source.audience.reset();
@@ -117,10 +125,12 @@ TEST_SUITE("roundtrip/cwt") {
                                      .not_before = std::nullopt,
                                      .issued_at  = std::nullopt,
                                      .cwt_id     = token.nonce};
-        const auto              encoded = encode_to_bytes(view);
-        REQUIRE(encoded);
+
+        std::vector<std::byte> encoded;
+        REQUIRE(make_encoder<codec::cwt>(encoded)(view));
+
         claims_set decoded;
-        REQUIRE(make_decoder<codec::cwt>(*encoded)(decoded));
+        REQUIRE(make_decoder<codec::cwt>(encoded)(decoded));
         CHECK(decoded.issuer == token.identity.provider);
         CHECK(decoded.subject == token.identity.user);
         CHECK(decoded.expiration == numeric_date{token.deadline});
@@ -195,9 +205,9 @@ TEST_SUITE("roundtrip/cwt") {
                 source.context = "Signature1";
                 source.sign_protected.reset();
             }
-            const auto bytes = encode_to_bytes(as_view(source));
-            REQUIRE(bytes);
-            REQUIRE(make_decoder<codec::cwt>(*bytes)(decoded));
+            std::vector<std::byte> bytes;
+            REQUIRE(make_encoder<codec::cwt>(bytes)(as_view(source)));
+            REQUIRE(make_decoder<codec::cwt>(bytes)(decoded));
             CHECK(decoded.context == source.context);
             CHECK(decoded.sign_protected.has_value() == with_signer);
             if (with_signer) {
@@ -220,10 +230,12 @@ TEST_SUITE("roundtrip/cwt") {
                                 .issued_at  = std::nullopt,
                                 .cwt_id     = std::nullopt};
         const auto       projection = as_view(source);
-        const auto       bytes      = encode_to_bytes(std::optional<claims_view>{projection});
-        REQUIRE(bytes);
+
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder<codec::cwt>(bytes)(std::optional<claims_view>{projection}));
+
         std::optional<claims_view> decoded;
-        REQUIRE(make_decoder<codec::cwt>(*bytes)(decoded));
+        REQUIRE(make_decoder<codec::cwt>(bytes)(decoded));
         const auto &claims = require_optional(decoded);
         CHECK(claims.issuer == source.issuer);
 

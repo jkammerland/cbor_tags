@@ -1,5 +1,7 @@
 #include "cwt_openssl_test_support.h"
+#include "require_optional.h"
 
+#include <algorithm>
 #include <array>
 #include <sstream>
 
@@ -30,10 +32,11 @@ TEST_SUITE("roundtrip/cwt") {
         CHECK_FALSE(verify_sign1<crypto_esp256_backend>(key.get(), message));
         REQUIRE(verify_sign1<crypto_esp256_backend>(key.get(), message, implicit_algorithm_profile));
 
-        auto encoded = encode_to_bytes(message);
-        REQUIRE(encoded);
+        std::vector<std::byte> encoded;
+        REQUIRE(make_encoder<codec::cwt>(encoded)(message));
+
         cose_sign1_view view;
-        REQUIRE(make_decoder<codec::cwt>(*encoded)(view));
+        REQUIRE(make_decoder<codec::cwt>(encoded)(view));
         CHECK_FALSE(verify_sign1<crypto_esp256_backend>(key.get(), view));
         REQUIRE(verify_sign1<crypto_esp256_backend>(key.get(), view, implicit_algorithm_profile));
 
@@ -57,8 +60,10 @@ TEST_SUITE("roundtrip/cwt") {
         CHECK_FALSE(verify_sign1<openssl_es256_verifier>(key.get(), *message));
         REQUIRE(verify_sign1<crypto_esp256_backend>(key.get(), *message));
 
-        message->payload->front() = std::byte{0xA2};
-        auto verify_tampered      = verify_sign1<crypto_esp256_backend>(key.get(), *message);
+        auto &embedded = require_optional(message->payload);
+        REQUIRE_EQ(embedded, payload);
+        embedded.front()     = std::byte{0xA2};
+        auto verify_tampered = verify_sign1<crypto_esp256_backend>(key.get(), *message);
         REQUIRE_FALSE(verify_tampered);
         CHECK_EQ(verify_tampered.error(), status_code::error);
     }
@@ -78,8 +83,10 @@ TEST_SUITE("roundtrip/cwt") {
         CHECK_EQ(message->signatures.front().signature.size(), 64U);
         REQUIRE(verify_sign<crypto_esp256_backend>(key.get(), *message));
 
-        message->payload->front() = std::byte{0xA2};
-        auto verify_tampered      = verify_sign<crypto_esp256_backend>(key.get(), *message);
+        auto &embedded = require_optional(message->payload);
+        REQUIRE_EQ(embedded, payload);
+        embedded.front()     = std::byte{0xA2};
+        auto verify_tampered = verify_sign<crypto_esp256_backend>(key.get(), *message);
         REQUIRE_FALSE(verify_tampered);
         CHECK_EQ(verify_tampered.error(), status_code::error);
     }
@@ -115,23 +122,31 @@ TEST_SUITE("roundtrip/cwt") {
         const std::vector<std::byte> aad{std::byte{4}};
         auto                         single = sign1<crypto_esp256_backend>(key.get(), {}, {}, payload, aad);
         REQUIRE(single);
-        auto encoded = encode_to_bytes(*single);
-        REQUIRE(encoded);
+
+        std::vector<std::byte> encoded;
+        REQUIRE(make_encoder<codec::cwt>(encoded)(*single));
+
         cose_sign1_view view;
-        REQUIRE(make_decoder<codec::cwt>(*encoded)(view));
+        REQUIRE(make_decoder<codec::cwt>(encoded)(view));
         REQUIRE(verify_sign1<crypto_esp256_backend>(key.get(), view, aad));
-        REQUIRE(view.payload);
-        const auto offset = static_cast<std::size_t>(view.payload->data() - encoded->data());
-        (*encoded)[offset] ^= std::byte{1};
+
+        // Mutate the original buffer to prove that verification still reads the borrowed bytes.
+        const auto &embedded = require_optional(view.payload);
+        const auto  first    = std::ranges::find_if(encoded, [&](const std::byte &b) { return &b == embedded.data(); });
+        REQUIRE(first != encoded.end());
+        REQUIRE(std::ranges::equal(embedded, payload));
+        *first ^= std::byte{1};
         CHECK_FALSE(verify_sign1<crypto_esp256_backend>(key.get(), view, aad));
 
         auto multiple = sign<crypto_esp256_backend>(key.get(), {}, {}, payload, {}, {}, aad);
         REQUIRE(multiple);
         REQUIRE(add_signature<crypto_esp256_backend>(key.get(), *multiple, {}, {}, aad));
-        const auto multi_bytes = encode_to_bytes(*multiple);
-        REQUIRE(multi_bytes);
+
+        std::vector<std::byte> multi_bytes;
+        REQUIRE(make_encoder<codec::cwt>(multi_bytes)(*multiple));
+
         cose_sign_view multi_view;
-        REQUIRE(make_decoder<codec::cwt>(*multi_bytes)(multi_view));
+        REQUIRE(make_decoder<codec::cwt>(multi_bytes)(multi_view));
         REQUIRE(multi_view.signatures.size() == 2);
         REQUIRE(verify_sign<crypto_esp256_backend>(key.get(), multi_view, aad));
         REQUIRE(verify_sign<crypto_esp256_backend>(key.get(), multi_view, std::size_t{1}, aad));
