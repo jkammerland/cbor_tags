@@ -84,7 +84,8 @@ const auto written = encode_to(buffer, sent);
 if (!written) return 1;
 
 const auto received = decode_from<message>(buffer);
-if (!received) return 1;
+if (!received) return 2;
+return received->sequence == sent.sequence && received->text == sent.text ? 0 : 3;
 ```
 
 `*written` is the byte count for this call. `decode_from` returns a new

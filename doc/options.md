@@ -4,74 +4,6 @@
 checks at compile time. In `cbor::tags`, `default_options` is an alias for
 `Options<default_expected>`.
 
-## Message helpers
-
-The [message helpers](../README.md#message-helpers) in
-`<cbor_tags/cbor_message.h>` create a fresh encoder or decoder for each call.
-
-| Call | Result |
-| --- | --- |
-| `encode_to(buffer, values...)` | `expected<std::size_t, status_code>` counts bytes written by this call. |
-| `decode_from<T>(input)` | `expected<T, decode_error>` requires the value to consume the entire input. |
-| `decode_prefix<T>(input)` | `expected<decoded_prefix<T>, decode_error>` provides `value` and `bytes_consumed`, leaving the suffix unexamined. |
-
-```cpp
-#include <cbor_tags/cbor_message.h>
-#include <cbor_tags/codec/unique_ptr.h>
-
-#include <array>
-#include <cassert>
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <span>
-
-int main() {
-    using namespace cbor::tags;
-
-    std::array<std::byte, 8> storage{};
-    auto number = std::make_unique<std::uint16_t>(42);
-    const auto written = encode_to<codec::unique_ptr>(storage, number);
-    if (!written) return 1;
-
-    // Exclude the unused capacity from the exact decode.
-    const auto input = std::span{storage}.first(*written);
-    const auto decoded = decode_from<std::unique_ptr<std::uint8_t>, codec::unique_ptr>(
-        input, strict_integer_decoder_options{});
-    if (!decoded) return 2;
-    assert(*decoded && **decoded == 42);
-}
-```
-
-`encode_to` writes [separate arguments](#groups-and-item-sequences) in order.
-Growable buffers append. Each call on a fixed array or span starts at offset
-zero. The output must be [measurable](#return-byte-counts). A failed write
-can leave partial output in the buffer.
-
-Pass codecs as template arguments. The decode helpers accept an optional
-final options argument. Byte-count and consumed-byte options leave the
-helper result types unchanged. To customize encoder options, use
-`make_encoder_with_options<Options, Codecs...>(buffer)`. Every argument
-after the buffer in `encode_to` is a value to encode.
-
-Both decode helpers take an lvalue input, which may be const. Keep the input
-and its storage alive and stable while using borrowed fields. Each call
-creates an unqualified, default-initializable, move-constructible `T`.
-The [destination rules](decoder_resource_limits.md#decoder-contract) apply
-to default member initializers. For custom construction, PMR resources,
-runtime bounds or fixed storage, supply your own destination to
-`make_decoder(input)(destination)`.
-
-A failed decode discards the local value and reports `error().code` and
-the [cursor position](status_errors.md#decoder-position) in `error().byte_offset`.
-`decode_from` reports `status_code::trailing_input` at the first unread
-byte without parsing the suffix. A header descriptor alone can consume the
-entire input even when its payload is missing. Use [`validate_item`](traversal.md)
-for structure and text checks.
-
-An empty group such as `std::tuple<>` can yield `bytes_consumed == 0`.
-Check for progress when reading prefixes in a loop.
-
 ## Decoder Options
 
 Use `make_decoder_with_options<Options>(buffer)` when a decoder should use a
@@ -307,6 +239,75 @@ Separate arguments write consecutive values. A reflected record or tuple
 with two or more payload fields uses a definite-length array. A tag precedes
 the payload and does not count as a field. A one-field group uses the field's
 representation directly. An empty group contributes no bytes.
+
+## Message helpers
+
+The [message helpers](../README.md#message-helpers) in
+`<cbor_tags/cbor_message.h>` create a fresh encoder or decoder for each call.
+
+| Call | Result |
+| --- | --- |
+| `encode_to(buffer, values...)` | `expected<std::size_t, status_code>` counts bytes written by this call. |
+| `decode_from<T>(input)` | `expected<T, decode_error>` requires the value to consume the entire input. |
+| `decode_prefix<T>(input)` | `expected<decoded_prefix<T>, decode_error>` provides `value` and `bytes_consumed`, leaving the suffix unexamined. |
+
+```cpp
+#include <cbor_tags/cbor_message.h>
+#include <cbor_tags/codec/unique_ptr.h>
+
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+
+int main() {
+    using namespace cbor::tags;
+
+    std::array<std::byte, 8> storage{};
+    auto number = std::make_unique<std::uint16_t>(42);
+    const auto written = encode_to<codec::unique_ptr>(storage, number);
+    if (!written) return 1;
+
+    // Exclude the unused capacity from the exact decode.
+    const auto input = std::span{storage}.first(*written);
+    const auto decoded = decode_from<std::unique_ptr<std::uint8_t>, codec::unique_ptr>(
+        input, strict_integer_decoder_options{});
+    if (!decoded) return 2;
+    assert(*decoded && **decoded == 42);
+}
+```
+
+`encode_to` writes [separate arguments](#groups-and-item-sequences) in order.
+Growable buffers append. Each call on a fixed array or span starts at offset
+zero. The output must be [measurable](#return-byte-counts). A failed write
+can leave partial output in the buffer. [Segmented output](experimental_ranges.md#segmented-output)
+can borrow payloads. Keep them alive and unchanged until written or flattened.
+
+Pass codecs as template arguments. The decode helpers accept an optional
+final options argument. Byte-count and consumed-byte options leave the
+helper result types unchanged. To customize encoder options, use
+`make_encoder_with_options<Options, Codecs...>(buffer)`. Every argument
+after the buffer in `encode_to` is a value to encode.
+
+Both decode helpers take an lvalue input, which may be const. Keep the input
+and its storage alive and stable while using borrowed fields. Each call
+creates an unqualified, default-initializable, move-constructible `T`.
+The [destination rules](decoder_resource_limits.md#decoder-contract) apply
+to default member initializers. For custom construction, PMR resources,
+runtime bounds or fixed storage, supply your own destination to
+`make_decoder(input)(destination)`.
+
+A failed decode discards the local value and reports `error().code` and
+the [cursor position](status_errors.md#decoder-position) in `error().byte_offset`.
+`decode_from` reports `status_code::trailing_input` at the first unread
+byte without parsing the suffix. A header descriptor alone can consume the
+entire input even when its payload is missing. Use [`validate_item`](traversal.md)
+for structure and text checks.
+
+An empty group such as `std::tuple<>` can yield `bytes_consumed == 0`.
+Check for progress when reading prefixes in a loop.
 
 ## Custom Option Sets
 

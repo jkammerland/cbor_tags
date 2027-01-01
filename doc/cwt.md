@@ -2,22 +2,20 @@
 
 A CBOR Web Token (CWT) carries claims such as an issuer, subject and expiry.
 CBOR Object Signing and Encryption (COSE) provides structures for protecting
-those claims; this library supports signing and verifying COSE messages.
+those claims.
 
-**Experimental:** CWT and COSE model and codec APIs may change.
-
-Types that own their data and views that borrow existing data live in
-`cbor_tags/cwt/types.h` under
-`cbor::tags::cwt`. Their optional codec is `cbor::tags::codec::cwt`, provided by
-`cbor_tags/codec/cwt.h`. The convenience header `cbor_tags/cwt/cwt.h` includes
-the codec and serialization/tag helpers.
+CWT and COSE models and codecs are experimental.
 
 ## Encode and decode claims
 
 ```cpp
-#include <cbor_tags/cbor_message.h>
-#include <cbor_tags/cwt/cwt.h>
+#include <cbor_tags/cbor_decoder.h>
+#include <cbor_tags/cbor_encoder.h>
+#include <cbor_tags/codec/cwt.h>
+
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 using namespace cbor::tags;
 
@@ -28,19 +26,30 @@ int main() {
         .expiration = std::int64_t{1444064944},
     };
 
-    auto bytes = cwt::encode_to_bytes(claims);
-    if (!bytes) return 1;
+    // The encoded claims will become the payload of a COSE message.
+    std::vector<std::byte> buffer;
+    auto encoder = make_encoder<codec::cwt>(buffer);
+    if (!encoder(claims)) return 1;
 
-    auto decoded = decode_from<cwt::claims_set, codec::cwt>(*bytes);
-    if (!decoded) return 2;
+    cwt::claims_set received;
+    auto decoder = make_decoder<codec::cwt>(buffer);
+    if (!decoder(received) || decoder.tell() != buffer.end()) return 2;
+    return received.subject == claims.subject ? 0 : 3;
 }
 ```
 
-`cwt::encode_to_bytes(claims)` installs the CWT codec and returns an owned
-byte vector on success. To write into your own buffer, use
-[`encode_to<codec::cwt>(buffer, claims)`](options.md#message-helpers).
-Select `codec::cwt` explicitly with the message helpers or with
-[`make_encoder` and `make_decoder`](../examples/23_experimental_cwt_claims.cpp).
+Select `codec::cwt` on both sides, as in [example 23](../examples/23_experimental_cwt_claims.cpp).
+For one claims map per buffer, the [message helpers](options.md#message-helpers)
+in `<cbor_tags/cbor_message.h>` accept the same codec.
+
+```cpp
+std::vector<std::byte> buffer;
+const auto written = encode_to<codec::cwt>(buffer, claims);
+if (!written) return 1;
+
+const auto received = decode_from<cwt::claims_set, codec::cwt>(buffer);
+if (!received) return 2;
+```
 
 Claims use the integer labels in [RFC 8392 §3.1](https://www.rfc-editor.org/rfc/rfc8392.html#section-3.1).
 Encoding claims alone does not sign them. The application validates issuer,
@@ -99,27 +108,24 @@ cwt::claims_view claims{
     .expiration = token.deadline,
 };
 
-// Encode the claims into an independent byte buffer.
-auto bytes = cwt::encode_to_bytes(claims);
+std::vector<std::byte> buffer;
+auto encoder = make_encoder<codec::cwt>(buffer);
+if (!encoder(claims)) return 1;
+
+// The receiver borrows the strings from buffer, independently of token.
+cwt::claims_view decoded;
+auto decoder = make_decoder<codec::cwt>(buffer);
+if (!decoder(decoded) || decoder.tell() != buffer.end()) return 2;
 ```
 
-Decode a view directly from contiguous input:
-
-```cpp
-if (bytes) {
-    cwt::claims_view decoded;
-    auto decoder = make_decoder<codec::cwt>(*bytes);
-    auto result = decoder(decoded);
-    // On success, decoded borrows from *bytes. Keep that buffer alive and stable.
-}
-```
+Keep `buffer` alive and unchanged while using `decoded`.
 
 Borrowed decoding accepts definite text/byte fields within definite or indefinite
 claim maps and COSE messages. Fragmented indefinite text/bytes require an owning
 model; a single view cannot represent their separate chunks. Noncontiguous input
 returns `contiguous_view_on_non_contiguous_data`.
 
-Choose the protected-header destination in the same way:
+For protected headers, include `<cbor_tags/cwt/cwt.h>` and choose the destination the same way.
 
 ```cpp
 cwt::header_map_view headers;

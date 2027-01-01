@@ -29,7 +29,7 @@ cmake --build "$work/consumer"
 bash "$source_dir/test/package_components_test.sh" "$work/prefix"
 
 # Run the published example with each documented CMake project. Extract the
-# exact blocks so a missing section or a stale dependency pin fails the test.
+# exact blocks so a missing section or a broken example fails the test.
 readme_example() {
     awk -v section="$1" -v fence='```'"$2" '
         $0 == section { active = 1; next }
@@ -56,6 +56,16 @@ readme_example '## 📦 Installation' cmake > "$work/checkout/CMakeLists.txt"
 cmake -S "$work/checkout" -B "$work/checkout/build" -DCBOR_TAGS_OFFLINE=ON
 cmake --build "$work/checkout/build"
 "$work/checkout/build/cbor_message"
+
+# The helper snippet reuses the quick start's record and replaces the body of main.
+{
+    echo '#include <cbor_tags/cbor_message.h>'
+    sed '/^int main() {/q' "$work/checkout/main.cpp"
+    readme_example '### Message helpers' cpp
+    echo '}'
+} > "$work/installed/main.cpp"
+cmake --build "$work/installed/build"
+"$work/installed/build/cbor_message"
 
 # Disable packages explicitly so missing-dependency failures are host-independent.
 expect_configure_failure() {
