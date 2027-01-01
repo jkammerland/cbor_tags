@@ -1331,6 +1331,19 @@ Additional focused examples and design notes live under [`doc/`](doc/), includin
 
 Tests can be built after configuring with `-DCBOR_TAGS_BUILD_TESTS=ON`, which will create a target called `tests`. This is what the CI currently runs for all supported compilers/platforms.
 
+To run clang-tidy on the headers included by
+[`tools/cbor_tags_tidy.cpp`](tools/cbor_tags_tidy.cpp), use CMake 3.25 or newer
+in an online development build.
+
+```bash
+cmake -S . -B build/tidy -G Ninja -DCBOR_TAGS_TIDY_TARGET=ON
+cmake --build build/tidy --target tidy-cbor_tags_tidy
+```
+
+To include test sources, add `-DCBOR_TAGS_BUILD_TESTS=ON` and
+`-DCBOR_TAGS_TIDY_TESTS=ON` at configure time. Run
+`cmake --build build/tidy --target tidy` to check both targets.
+
 Opt-in interoperability tests are available for CBOR behavior across other
 stacks. The `nlohmann/json` and Glaze tests cover cross-stack CBOR reads and
 known mismatch cases such as CBOR tags, duplicate keys, and typed arrays. The

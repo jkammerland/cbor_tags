@@ -373,13 +373,28 @@ endif()
 option(CBOR_TAGS_TIDY_TESTS "Run clang-tidy on test sources" OFF)
 option(CBOR_TAGS_TIDY_BENCHMARKS "Deprecated/no-op: benchmark sources are excluded from clang-tidy" OFF)
 if(CBOR_TAGS_TIDY_TARGET)
-  cpmaddpackage("gh:jkammerland/clang-tidy.cmake@1.2.0")
+  cpmaddpackage(
+    NAME clang-tidy.cmake
+    VERSION 1.3.0
+    GIT_REPOSITORY https://github.com/jkammerland/clang-tidy.cmake.git
+    GIT_TAG c36377d201807fc38a588fcc739f3e26aa38a30a)
   add_library(cbor_tags_tidy OBJECT EXCLUDE_FROM_ALL tools/cbor_tags_tidy.cpp)
   target_link_libraries(cbor_tags_tidy PRIVATE cbor::tags)
   if(NOT CBOR_TAGS_STL_ONLY)
     target_link_libraries(cbor_tags_tidy PRIVATE fmt::fmt nameof::nameof)
   endif()
-  target_tidy_sources(cbor_tags_tidy)
+
+  function(cbor_tags_register_tidy target)
+    # Only the generated reflection header needs a build before analysis.
+    if(NOT CBOR_TAGS_BUILD_TOOLS)
+      set_property(TARGET ${target} PROPERTY CXX_SCAN_FOR_MODULES OFF)
+    endif()
+
+    # The parent directory may leave compile command export disabled.
+    target_tidy_sources(${target})
+    finalize_clang_tidy_target(${target})
+  endfunction()
+  cbor_tags_register_tidy(cbor_tags_tidy)
 endif()
 
 # add tests
@@ -387,6 +402,11 @@ if(CBOR_TAGS_BUILD_TESTS)
   add_subdirectory(test)
   if(UNIX)
     find_program(CBOR_TAGS_BASH_EXECUTABLE bash REQUIRED)
+    if(CBOR_TAGS_TIDY_TARGET AND CMAKE_GENERATOR STREQUAL "Ninja")
+      add_test(NAME embedded_tidy COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/embedded_tidy_test.sh "${CMAKE_COMMAND}" "${CPM_PATH}" "${CMAKE_BINARY_DIR}")
+      set_tests_properties(embedded_tidy PROPERTIES ENVIRONMENT "CC=${CMAKE_C_COMPILER};CXX=${CMAKE_CXX_COMPILER}")
+    endif()
+
     add_test(NAME release_verifier COMMAND ${CBOR_TAGS_BASH_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/test/release_verifier_test.sh)
     add_test(
       NAME target_install_package_release_verifier
