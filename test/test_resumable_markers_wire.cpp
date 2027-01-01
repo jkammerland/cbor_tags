@@ -20,8 +20,10 @@ namespace ct = cbor::tags;
 
 namespace marker_test {
 
+// These codecs are bases of other marker codecs and resumable adapters.
 // Explicit nullptr means undefined. A null denoting an absent optional is
 // part of the optional's encoding, independent of this customization.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct explicit_tokens : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -55,6 +57,7 @@ template <typename Self> struct reject_tag_header : ct::codec::decoder_base<Self
 
     ct::status_code decode(ct::static_tag<100> &, ct::major_type, std::byte) { return ct::status_code::unsupported_operation; }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 // A non-aggregate with only a header codec still needs the ordinary forwarding path.
 struct header_record {
@@ -66,6 +69,7 @@ struct header_record {
     bool operator==(const header_record &) const = default;
 };
 
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct record_header_codec : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -85,6 +89,7 @@ template <typename Self, typename Argument> struct remap_tag : ct::codec::decode
 
     ct::status_code decode(Argument) { return static_cast<Self &>(*this).decode(ct::static_tag<101>{}); }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 template <typename Self> using lvalue_tag = remap_tag<Self, ct::static_tag<100> &>;
 
@@ -92,9 +97,11 @@ template <typename Self> using temporary_tag = remap_tag<Self, ct::static_tag<10
 
 // These overloads have no retry declaration because the opposite argument
 // category must never call them.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct undeclared_lvalue_tag : lvalue_tag<Self> {};
 
 template <typename Self> struct undeclared_temporary_tag : temporary_tag<Self> {};
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 struct reading {
     static constexpr std::uint64_t cbor_tag = 100;
@@ -102,6 +109,7 @@ struct reading {
     bool                           operator==(const reading &) const = default;
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct optional_hook : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -128,6 +136,7 @@ struct second_reading {
 using nested_reading = std::variant<reading, int>;
 
 // A mixin owns the entire item, including the choice of tag number.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct remapped_reading : ct::codec::base<Self> {
     using ct::codec::base<Self>::decode;
     using ct::codec::base<Self>::encode;
@@ -175,11 +184,13 @@ template <typename Self> struct late_check : ct::codec::decoder_base<Self> {
         return ct::status_code::success;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 // A hook can ask an ordinary decoder to retry the tentative item. Starting
 // the hook itself again would repeat effects outside the declared retry.
 std::size_t hook_starts{};
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct delegated_late_check : late_check<Self> {
     ct::resumable<ct::status_code> resumable_decode(reading &record) {
         ++hook_starts;
@@ -205,6 +216,7 @@ struct reading_prefix {};
 
 // Both candidates can suspend in a nested variant. The wrapped one must
 // first commit its tag and array header together.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct nested_hooks : late_check<Self> {
     using late_check<Self>::decode;
 
@@ -234,6 +246,7 @@ template <typename Self> struct nested_hooks : late_check<Self> {
 
 std::vector<std::uint64_t> observed_tags;
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct log_tags : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -278,6 +291,7 @@ struct class_record {
     template <typename Decoder> auto decode(Decoder &decoder) { return decoder(value); }
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct direct_record : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -342,6 +356,10 @@ template <typename Self, typename Argument> struct resumable_retry_traits<static
 } // namespace cbor::tags
 
 namespace {
+template <typename T> struct marker_setup {
+    T initial{};
+};
+
 using marker_test::explicit_tokens;
 
 // Adapters can reuse a built-in iterator while exposing only the
@@ -376,16 +394,16 @@ ct::resume_state resume_without_allocation(auto &operation) {
 }
 
 template <typename T, template <typename> typename Codec = explicit_tokens>
-void check_marker_splits(std::string_view hex, const T &expected, T initial = {}) {
+void check_marker_splits(std::string_view hex, const T &expected, const marker_setup<T> &setup = {}) {
     const auto wire     = to_bytes(hex);
-    auto       ordinary = initial;
+    auto       ordinary = setup.initial;
     REQUIRE(ct::make_decoder<Codec>(wire)(ordinary));
     CHECK(ordinary == expected);
 
     for (std::size_t split = 0; split <= wire.size(); ++split) {
         CAPTURE(hex);
         CAPTURE(split);
-        auto                                  actual = initial;
+        auto                                  actual = setup.initial;
         std::list<std::span<const std::byte>> input{std::span{wire}.first(split)};
         auto                                  decoder   = ct::make_resumable_decoder<Codec>(input);
         auto                                  operation = decoder(actual);
@@ -434,7 +452,7 @@ void check_tag_mismatch(std::string_view hex, ct::status_code expected) {
 
 TEST_SUITE("cbor_wire/resumable") {
     TEST_CASE("an absent optional consumes null without decoding an explicit nullptr") {
-        check_marker_splits<std::optional<int>>("f6", std::nullopt, 42);
+        check_marker_splits<std::optional<int>>("f6", std::nullopt, {.initial = 42});
         check_marker_splits<std::nullptr_t>("f7", nullptr);
     }
 
@@ -518,7 +536,7 @@ TEST_SUITE("cbor_wire/resumable") {
 
     TEST_CASE("variant lookahead does not decode an explicit tag header") {
         using choice = std::variant<marker_test::reading, int>;
-        check_marker_splits<choice>("d86407", marker_test::reading{7}, 42);
+        check_marker_splits<choice>("d86407", marker_test::reading{7}, {.initial = 42});
     }
 
     TEST_CASE("tagged tuples and records after a header compare the tag number directly") {
@@ -526,20 +544,20 @@ TEST_SUITE("cbor_wire/resumable") {
         using dynamic_tuple = std::tuple<ct::dynamic_tag<std::uint64_t>, int>;
 
         check_marker_splits<std::tuple<ct::static_tag<100>, int>, non_retrying_tokens>("d86407", {ct::static_tag<100>{}, 7});
-        check_marker_splits<dynamic_tuple>("d86407", {{100}, 7}, {{100}, 0});
+        check_marker_splits<dynamic_tuple>("d86407", {{100}, 7}, {.initial = {{100}, 0}});
 
         check_marker_splits<std::optional<reading>>("d86407", reading{7});
         check_marker_splits<std::optional<tagged_field>>("d86407", tagged_field{{}, 7});
-        check_marker_splits<std::variant<tagged_field, int>>("d86407", tagged_field{{}, 7}, 42);
-        check_marker_splits<std::variant<hooked_reading, int>>("d86407", hooked_reading{{}, 7}, 42);
+        check_marker_splits<std::variant<tagged_field, int>>("d86407", tagged_field{{}, 7}, {.initial = 42});
+        check_marker_splits<std::variant<hooked_reading, int>>("d86407", hooked_reading{{}, 7}, {.initial = 42});
     }
 
     TEST_CASE("a variant passes the tag through an optional to a record with its own hook") {
         using record = marker_test::hooked_reading;
         using choice = std::variant<std::optional<record>, int>;
 
-        check_marker_splits<choice>("d86407", std::optional{record{{}, 7}}, 42);
-        check_marker_splits<choice>("f6", std::optional<record>{}, 42);
+        check_marker_splits<choice>("d86407", std::optional{record{{}, 7}}, {.initial = 42});
+        check_marker_splits<choice>("f6", std::optional<record>{}, {.initial = 42});
     }
 
     TEST_CASE("direct records dispatch inline tags as temporaries and tag fields as lvalues") {
@@ -564,8 +582,8 @@ TEST_SUITE("cbor_wire/resumable") {
         using tag    = ct::static_tag<100>;
         using choice = std::variant<tag, int>;
 
-        check_marker_splits<choice, marker_test::reject_tag_header>("d864", tag{}, 42);
-        check_marker_splits<choice, marker_test::lvalue_tag>("d865", tag{}, 42);
+        check_marker_splits<choice, marker_test::reject_tag_header>("d864", tag{}, {.initial = 42});
+        check_marker_splits<choice, marker_test::lvalue_tag>("d865", tag{}, {.initial = 42});
         check_tag_mismatch<choice, marker_test::lvalue_tag>("d864", ct::status_code::no_match_in_variant_on_buffer);
     }
 
@@ -597,17 +615,17 @@ TEST_SUITE("cbor_wire/resumable") {
     TEST_CASE("a direct codec takes priority over automatic class tagging inside wrappers") {
         using record = marker_test::class_record;
         using choice = std::variant<record, int>;
-        check_marker_splits<choice, marker_test::direct_record>("d86407", record{17}, 42);
+        check_marker_splits<choice, marker_test::direct_record>("d86407", record{17}, {.initial = 42});
         check_marker_splits<std::optional<record>, marker_test::direct_record>("d86407", record{17});
     }
 
     TEST_CASE("a tagged alternative without a number overload reaches its header codec") {
         using record = marker_test::header_record;
         using choice = std::variant<record, int>;
-        check_marker_splits<choice, marker_test::record_header_codec>("d86507", record{7}, 42);
+        check_marker_splits<choice, marker_test::record_header_codec>("d86507", record{7}, {.initial = 42});
 
         using wrapped = std::variant<std::optional<record>, int>;
-        check_marker_splits<wrapped, marker_test::record_header_codec>("d86507", std::optional{record{7}}, 42);
+        check_marker_splits<wrapped, marker_test::record_header_codec>("d86507", std::optional{record{7}}, {.initial = 42});
     }
 
     TEST_CASE("a variant lets a mixin hook choose and decline remapped tags") {
@@ -627,8 +645,8 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE(ct::make_encoder<remapped_reading>(ordinary)(sent));
         CHECK(ordinary == bytes);
 
-        check_marker_splits<choice, remapped_reading>("d86507", sent, 42);
-        check_marker_splits<choice, remapped_reading>("d866", other{}, 42);
+        check_marker_splits<choice, remapped_reading>("d86507", sent, {.initial = 42});
+        check_marker_splits<choice, remapped_reading>("d866", other{}, {.initial = 42});
         check_tag_mismatch<choice, remapped_reading>("d864", ct::status_code::no_match_in_variant_on_buffer);
 
         using nested = std::variant<nested_reading, other>;

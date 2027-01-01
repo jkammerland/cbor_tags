@@ -1,4 +1,5 @@
 #include "cwt_test_support.h"
+#include "require_optional.h"
 #include "test_util.h"
 
 TEST_SUITE("cbor_wire/cwt") {
@@ -8,14 +9,14 @@ TEST_SUITE("cbor_wire/cwt") {
         auto        dec    = make_decoder_with_options<consumed_bytes_decoder_options, codec::cwt>(bytes);
         const auto  result = dec(claims);
         REQUIRE(result);
-        REQUIRE(claims.issuer);
-        REQUIRE(claims.subject);
-        REQUIRE(claims.cwt_id);
-        CHECK(claims.issuer->data() == reinterpret_cast<const char *>(bytes.data() + 3));
-        CHECK(claims.subject->data() == reinterpret_cast<const char *>(bytes.data() + 7));
-        CHECK(claims.cwt_id->data() == bytes.data() + 10);
-        CHECK(claims.issuer->size() == 2);
-        CHECK(claims.cwt_id->size() == 2);
+        const auto &issuer  = require_optional(claims.issuer);
+        const auto &subject = require_optional(claims.subject);
+        const auto &id      = require_optional(claims.cwt_id);
+        CHECK(issuer.data() == reinterpret_cast<const char *>(bytes.data() + 3));
+        CHECK(subject.data() == reinterpret_cast<const char *>(bytes.data() + 7));
+        CHECK(id.data() == bytes.data() + 10);
+        CHECK(issuer.size() == 2);
+        CHECK(id.size() == 2);
         CHECK(to_hex(*result) == "a30162696402617507420102");
         const auto encoded = encode_to_bytes(claims);
         REQUIRE(encoded);
@@ -76,8 +77,8 @@ TEST_SUITE("cbor_wire/cwt") {
             CHECK(result.error() == status_code::no_match_for_bstr_on_buffer);
             cose_sign1 owned;
             REQUIRE(make_decoder<codec::cwt>(bytes)(owned));
-            REQUIRE(owned.payload);
-            CHECK(to_hex(*owned.payload) == "6162");
+            const auto &payload = require_optional(owned.payload);
+            CHECK(to_hex(payload) == "6162");
         }
         SUBCASE("noncontiguous input reports the view boundary after its initial byte") {
             const auto                  bytes = to_bytes("a1016161");
@@ -141,9 +142,9 @@ TEST_SUITE("cbor_wire/cwt") {
         auto        dec    = make_decoder_with_options<consumed_bytes_decoder_options, codec::cwt>(bytes);
         const auto  result = dec(view);
         REQUIRE(result);
-        REQUIRE(view.issuer);
-        CHECK(*view.issuer == "idp");
-        CHECK(view.issuer->data() == reinterpret_cast<const char *>(bytes.data() + 18));
+        const auto &issuer = require_optional(view.issuer);
+        CHECK(issuer == "idp");
+        CHECK(issuer.data() == reinterpret_cast<const char *>(bytes.data() + 18));
         CHECK(to_hex(*result) == "bf7f637072696476617465ff9f0102ff0163696470ff");
         int following{};
         REQUIRE(dec(following));
@@ -167,8 +168,7 @@ TEST_SUITE("cbor_wire/cwt") {
         auto        dec    = make_decoder_with_options<consumed_bytes_decoder_options, codec::cwt>(bytes);
         const auto  result = dec(view);
         REQUIRE(result);
-        REQUIRE(view.audience);
-        const auto &audiences = std::get<std::vector<std::string_view>>(*view.audience);
+        const auto &audiences = std::get<std::vector<std::string_view>>(require_optional(view.audience));
         REQUIRE(audiences.size() == 2);
         CHECK(audiences[0] == "a");
         CHECK(audiences[1] == "b");
@@ -186,8 +186,8 @@ TEST_SUITE("cbor_wire/cwt") {
         for (const auto *hex : {"a10380", "a1039fff"}) {
             const auto empty = to_bytes(hex);
             REQUIRE(make_decoder<codec::cwt>(empty)(view));
-            REQUIRE(view.audience);
-            CHECK(std::get<std::vector<std::string_view>>(*view.audience).empty());
+            const auto &audience = require_optional(view.audience);
+            CHECK(std::get<std::vector<std::string_view>>(audience).empty());
         }
     }
 
@@ -211,7 +211,7 @@ TEST_SUITE("cbor_wire/cwt") {
         const auto fragmented = to_bytes("a103817f61616162ff");
         claims_set owned;
         REQUIRE(make_decoder<codec::cwt>(fragmented)(owned));
-        REQUIRE(owned.audience);
-        CHECK(std::get<std::vector<std::string>>(*owned.audience) == std::vector<std::string>{"ab"});
+        const auto &audience = require_optional(owned.audience);
+        CHECK(std::get<std::vector<std::string>>(audience) == std::vector<std::string>{"ab"});
     }
 }

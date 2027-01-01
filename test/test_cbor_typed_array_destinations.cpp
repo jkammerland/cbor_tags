@@ -58,7 +58,7 @@ struct deep_const_view : std::ranges::view_interface<deep_const_view> {
     auto end() const noexcept { return values->cend(); }
 };
 
-struct asymmetric_capability_view : std::ranges::view_interface<asymmetric_capability_view> {
+struct asymmetric_capability_view : std::ranges::view_base {
     using const_iterator = std::common_iterator<std::counted_iterator<std::int32_t *>, std::default_sentinel_t>;
 
     std::span<std::int32_t> elements;
@@ -75,7 +75,7 @@ struct asymmetric_capability_view : std::ranges::view_interface<asymmetric_capab
     auto size() const noexcept { return elements.size(); }
 };
 
-struct appendable_view : std::ranges::view_interface<appendable_view> {
+struct appendable_view : std::ranges::view_base {
     std::vector<std::int32_t> *values;
     std::size_t                limit;
 

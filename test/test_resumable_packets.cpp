@@ -1,3 +1,4 @@
+#include "require_optional.h"
 #include "resumable_packet_fixture.h"
 
 #include <algorithm>
@@ -59,8 +60,9 @@ TEST_SUITE("roundtrip/resumable_packets") {
         while (supplied != wire.size()) {
             // Empty descriptors and independently allocated owners force descriptor growth.
             input.emplace_back();
-            const auto count = std::min(std::size_t{1} + owners.size() % 7, wire.size() - supplied);
-            owners.push_back(std::make_unique<std::vector<std::byte>>(wire.begin() + supplied, wire.begin() + supplied + count));
+            const auto count  = std::min(std::size_t{1} + owners.size() % 7, wire.size() - supplied);
+            const auto packet = std::span{wire}.subspan(supplied, count);
+            owners.push_back(std::make_unique<std::vector<std::byte>>(packet.begin(), packet.end()));
             input.emplace_back(*owners.back());
             supplied += count;
             const auto state = operation.resume();
@@ -110,8 +112,9 @@ TEST_SUITE("roundtrip/resumable_packets") {
         std::vector<std::byte> produced;
         auto                   remaining = operation.committed_bytes();
         for (const auto chunk : output) {
-            const auto count = std::min(remaining, chunk.size());
-            produced.insert(produced.end(), chunk.begin(), chunk.begin() + count);
+            const auto count     = std::min(remaining, chunk.size());
+            const auto committed = chunk.first(count);
+            produced.insert(produced.end(), committed.begin(), committed.end());
             remaining -= count;
         }
         REQUIRE(remaining == 0);
@@ -170,24 +173,23 @@ TEST_SUITE("roundtrip/resumable_packets") {
         auto                                            operation = encoder(expected);
         REQUIRE_FALSE(operation.done());
         const auto retained = output.begin().offset();
-        const auto held     = output.publish();
-        REQUIRE(held);
-        REQUIRE(held->last.offset() - held->first.offset() > 2);
+        const auto held     = require_optional(output.publish());
+        REQUIRE(held.last.offset() - held.first.offset() > 2);
 
         std::vector<std::byte> produced;
-        auto                   sent_through = held->first;
+        auto                   sent_through = held.first;
         ++sent_through;
         ++sent_through;
-        copy_bytes(produced, held->first, sent_through);
-        const std::vector<std::byte> pending_send(sent_through, held->last);
+        copy_bytes(produced, held.first, sent_through);
+        const std::vector<std::byte> pending_send(sent_through, held.last);
 
         // A partial send keeps the original packet storage borrowed and unreclaimed.
         output.reclaim_ready();
         CHECK(output.begin().offset() == retained);
         CHECK(operation.resume() == ct::resume_state::need_output);
-        CHECK(std::vector<std::byte>(sent_through, held->last) == pending_send);
-        copy_bytes(produced, sent_through, held->last);
-        output.complete_send(*held);
+        CHECK(std::vector<std::byte>(sent_through, held.last) == pending_send);
+        copy_bytes(produced, sent_through, held.last);
+        output.complete_send(held);
         output.reclaim_ready();
         CHECK(output.begin().offset() > retained);
 

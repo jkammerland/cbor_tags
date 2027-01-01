@@ -1,3 +1,4 @@
+#include "require_optional.h"
 #include "resumable_ring_fixture.h"
 #include "resumable_typed_array_fixture.h"
 
@@ -131,19 +132,19 @@ void check_capacity_reports(const T &value, std::size_t largest_unit) {
     // A byte at a time, and as much as fits so units also arrive whole across the wrap
     for (const auto feed : {std::size_t{1}, wire.size()}) {
         CAPTURE(feed);
-        T          waited{};
-        T          reported{};
-        const auto without = decode_through_ring<Capacity, Windows, Codecs...>(wire, feed, waited, false);
-        const auto with    = decode_through_ring<Capacity, Windows, Codecs...>(wire, feed, reported, true);
-        REQUIRE(with.has_value());
+        T           waited{};
+        T           reported{};
+        const auto  without = decode_through_ring<Capacity, Windows, Codecs...>(wire, feed, waited, false);
+        const auto  with    = decode_through_ring<Capacity, Windows, Codecs...>(wire, feed, reported, true);
+        const auto &decoded = require_optional(with);
         CHECK(without.has_value() == fits);
         if (!without) {
-            REQUIRE_FALSE(*with);
-            CHECK(with->error() == status_code::capacity_exceeded);
+            REQUIRE_FALSE(decoded);
+            CHECK(decoded.error() == status_code::capacity_exceeded);
         } else {
             REQUIRE(*without);
             CHECK(same_value(waited, value));
-            CHECK(*with == *without);
+            CHECK(decoded == *without);
             CHECK(same_value(reported, waited));
         }
     }
@@ -152,15 +153,15 @@ void check_capacity_reports(const T &value, std::size_t largest_unit) {
     std::vector<std::byte> reported_bytes;
     const auto             encode_without = encode_through_ring<Capacity, Windows, Codecs...>(value, wire.size(), waited_bytes, false);
     const auto             encode_with    = encode_through_ring<Capacity, Windows, Codecs...>(value, wire.size(), reported_bytes, true);
-    REQUIRE(encode_with.has_value());
+    const auto            &encoded        = require_optional(encode_with);
     CHECK(encode_without.has_value() == fits);
     if (!encode_without) {
-        REQUIRE_FALSE(*encode_with);
-        CHECK(encode_with->error() == status_code::capacity_exceeded);
+        REQUIRE_FALSE(encoded);
+        CHECK(encoded.error() == status_code::capacity_exceeded);
     } else {
         REQUIRE(*encode_without);
         CHECK(waited_bytes == wire);
-        CHECK(*encode_with == *encode_without);
+        CHECK(encoded == *encode_without);
         CHECK(reported_bytes == wire);
     }
     // A failed item never reaches the published bytes
@@ -714,9 +715,9 @@ TEST_SUITE("roundtrip/resumable_storage") {
         std::vector<std::uint32_t> actual{99};
         auto                       bounded = as_bounded_size<0, 8>(rfc8746::as_typed_array(actual));
         const auto                 result  = decode_through_ring<11, Windows::value, codec::typed_array>(wire, 1, bounded, true);
-        REQUIRE(result.has_value());
-        REQUIRE(*result);
-        CHECK(**result == wire.size());
+        const auto                &decoded = require_optional(result);
+        REQUIRE(decoded);
+        CHECK(*decoded == wire.size());
         CHECK(actual == expected);
     }
 

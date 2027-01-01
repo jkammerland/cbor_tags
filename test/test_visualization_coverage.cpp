@@ -450,13 +450,13 @@ TEST_CASE("smart buffer annotation enforces default depth and chunk depth bounda
 }
 
 TEST_CASE("smart buffer annotation handles large payloads and size limits") {
-    constexpr auto payload_size = std::size_t{1024U * 1024U};
+    constexpr auto payload_size = std::size_t{1024} * 1024;
 
     std::vector<std::byte> buffer{std::byte{0x5A}, std::byte{0x00}, std::byte{0x10}, std::byte{0x00}, std::byte{0x00}};
     buffer.insert(buffer.end(), payload_size, std::byte{0xAB});
 
     std::string annotation;
-    buffer_annotate(buffer, annotation, {.annotation_column = 120, .max_output_size = 8U * 1024U * 1024U});
+    buffer_annotate(buffer, annotation, {.annotation_column = 120, .max_output_size = 8 * payload_size});
     CHECK(annotation.find("bytes(1048576)") != std::string::npos);
     CHECK(annotation.find("h'abab") != std::string::npos);
 
@@ -488,7 +488,7 @@ TEST_CASE("smart buffer annotation handles large text and collection inputs") {
     }
 
     std::string text_annotation;
-    buffer_annotate(text_buffer, text_annotation, {.annotation_column = 120, .max_output_size = 64U * 1024U});
+    buffer_annotate(text_buffer, text_annotation, {.annotation_column = 120, .max_output_size = std::size_t{64} * 1024});
     CHECK(text_annotation.find("text(4096)") != std::string::npos);
     CHECK(text_annotation.find("\\\"") != std::string::npos);
     CHECK(text_annotation.find("\\n") != std::string::npos);
@@ -499,7 +499,7 @@ TEST_CASE("smart buffer annotation handles large text and collection inputs") {
     array_buffer.push_back(std::byte{0x01});
 
     std::string array_annotation;
-    buffer_annotate(array_buffer, array_annotation, {.annotation_column = 80, .max_output_size = 512U * 1024U});
+    buffer_annotate(array_buffer, array_annotation, {.annotation_column = 80, .max_output_size = std::size_t{512} * 1024});
     CHECK(array_annotation.find("array(4096)") != std::string::npos);
     CHECK_EQ(count_occurrences(array_annotation, "unsigned(0)"), collection_size - 1U);
     CHECK_EQ(count_occurrences(array_annotation, "unsigned(1)"), 1U);

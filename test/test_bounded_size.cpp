@@ -251,6 +251,10 @@ template <typename Self> struct bounded_extension_codec : codec::base<Self> {
         auto values = as_bounded_size(bounded.value().values, bounded.min_size(), bounded.max_size());
         return static_cast<Self &>(*this).decode(values, major, additional_info);
     }
+
+  private:
+    friend Self;
+    bounded_extension_codec() = default;
 };
 
 struct counting_memory_resource : std::pmr::memory_resource {

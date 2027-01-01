@@ -31,16 +31,20 @@ namespace {
 using count_options        = byte_count_options;
 using legacy_count_options = Options<Option<expected<std::uint64_t, status_code>>>;
 
-struct status_result {
+struct result_without_bool {
     using error_type = status_code;
 
     status_code status{status_code::success};
-    status_result() = default;
-    status_result(cbor::tags::unexpected<status_code> failure) : status(failure.error()) {}
+    result_without_bool() = default;
+    result_without_bool(cbor::tags::unexpected<status_code> failure) : status(failure.error()) {}
 
     bool        has_value() const noexcept { return status == status_code::success; }
-    explicit    operator bool() const noexcept { return has_value(); }
     status_code error() const noexcept { return status; }
+};
+
+struct status_result : result_without_bool {
+    using result_without_bool::result_without_bool;
+    explicit operator bool() const noexcept { return has_value(); }
 };
 
 struct status_options {
@@ -246,6 +250,10 @@ template <typename Self> struct direct_codec : codec::base<Self> {
         }
         return dec.decode(value.number);
     }
+
+  private:
+    friend Self;
+    direct_codec() = default;
 };
 
 std::uint64_t segmented_wire_size(const byte_segments &segments) {
@@ -852,14 +860,11 @@ TEST_SUITE("cbor_wire/transcoder_byte_counts") {
     }
 
     TEST_CASE("message options can report status without a boolean conversion") {
-        struct result_without_bool : status_result {
-            using status_result::status_result;
-            explicit operator bool() const = delete;
-        };
         struct options : status_options {
             using return_type = result_without_bool;
         };
         static_assert(detail::CodecStatusResult<options::return_type>);
+        static_assert(!std::is_constructible_v<bool, options::return_type>);
 
         const auto bytes = encode_to_bytes(24U, options{});
         REQUIRE(bytes);

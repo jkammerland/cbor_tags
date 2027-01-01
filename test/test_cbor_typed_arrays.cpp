@@ -132,6 +132,10 @@ template <typename Self> struct toy_codec : codec::base<Self> {
         value = toy_value{decoded};
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    toy_codec() = default;
 };
 
 template <typename Enc, typename T>
@@ -1272,8 +1276,8 @@ TEST_CASE("rfc8746 typed array view decodes non-contiguous definite byte strings
     }
 
     {
-        auto dec              = make_decoder<codec::typed_array>(encoded);
-        using contiguous_view = typed_array_view_for<std::int32_t, decltype(dec)>;
+        using decoder         = decltype(make_decoder<codec::typed_array>(encoded));
+        using contiguous_view = typed_array_view_for<std::int32_t, decoder>;
         static_assert(std::same_as<typename contiguous_view::payload_range_type, std::span<const std::byte>>);
         static_assert(HasTypedArrayPayloadBytes<contiguous_view>);
     }

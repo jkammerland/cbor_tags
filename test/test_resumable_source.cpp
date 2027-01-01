@@ -1,3 +1,5 @@
+#include "require_optional.h"
+
 #include <array>
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
@@ -107,26 +109,27 @@ template <typename Storage> void check_input_windows(Storage &storage, std::span
 
     std::size_t offset{};
     while (offset != expected.size()) {
-        const auto window = source.borrow_window(cursor);
-        REQUIRE(window.has_value());
-        REQUIRE_FALSE(window->empty());
-        CHECK(window->front() == expected[offset]);
-        CHECK(source.available_span(cursor)->data() == window->data());
-        CHECK(source.available_span(cursor)->size() == window->size());
+        const auto window = require_optional(source.borrow_window(cursor));
+        REQUIRE_FALSE(window.empty());
+        CHECK(window.front() == expected[offset]);
+        const auto available = require_optional(source.available_span(cursor));
+        CHECK(available.data() == window.data());
+        CHECK(available.size() == window.size());
 
         // A repeated borrow or zero-length consume preserves the current tail.
         source.consume_window(cursor, 0);
-        CHECK(source.borrow_window(cursor)->data() == window->data());
-        CHECK(source.borrow_window(cursor)->size() == window->size());
-        const auto count = std::min(std::size_t{2}, window->size());
+        const auto repeated = require_optional(source.borrow_window(cursor));
+        CHECK(repeated.data() == window.data());
+        CHECK(repeated.size() == window.size());
+        const auto count = std::min(std::size_t{2}, window.size());
         source.consume_window(cursor, count);
         offset += count;
         CHECK(cursor.offset() == offset);
         CHECK(bytes_of(source.remaining(cursor)) == bytes_of(expected.subspan(offset)));
     }
 
-    REQUIRE(source.borrow_window(cursor).has_value());
-    CHECK(source.borrow_window(cursor)->empty());
+    const auto exhausted = require_optional(source.borrow_window(cursor));
+    CHECK(exhausted.empty());
     CHECK(cursor == source.end());
     CHECK(cursor.offset() == expected.size());
 }
@@ -137,23 +140,23 @@ template <typename Storage> void check_output_windows(Storage &storage, std::spa
 
     std::size_t offset{};
     while (offset != expected.size()) {
-        const auto window = source.borrow_window();
-        REQUIRE(window.has_value());
-        REQUIRE_FALSE(window->empty());
-        CHECK(source.available_output_span()->data() == window->data());
+        const auto window = require_optional(source.borrow_window());
+        REQUIRE_FALSE(window.empty());
+        const auto available = require_optional(source.available_output_span());
+        CHECK(available.data() == window.data());
 
         // Publication advances only through the span that received these bytes.
         source.consume_window(0);
-        const auto count = std::min(std::size_t{2}, window->size());
-        std::copy_n(expected.begin() + static_cast<std::ptrdiff_t>(offset), count, window->begin());
+        const auto count = std::min(std::size_t{2}, window.size());
+        std::copy_n(expected.begin() + static_cast<std::ptrdiff_t>(offset), count, window.begin());
         source.consume_window(count);
         offset += count;
         CHECK(source.position().offset() == offset);
         CHECK(bytes_of(source) == bytes_of(expected.first(offset)));
     }
 
-    REQUIRE(source.borrow_window().has_value());
-    CHECK(source.borrow_window()->empty());
+    const auto exhausted = require_optional(source.borrow_window());
+    CHECK(exhausted.empty());
     CHECK(std::ranges::empty(source.remaining_output()));
     source.commit();
     CHECK(source.committed_position().offset() == expected.size());
@@ -372,8 +375,9 @@ TEST_SUITE("resumable/source") {
         const std::vector<std::byte> expected{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
         auto                         bytes = expected;
         const auto                   check = [&](auto &source) {
-            auto cursor = source.begin();
-            REQUIRE(source.borrow_window(cursor)->data() == bytes.data());
+            auto       cursor  = source.begin();
+            const auto initial = require_optional(source.borrow_window(cursor));
+            REQUIRE(initial.data() == bytes.data());
             source.consume_window(cursor, 1);
             auto checkpoint = cursor;
 
@@ -383,9 +387,11 @@ TEST_SUITE("resumable/source") {
             source.refresh();
 
             CHECK(source.size() == expected.size());
-            REQUIRE(source.borrow_window(cursor)->data() == bytes.data() + 1);
-            CHECK(source.borrow_window(cursor)->size() == expected.size() - 1);
-            REQUIRE(source.borrow_window(checkpoint)->data() == bytes.data() + 1);
+            const auto tail = require_optional(source.borrow_window(cursor));
+            REQUIRE(tail.data() == bytes.data() + 1);
+            CHECK(tail.size() == expected.size() - 1);
+            const auto saved = require_optional(source.borrow_window(checkpoint));
+            REQUIRE(saved.data() == bytes.data() + 1);
             CHECK(bytes_of(source.remaining(cursor)) == bytes_of(std::span(expected).subspan(1)));
         };
 
@@ -404,9 +410,10 @@ TEST_SUITE("resumable/source") {
         std::vector<std::byte>                                     bytes(4);
         std::vector<std::ranges::ref_view<std::vector<std::byte>>> storage{std::views::all(bytes)};
         auto                                                       source = ct::make_output_buffer(storage);
-        auto                                                       window = source.borrow_window();
-        REQUIRE(window->data() == bytes.data());
-        window->front() = std::byte{1};
+        auto                                                       window = require_optional(source.borrow_window());
+        REQUIRE(window.data() == bytes.data());
+        REQUIRE_FALSE(window.empty());
+        window.front() = std::byte{1};
         source.consume_window(1);
         source.commit();
         const auto checkpoint = source.position();
@@ -417,7 +424,8 @@ TEST_SUITE("resumable/source") {
         source.refresh();
         source.restore(checkpoint);
 
-        REQUIRE(source.borrow_window()->data() == bytes.data() + 1);
+        const auto restored = require_optional(source.borrow_window());
+        REQUIRE(restored.data() == bytes.data() + 1);
         const std::array tail{std::byte{2}, std::byte{3}, std::byte{4}};
         REQUIRE(source.write(tail) == tail.size());
         CHECK(bytes == std::vector<std::byte>{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}});
@@ -433,9 +441,10 @@ TEST_SUITE("resumable/source") {
         for (const std::size_t initial_size : {std::size_t{0}, std::size_t{2}}) {
             CAPTURE(initial_size);
             std::vector<std::span<const std::byte>> storage{std::span(original).first(initial_size)};
-            auto                                    source = ct::make_input_source(storage);
-            auto                                    cursor = source.begin();
-            REQUIRE(source.borrow_window(cursor)->size() == initial_size);
+            auto                                    source  = ct::make_input_source(storage);
+            auto                                    cursor  = source.begin();
+            const auto                              initial = require_optional(source.borrow_window(cursor));
+            REQUIRE(initial.size() == initial_size);
             const auto consumed = initial_size / 2;
             REQUIRE(source.advance(cursor, consumed) == consumed);
             auto checkpoint = cursor;
@@ -445,14 +454,17 @@ TEST_SUITE("resumable/source") {
             // Growth must expose the old tail's new bytes even at exhaustion.
             storage.back() = original;
             source.refresh();
-            REQUIRE(source.borrow_window(cursor)->data() == original.data() + consumed);
-            CHECK(source.borrow_window(cursor)->size() == original.size() - consumed);
+            const auto grown = require_optional(source.borrow_window(cursor));
+            REQUIRE(grown.data() == original.data() + consumed);
+            CHECK(grown.size() == original.size() - consumed);
 
             // A same-size descriptor can move its backing bytes independently.
             storage.back() = replacement;
             source.refresh();
-            REQUIRE(source.borrow_window(cursor)->data() == replacement.data() + consumed);
-            REQUIRE(source.borrow_window(checkpoint)->data() == replacement.data() + consumed);
+            const auto reseated = require_optional(source.borrow_window(cursor));
+            REQUIRE(reseated.data() == replacement.data() + consumed);
+            const auto saved = require_optional(source.borrow_window(checkpoint));
+            REQUIRE(saved.data() == replacement.data() + consumed);
             REQUIRE(source.advance(cursor, original.size() - consumed) == original.size() - consumed);
             REQUIRE(cursor == source.end());
 
@@ -462,7 +474,8 @@ TEST_SUITE("resumable/source") {
             storage.emplace_back(appended);
             source.refresh();
             CHECK(cursor.offset() == original.size());
-            REQUIRE(source.borrow_window(cursor)->data() == appended.data());
+            const auto next = require_optional(source.borrow_window(cursor));
+            REQUIRE(next.data() == appended.data());
             CHECK(bytes_of(source.remaining(cursor)) == bytes_of(appended));
             std::vector<std::byte> expected_remaining(std::next(replacement.begin(), static_cast<std::ptrdiff_t>(consumed)),
                                                       replacement.end());
@@ -496,20 +509,23 @@ TEST_SUITE("resumable/source") {
         std::array<std::byte, 4>          replacement{};
         std::vector<std::span<std::byte>> storage{std::span(original).first(2)};
         auto                              source = ct::make_output_buffer(storage);
-        auto                              window = source.borrow_window();
-        window->front()                          = std::byte{1};
+        auto                              window = require_optional(source.borrow_window());
+        REQUIRE_FALSE(window.empty());
+        window.front() = std::byte{1};
         source.consume_window(1);
         source.commit();
 
         storage.back() = original;
         source.refresh();
-        REQUIRE(source.borrow_window()->data() == original.data() + 1);
-        REQUIRE(source.borrow_window()->size() == original.size() - 1);
+        const auto grown = require_optional(source.borrow_window());
+        REQUIRE(grown.data() == original.data() + 1);
+        REQUIRE(grown.size() == original.size() - 1);
 
         replacement    = original;
         storage.back() = replacement;
         source.refresh();
-        REQUIRE(source.borrow_window()->data() == replacement.data() + 1);
+        const auto reseated = require_optional(source.borrow_window());
+        REQUIRE(reseated.data() == replacement.data() + 1);
         const std::array tail{std::byte{2}, std::byte{3}, std::byte{4}};
         REQUIRE(source.write(tail) == tail.size());
         CHECK(bytes_of(replacement) == std::vector<std::byte>{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}});
@@ -535,37 +551,43 @@ TEST_SUITE("resumable/source") {
         auto             source = ct::make_input_source(storage);
         auto             cursor = source.begin();
 
-        REQUIRE(source.borrow_window(cursor)->size() == first.size());
+        const auto initial = require_optional(source.borrow_window(cursor));
+        REQUIRE(initial.size() == first.size());
         source.consume_window(cursor, 1);
         const auto checkpoint = cursor;
-        const auto window     = source.borrow_window(cursor);
+        const auto window     = require_optional(source.borrow_window(cursor));
         for (int i = 0; i != 256; ++i) {
             storage.emplace_back(second);
             source.refresh();
         }
 
         // Growing vector/deque descriptors must not invalidate the borrowed bytes.
-        CHECK(window->data() == first.data() + 1);
-        source.consume_window(cursor, window->size());
+        CHECK(window.data() == first.data() + 1);
+        source.consume_window(cursor, window.size());
         CHECK(cursor.offset() == first.size());
         CHECK(*checkpoint == first[1]);
         CHECK(checkpoint.offset() == 1);
-        REQUIRE(source.borrow_window(cursor)->size() == second.size());
-        CHECK(source.borrow_window(cursor)->data() == second.data());
+        const auto next = require_optional(source.borrow_window(cursor));
+        REQUIRE(next.size() == second.size());
+        CHECK(next.data() == second.data());
 
         REQUIRE(source.advance(cursor, 256 * second.size()) == 256 * second.size());
-        REQUIRE(source.borrow_window(cursor)->empty());
+        const auto exhausted = require_optional(source.borrow_window(cursor));
+        REQUIRE(exhausted.empty());
         const auto exhausted_offset = cursor.offset();
         storage.emplace_back(std::span<const std::byte>{});
         source.refresh();
-        CHECK(source.borrow_window(cursor)->empty());
+        const auto after_empty = require_optional(source.borrow_window(cursor));
+        CHECK(after_empty.empty());
         storage.emplace_back(first);
         source.refresh();
-        REQUIRE(source.borrow_window(cursor)->size() == first.size());
-        CHECK(source.borrow_window(cursor)->data() == first.data());
+        const auto appended = require_optional(source.borrow_window(cursor));
+        REQUIRE(appended.size() == first.size());
+        CHECK(appended.data() == first.data());
         source.consume_window(cursor, first.size());
         CHECK(cursor.offset() == exhausted_offset + first.size());
-        CHECK(source.borrow_window(cursor)->empty());
+        const auto final_window = require_optional(source.borrow_window(cursor));
+        CHECK(final_window.empty());
     }
 
     TEST_CASE_TEMPLATE("output windows preserve written prefixes across empty descriptors", Storage, std::vector<std::span<std::byte>>,
@@ -584,38 +606,42 @@ TEST_SUITE("resumable/source") {
         std::array<std::byte, 1> last{};
         Storage                  storage{{}, std::span(first), {}};
         auto                     source = ct::make_output_buffer(storage);
-        auto                     window = source.borrow_window();
-        REQUIRE(window->size() == first.size());
-        (*window)[0] = std::byte{1};
+        auto                     window = require_optional(source.borrow_window());
+        REQUIRE(window.size() == first.size());
+        window[0] = std::byte{1};
         source.consume_window(1);
-        window = source.borrow_window();
+        window = require_optional(source.borrow_window());
         for (int i = 0; i != 256; ++i) {
             storage.emplace_back(second);
             source.refresh();
         }
 
-        CHECK(window->data() == first.data() + 1);
-        (*window)[0] = std::byte{2};
-        (*window)[1] = std::byte{3};
-        source.consume_window(window->size());
+        CHECK(window.data() == first.data() + 1);
+        REQUIRE(window.size() == first.size() - 1);
+        window[0] = std::byte{2};
+        window[1] = std::byte{3};
+        source.consume_window(window.size());
         CHECK(source.position().offset() == first.size());
         CHECK(bytes_of(source) == bytes_of(first));
 
         source.write(std::vector<std::byte>(256 * second.size(), std::byte{7}));
-        REQUIRE(source.borrow_window()->empty());
+        const auto exhausted = require_optional(source.borrow_window());
+        REQUIRE(exhausted.empty());
         const auto exhausted_offset = source.position().offset();
         storage.emplace_back(std::span<std::byte>{});
         source.refresh();
-        CHECK(source.borrow_window()->empty());
+        const auto after_empty = require_optional(source.borrow_window());
+        CHECK(after_empty.empty());
         storage.emplace_back(last);
         source.refresh();
-        window = source.borrow_window();
-        REQUIRE(window->size() == last.size());
-        CHECK(window->data() == last.data());
-        (*window)[0] = std::byte{9};
+        window = require_optional(source.borrow_window());
+        REQUIRE(window.size() == last.size());
+        CHECK(window.data() == last.data());
+        window[0] = std::byte{9};
         source.consume_window(last.size());
         CHECK(source.position().offset() == exhausted_offset + last.size());
-        CHECK(source.borrow_window()->empty());
+        const auto final_window = require_optional(source.borrow_window());
+        CHECK(final_window.empty());
     }
 
     TEST_CASE("fixed descriptor spans support repeated input and output windows") {
@@ -721,7 +747,7 @@ TEST_SUITE("resumable/source") {
         std::vector<std::byte>          wire;
         REQUIRE(ct::make_encoder(wire)(expected));
         std::list<std::byte> bytes(wire.begin(), wire.end());
-        const auto           middle = std::next(bytes.begin(), wire.size() / 2);
+        const auto           middle = std::next(bytes.begin(), std::ssize(bytes) / 2);
         std::size_t          increments{};
         unsized_storage      storage;
         auto                 source = ct::make_input_source(storage);
@@ -882,11 +908,12 @@ TEST_SUITE("resumable/source") {
         auto       storage = std::span(descriptors);
         auto       source  = ct::make_input_source(storage);
         CHECK(source.size() == 3);
-        auto cursor = source.begin();
-        REQUIRE(source.available_span(cursor).has_value());
-        CHECK(source.available_span(cursor)->size() == 2);
+        auto       cursor  = source.begin();
+        const auto initial = require_optional(source.available_span(cursor));
+        CHECK(initial.size() == 2);
         source.advance(cursor, 2);
-        CHECK(source.available_span(cursor)->size() == 1);
+        const auto remaining = require_optional(source.available_span(cursor));
+        CHECK(remaining.size() == 1);
         CHECK(*cursor == std::byte{3});
         auto last = source.end();
         --last;

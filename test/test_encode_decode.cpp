@@ -136,47 +136,25 @@ TEST_CASE_TEMPLATE("Decode tagged types", T, std::vector<std::byte>, std::deque<
 }
 
 TEST_CASE_TEMPLATE("Test optional types", T, int, double, std::string, std::variant<int, double>) {
-    using namespace std::string_view_literals;
-    using opt = std::optional<T>;
-    {
-        // Positive optional
-        std::vector<std::byte> buffer1;
-        auto                   enc = make_encoder(buffer1);
-        opt                    optional;
-        if constexpr (IsVariant<T>) {
-            if (std::rand() % 2 == 0) {
-                optional = static_cast<int>(std::rand() % 100000);
-            } else {
-                optional = static_cast<double>(std::rand() % 100000);
-            }
-        } else {
-            optional = T{};
-        }
+    using opt        = std::optional<T>;
+    const auto check = [](const opt &value) {
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder(bytes)(value));
 
-        CHECK(enc(optional));
-        auto buffer2 = buffer1;
-
-        auto dec = make_decoder(buffer2);
+        auto input = bytes;
         opt  result;
-        CHECK(dec(result));
+        REQUIRE(make_decoder(input)(result));
+        CHECK_EQ(result, value);
+    };
 
-        CHECK_EQ(result.has_value(), true);
+    if constexpr (IsVariant<T>) {
+        // Exercise both alternatives on every run.
+        check(T{65'536});
+        check(T{3.125});
+    } else {
+        check(T{});
     }
-    {
-        // nullopt
-        std::vector<std::byte> buffer1;
-        auto                   enc      = make_encoder(buffer1);
-        opt                    optional = std::nullopt;
-        CHECK(enc(optional));
-
-        auto buffer2 = buffer1;
-
-        auto dec = make_decoder(buffer2);
-        opt  result;
-        CHECK(dec(result));
-
-        CHECK_EQ(result.has_value(), false);
-    }
+    check(std::nullopt);
 }
 
 TEST_CASE_TEMPLATE("Test int64_t input output", T, std::vector<std::byte>, std::deque<char>) {
@@ -203,49 +181,37 @@ TEST_CASE_TEMPLATE("Test int64_t input output", T, std::vector<std::byte>, std::
 
 TEST_CASE_TEMPLATE("Test variant types", T, negative, double, std::string, std::variant<negative, double>) {
     using variant = std::variant<positive, T>;
-    {
-        std::vector<std::byte> buffer1;
-        auto                   enc = make_encoder(buffer1);
-        variant                v;
-        v = static_cast<uint64_t>(std::rand() % 100000);
-        CHECK(enc(v));
+    for (const positive number : {0U, 23U, 24U, 255U, 256U, 65'535U, 65'536U}) {
+        CAPTURE(number);
+        const variant          value{number};
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder(bytes)(value));
 
-        auto buffer2 = buffer1;
-
-        auto    dec = make_decoder(buffer2);
+        auto    input = bytes;
         variant result;
-        CHECK(dec(result));
-        CHECK_EQ(std::holds_alternative<positive>(result), true);
-        CHECK_EQ(v, result);
+        REQUIRE(make_decoder(input)(result));
+        REQUIRE(std::holds_alternative<positive>(result));
+        CHECK_EQ(result, value);
     }
 
-    {
-        std::vector<std::byte> buffer1;
-        auto                   enc = make_encoder(buffer1);
-        T                      v;
-        if constexpr (IsVariant<T>) {
-            if (std::rand() % 2 == 0) {
-                v = negative{static_cast<positive>((std::rand() % 100000) + 1)};
-            } else {
-                v = static_cast<double>(std::rand() % 100000);
-            }
-        } else if constexpr (std::is_same_v<T, int>) {
-            v = static_cast<int>(-100);
-        } else if constexpr (std::is_same_v<T, negative>) {
-            v = negative{1};
-        } else {
-            v = T{};
-        }
-        CHECK(enc(v));
-        CBOR_TAGS_TEST_LOG("Variant: {}\n", to_hex(buffer1));
-        CBOR_TAGS_TEST_LOG("int64_t casted from int {}\n", static_cast<int64_t>(-100));
+    const auto check = [](const T &value) {
+        std::vector<std::byte> bytes;
+        REQUIRE(make_encoder(bytes)(value));
+        CBOR_TAGS_TEST_LOG("Variant: {}\n", to_hex(bytes));
 
-        auto buffer2 = buffer1;
-
-        auto dec = make_decoder(buffer2);
+        auto input = bytes;
         T    result;
-        REQUIRE(dec(result));
-        CHECK_EQ(v, result);
+        REQUIRE(make_decoder(input)(result));
+        CHECK_EQ(result, value);
+    };
+
+    if constexpr (IsVariant<T>) {
+        check(T{negative{65'537}});
+        check(T{3.125});
+    } else if constexpr (std::is_same_v<T, negative>) {
+        check(negative{1});
+    } else {
+        check(T{});
     }
 }
 

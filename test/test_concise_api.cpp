@@ -44,6 +44,10 @@ template <typename Self> struct value_codec : ct::codec::base<Self> {
     ct::status_code decode(value &output, ct::major_type major, std::byte info) {
         return static_cast<Self &>(*this).decode(output.number, major, info);
     }
+
+  private:
+    friend Self;
+    value_codec() = default;
 };
 
 template <typename T>

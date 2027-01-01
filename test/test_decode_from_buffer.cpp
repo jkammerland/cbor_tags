@@ -1,7 +1,7 @@
-
 #include "cbor_tags/cbor.h"
 #include "cbor_tags/cbor_concepts.h"
 #include "cbor_tags/cbor_decoder.h"
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <array>
@@ -230,9 +230,9 @@ TEST_SUITE("Decoding Classes") {
 
         std::optional<Class124> a;
         REQUIRE(dec(a));
-        REQUIRE(a);
-        CHECK_EQ(a->a, 4);
-        CHECK_EQ(a->b, 5.0);
-        CHECK_EQ(a->get_c(), "hello");
+        const auto &decoded = require_optional(a);
+        CHECK_EQ(decoded.a, 4);
+        CHECK_EQ(decoded.b, 5.0);
+        CHECK_EQ(decoded.get_c(), "hello");
     }
 }

@@ -1,4 +1,5 @@
 #include "cwt_test_support.h"
+#include "require_optional.h"
 
 TEST_SUITE("roundtrip/cwt") {
 
@@ -272,9 +273,9 @@ TEST_SUITE("roundtrip/cwt") {
         claims_set decoded;
         auto       dec = make_decoder<codec::cwt>(encoded);
         REQUIRE(dec(decoded));
-        REQUIRE(decoded.audience);
-        REQUIRE(std::holds_alternative<std::vector<std::string>>(*decoded.audience));
-        CHECK_EQ(std::get<std::vector<std::string>>(*decoded.audience), std::get<std::vector<std::string>>(*claims.audience));
+        const auto &audience = require_optional(decoded.audience);
+        REQUIRE(std::holds_alternative<std::vector<std::string>>(audience));
+        CHECK_EQ(std::get<std::vector<std::string>>(audience), std::get<std::vector<std::string>>(*claims.audience));
     }
 
     TEST_CASE("CWT claims roundtrip an empty audience array") {
@@ -287,9 +288,9 @@ TEST_SUITE("roundtrip/cwt") {
 
         claims_set decoded;
         REQUIRE(make_decoder<codec::cwt>(encoded)(decoded));
-        REQUIRE(decoded.audience);
-        REQUIRE(std::holds_alternative<std::vector<std::string>>(*decoded.audience));
-        CHECK(std::get<std::vector<std::string>>(*decoded.audience).empty());
+        const auto &audience = require_optional(decoded.audience);
+        REQUIRE(std::holds_alternative<std::vector<std::string>>(audience));
+        CHECK(std::get<std::vector<std::string>>(audience).empty());
     }
 
 } // TEST_SUITE("roundtrip/cwt")

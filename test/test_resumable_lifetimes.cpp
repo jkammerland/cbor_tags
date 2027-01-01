@@ -1,3 +1,4 @@
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <cbor_tags/cbor_decoder.h>
@@ -100,12 +101,15 @@ class throwing_position_input {
         std::size_t                   absolute{};
 
         position_type() = default;
-        position_type(const std::vector<std::byte> &storage, const bool &armed, std::size_t offset)
-            : bytes(&storage), throw_assignment(&armed), absolute(offset) {}
+        position_type(const throwing_position_input &input, std::size_t offset)
+            : bytes(&input.storage_), throw_assignment(&input.throw_assignment), absolute(offset) {}
         position_type(const position_type &) = default;
         position_type &operator=(const position_type &other) {
             if (other.throw_assignment && *other.throw_assignment)
                 throw std::runtime_error("position assignment is armed");
+            if (this == &other)
+                return *this;
+
             bytes            = other.bytes;
             throw_assignment = other.throw_assignment;
             absolute         = other.absolute;
@@ -137,9 +141,9 @@ class throwing_position_input {
 
     explicit throwing_position_input(std::vector<std::byte> &storage) : storage_(storage) {}
 
-    position_type begin() const { return {storage_, throw_assignment, 0}; }
-    position_type end() const { return {storage_, throw_assignment, storage_.size()}; }
-    position_type committed_position() const noexcept { return {storage_, throw_assignment, committed_}; }
+    position_type begin() const { return {*this, 0}; }
+    position_type end() const { return {*this, storage_.size()}; }
+    position_type committed_position() const noexcept { return {*this, committed_}; }
     void          commit(position_type position) { committed_ = position.offset(); }
     auto          remaining(position_type position) const { return std::ranges::subrange(position, end()); }
     void          refresh() {}
@@ -182,6 +186,8 @@ struct throwing_offset_output : output_buffer<output_chunks> {
         }
     };
 
+    // Instrument the committed cursor and count releases through the derived protocol.
+    // NOLINTBEGIN(bugprone-derived-method-shadowing-base-method)
     position_type position() const { return {base::position(), {}}; }
     position_type committed_position() const noexcept { return {base::committed_position(), failure}; }
     void          restore(const position_type &position) noexcept { base::restore(position.cursor); }
@@ -189,6 +195,7 @@ struct throwing_offset_output : output_buffer<output_chunks> {
         base::release();
         ++releases;
     }
+    // NOLINTEND(bugprone-derived-method-shadowing-base-method)
 
     std::exception_ptr failure;
     unsigned           releases{};
@@ -269,19 +276,19 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         *current = make_resumable_decoder(replacement)(new_value);
         REQUIRE(waiter.done());
         REQUIRE_NOTHROW(waiter.rethrow());
-        REQUIRE(result);
-        REQUIRE_FALSE(*result);
-        CHECK(result->error() == status_code::cancelled);
+        const auto &outcome = require_optional(result);
+        REQUIRE_FALSE(outcome);
+        CHECK(outcome.error() == status_code::cancelled);
         CHECK(notifications == 1);
         CHECK_FALSE(current);
         CHECK(original.releases == 1);
 
         if (transfer) {
-            REQUIRE(retained);
+            auto &replacement_operation = require_optional(retained);
             CHECK(replacement.releases == 0);
             REQUIRE(make_encoder(second)(42));
-            REQUIRE(retained->resume() == resume_state::done);
-            REQUIRE(retained->result());
+            REQUIRE(replacement_operation.resume() == resume_state::done);
+            REQUIRE(replacement_operation.result());
             CHECK(new_value == 42);
             retained.reset();
         }
@@ -311,9 +318,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         CHECK_FALSE(moved);
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK(actual == expected);
     }
 
@@ -330,9 +337,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
             CHECK(resumed);
             REQUIRE(consumer.done());
             CHECK_NOTHROW(consumer.rethrow());
-            REQUIRE(result);
-            REQUIRE_FALSE(*result);
-            CHECK(result->error() == status_code::cancelled);
+            const auto &outcome = require_optional(result);
+            REQUIRE_FALSE(outcome);
+            CHECK(outcome.error() == status_code::cancelled);
         }
 
         const int              expected = 65536;
@@ -352,9 +359,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         auto check_cancelled = [](const raw_consumer &consumer, const std::optional<operation_result> &result) {
             REQUIRE(consumer.done());
             CHECK_NOTHROW(consumer.rethrow());
-            REQUIRE(result);
-            REQUIRE_FALSE(*result);
-            CHECK(result->error() == status_code::cancelled);
+            const auto &outcome = require_optional(result);
+            REQUIRE_FALSE(outcome);
+            CHECK(outcome.error() == status_code::cancelled);
         };
 
         SUBCASE("decode") {
@@ -476,9 +483,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
             REQUIRE(operation.done());
             REQUIRE(consumer.done());
             CHECK_NOTHROW(consumer.rethrow());
-            REQUIRE(result);
-            REQUIRE_FALSE(*result);
-            CHECK(result->error() == status_code::cancelled);
+            const auto &outcome = require_optional(result);
+            REQUIRE_FALSE(outcome);
+            CHECK(outcome.error() == status_code::cancelled);
             REQUIRE_FALSE(operation.result());
             CHECK(operation.result().error() == status_code::cancelled);
             CHECK(operation.committed_bytes() == committed);
@@ -533,9 +540,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
             REQUIRE(waiter.done());
             REQUIRE_NOTHROW(waiter.rethrow());
-            REQUIRE(result);
-            REQUIRE_FALSE(*result);
-            CHECK(result->error() == expected_status);
+            const auto &outcome = require_optional(result);
+            REQUIRE_FALSE(outcome);
+            CHECK(outcome.error() == expected_status);
             REQUIRE_FALSE(operation.result());
             CHECK(operation.result().error() == expected_status);
             CHECK(operation.committed_bytes() == bytes.size());
@@ -585,9 +592,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         CHECK(resumed);
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK(actual == expected);
     }
 
@@ -620,9 +627,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK(actual == expected);
         CHECK_FALSE(operation);
         if (moved) {
@@ -649,9 +656,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK_FALSE(operation);
         std::string actual;
         REQUIRE(make_decoder(bytes)(actual));
@@ -682,8 +689,8 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         REQUIRE(replacement.done());
         CHECK_NOTHROW(replacement.rethrow());
         CHECK_FALSE(abandoned_result);
-        REQUIRE(result);
-        REQUIRE(*result);
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
         CHECK(actual == expected);
     }
 
@@ -708,9 +715,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK(actual == expected);
     }
 
@@ -734,9 +741,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE_FALSE(*result);
-        CHECK(result->error() == status_code::cancelled);
+        const auto &outcome = require_optional(result);
+        REQUIRE_FALSE(outcome);
+        CHECK(outcome.error() == status_code::cancelled);
         CHECK(frames_destroyed == 1);
         REQUIRE(operation.done());
         REQUIRE_FALSE(operation.result());

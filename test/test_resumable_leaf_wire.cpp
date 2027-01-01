@@ -48,8 +48,10 @@ void check_leaf_failure(const std::vector<std::byte> &bytes, const T &prefix, st
     }
 }
 
+// Keep the leaf codecs constructible by both derived codecs and resumable adapters.
 // These constrained templates lose to built-in overloads. They must never
 // turn a structural string decode into a whole-item retry.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct hidden_leaf_codec : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
 
@@ -68,6 +70,7 @@ template <typename Self> struct hidden_bool_codec : codec::decoder_base<Self> {
 };
 
 template <typename Self> struct declared_leaf_codec : hidden_leaf_codec<Self> {};
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 template <template <typename> typename Codec, typename T>
 void check_hidden_string_codec(const std::vector<std::byte> &bytes, const T &expected) {

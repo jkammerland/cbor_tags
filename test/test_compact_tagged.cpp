@@ -1,4 +1,5 @@
 #include "character_traits.h"
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <algorithm>
@@ -33,7 +34,7 @@ using namespace cbor::tags::custom_1;
 
 namespace {
 
-enum class compact_enum : std::uint16_t { one = 0x0102 };
+enum class compact_enum : std::uint16_t { unset = 0, one = 0x0102 };
 
 struct compact_payload {
     std::uint16_t                                   a{};
@@ -664,9 +665,10 @@ TEST_CASE("custom_codec_1 propagates pmr allocators to nested optional text stri
     REQUIRE(dec(as_ref(static_tag<1>{}, decoded)));
 
     REQUIRE(decoded.size() == source.size());
-    REQUIRE(decoded[0].has_value());
-    CHECK(std::string_view(decoded[0]->data(), decoded[0]->size()) == std::string_view(source[0]->data(), source[0]->size()));
-    CHECK(decoded[0]->get_allocator().resource() == &decode_resource);
+    const auto &text     = require_optional(decoded[0]);
+    const auto &expected = require_optional(source[0]);
+    CHECK(std::string_view(text) == std::string_view(expected));
+    CHECK(text.get_allocator().resource() == &decode_resource);
     CHECK_FALSE(decoded[1].has_value());
 }
 

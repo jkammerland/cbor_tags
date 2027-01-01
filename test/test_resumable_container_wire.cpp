@@ -104,7 +104,7 @@ TEST_SUITE("cbor_wire/resumable") {
             operation.resume();
             REQUIRE_FALSE(operation.done());
             CHECK(actual.size() == previous_capacity);
-            CHECK(actual.requested == std::min<std::size_t>(2 * previous_capacity, actual.max_size()));
+            CHECK(actual.requested == std::min<std::size_t>(std::size_t{2} * previous_capacity, actual.max_size()));
             const auto capacity = actual.capacity();
             storage.emplace_back(std::span<const std::byte>{bytes}.subspan(2));
             operation.resume();

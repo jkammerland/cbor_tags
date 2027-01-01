@@ -75,6 +75,10 @@ template <typename Self> struct zero_consumption_decoder : codec::decoder_base<S
     using codec::decoder_base<Self>::decode;
 
     constexpr status_code decode(zero_consumption_value &) { return status_code::success; }
+
+  private:
+    friend Self;
+    zero_consumption_decoder() = default;
 };
 
 template <typename RawView> std::vector<std::byte> reencode(const RawView &view) {

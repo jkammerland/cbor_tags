@@ -12,27 +12,30 @@ using namespace expected_test;
 
 TEST_SUITE("expected/contract") {
     TEST_CASE("monadic operations forward all four value and error reference categories") {
+        using result       = ex::expected<int, int>;
+        using const_result = const result;
+
         ex::expected<int, int>       value(5);
         const ex::expected<int, int> constant(5);
         CHECK(*value.transform(qualifier{}) == 1);
         CHECK(*constant.transform(qualifier{}) == 2);
-        CHECK(*std::move(value).transform(qualifier{}) == 3);
-        CHECK(*std::move(constant).transform(qualifier{}) == 4);
+        CHECK(*result(5).transform(qualifier{}) == 3);
+        CHECK(*const_result(5).transform(qualifier{}) == 4);
         auto bind = [](auto &&n) { return ex::expected<int, int>(qualifier{}(std::forward<decltype(n)>(n))); };
         CHECK(*value.and_then(bind) == 1);
         CHECK(*constant.and_then(bind) == 2);
-        CHECK(*std::move(value).and_then(bind) == 3);
-        CHECK(*std::move(constant).and_then(bind) == 4);
+        CHECK(*result(5).and_then(bind) == 3);
+        CHECK(*const_result(5).and_then(bind) == 4);
         ex::expected<int, int>       error(ex::unexpect, 7);
         const ex::expected<int, int> const_error(ex::unexpect, 7);
         CHECK(error.transform_error(qualifier{}).error() == 1);
         CHECK(const_error.transform_error(qualifier{}).error() == 2);
-        CHECK(std::move(error).transform_error(qualifier{}).error() == 3);
-        CHECK(std::move(const_error).transform_error(qualifier{}).error() == 4);
+        CHECK(result(ex::unexpect, 7).transform_error(qualifier{}).error() == 3);
+        CHECK(const_result(ex::unexpect, 7).transform_error(qualifier{}).error() == 4);
         CHECK(*error.or_else(bind) == 1);
         CHECK(*const_error.or_else(bind) == 2);
-        CHECK(*std::move(error).or_else(bind) == 3);
-        CHECK(*std::move(const_error).or_else(bind) == 4);
+        CHECK(*result(ex::unexpect, 7).or_else(bind) == 3);
+        CHECK(*const_result(ex::unexpect, 7).or_else(bind) == 4);
         CHECK(*value.transform(rvalue_callback{}) == 6);
     }
 
@@ -62,6 +65,9 @@ TEST_SUITE("expected/contract") {
     }
 
     TEST_CASE("void monadic operations preserve success and forward errors") {
+        using result       = ex::expected<void, int>;
+        using const_result = const result;
+
         ex::expected<void, int>       value, error(ex::unexpect, 7);
         const ex::expected<void, int> constant, const_error(ex::unexpect, 7);
         int                           calls = 0;
@@ -71,38 +77,38 @@ TEST_SUITE("expected/contract") {
         };
         CHECK(*value.and_then(bind) == 2);
         CHECK(*constant.and_then(bind) == 2);
-        CHECK(*std::move(value).and_then(bind) == 2);
-        CHECK(*std::move(constant).and_then(bind) == 2);
+        CHECK(*result().and_then(bind) == 2);
+        CHECK(*const_result().and_then(bind) == 2);
         CHECK(error.and_then(bind).error() == 7);
         CHECK(const_error.and_then(bind).error() == 7);
-        CHECK(std::move(error).and_then(bind).error() == 7);
-        CHECK(std::move(const_error).and_then(bind).error() == 7);
+        CHECK(result(ex::unexpect, 7).and_then(bind).error() == 7);
+        CHECK(const_result(ex::unexpect, 7).and_then(bind).error() == 7);
         CHECK(calls == 4);
         auto recover = [](auto &&n) { return ex::expected<void, int>(ex::unexpect, qualifier{}(std::forward<decltype(n)>(n))); };
         CHECK(error.or_else(recover).error() == 1);
         CHECK(const_error.or_else(recover).error() == 2);
-        CHECK(std::move(error).or_else(recover).error() == 3);
-        CHECK(std::move(const_error).or_else(recover).error() == 4);
+        CHECK(result(ex::unexpect, 7).or_else(recover).error() == 3);
+        CHECK(const_result(ex::unexpect, 7).or_else(recover).error() == 4);
         CHECK(value.or_else(recover).has_value());
         CHECK(constant.or_else(recover).has_value());
-        CHECK(std::move(value).or_else(recover).has_value());
-        CHECK(std::move(constant).or_else(recover).has_value());
+        CHECK(result().or_else(recover).has_value());
+        CHECK(const_result().or_else(recover).has_value());
         CHECK(error.transform_error(qualifier{}).error() == 1);
         CHECK(const_error.transform_error(qualifier{}).error() == 2);
-        CHECK(std::move(error).transform_error(qualifier{}).error() == 3);
-        CHECK(std::move(const_error).transform_error(qualifier{}).error() == 4);
+        CHECK(result(ex::unexpect, 7).transform_error(qualifier{}).error() == 3);
+        CHECK(const_result(ex::unexpect, 7).transform_error(qualifier{}).error() == 4);
         auto transform = [&] {
             ++calls;
             return 3;
         };
         CHECK(*value.transform(transform) == 3);
         CHECK(*constant.transform(transform) == 3);
-        CHECK(*std::move(value).transform(transform) == 3);
-        CHECK(*std::move(constant).transform(transform) == 3);
+        CHECK(*result().transform(transform) == 3);
+        CHECK(*const_result().transform(transform) == 3);
         CHECK(error.transform(transform).error() == 7);
         CHECK(const_error.transform(transform).error() == 7);
-        CHECK(std::move(error).transform(transform).error() == 7);
-        CHECK(std::move(const_error).transform(transform).error() == 7);
+        CHECK(result(ex::unexpect, 7).transform(transform).error() == 7);
+        CHECK(const_result(ex::unexpect, 7).transform(transform).error() == 7);
         CHECK(calls == 8);
     }
 

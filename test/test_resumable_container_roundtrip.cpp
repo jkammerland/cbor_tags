@@ -67,6 +67,8 @@ struct counted_byte_iterator {
     }
 };
 
+// Both integer codecs are bases of resumable hook adapters.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct direct_integer_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -110,6 +112,7 @@ template <typename Self> struct header_integer_codec : codec::base<Self> {
         return status_code::success;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 template <template <typename> typename Codec> void check_indefinite_integer_override(std::uint64_t shift) {
     const std::vector<std::uint32_t> expected{0, 24, 65536};
@@ -351,7 +354,7 @@ TEST_SUITE("roundtrip/resumable") {
         std::vector<std::byte>   wire;
         REQUIRE(make_encoder(wire)(as_indefinite{expected}));
         std::list<std::byte> bytes(wire.begin(), wire.end());
-        const auto           middle = std::next(bytes.begin(), wire.size() / 2);
+        const auto           middle = std::next(bytes.begin(), std::ssize(bytes) / 2);
         using chunk                 = std::ranges::subrange<std::list<std::byte>::iterator>;
         static_assert(!std::ranges::sized_range<chunk>);
         std::list<chunk>   storage;
@@ -408,7 +411,7 @@ TEST_SUITE("roundtrip/resumable") {
         std::vector<std::byte>          wire;
         REQUIRE(make_encoder(wire)(as_indefinite{expected}));
         std::list<std::byte> bytes(wire.begin(), wire.end());
-        const auto           middle = std::next(bytes.begin(), wire.size() / 2);
+        const auto           middle = std::next(bytes.begin(), std::ssize(bytes) / 2);
         using chunk                 = std::ranges::subrange<std::list<std::byte>::iterator>;
         static_assert(!std::ranges::sized_range<chunk>);
         std::list<chunk>          storage;

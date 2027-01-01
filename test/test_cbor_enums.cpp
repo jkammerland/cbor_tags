@@ -1,5 +1,6 @@
 #include "cbor_tags/cbor_concepts.h"
 #include "cbor_tags/cbor_integer.h"
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <cbor_tags/cbor_decoder.h>
@@ -247,13 +248,14 @@ TEST_CASE("CBOR - struct with enum") {
     auto                   enc = make_encoder(data);
 
     std::optional<TEST0> s = TEST0{1};
-    CHECK(enc(s));
+    REQUIRE(enc(s));
 
     auto                 dec = make_decoder(data);
     std::optional<TEST0> s2;
-    CHECK(dec(s2));
+    REQUIRE(dec(s2));
 
-    CHECK_EQ(s->e, s2->e);
+    const auto &decoded = require_optional(s2);
+    CHECK_EQ(decoded.e, 1);
 }
 
 TEST_CASE("CBOR - struct with enum + optional") {
@@ -274,13 +276,15 @@ TEST_CASE("CBOR - struct with enum + optional") {
     auto             status = dec(os2);
     REQUIRE(status);
 
-    CHECK_EQ(os->e, os2->e);
-    CHECK_EQ(os->f, os2->f);
-    CHECK_EQ(os->g, os2->g);
-    CHECK_EQ(os->h, os2->h);
-    CHECK_EQ(static_cast<uint8_t>(os->h), 255);
-    CHECK_EQ(os->extra.s, os2->extra.s);
-    CHECK_EQ(static_cast<int8_t>(os->extra2.h), -1);
+    const auto &decoded = require_optional(os2);
+    CHECK_EQ(s.e, decoded.e);
+    CHECK_EQ(s.f, decoded.f);
+    CHECK_EQ(s.g, decoded.g);
+    CHECK_EQ(s.h, decoded.h);
+    CHECK_EQ(static_cast<uint8_t>(s.h), 255);
+    CHECK_EQ(s.extra.s, decoded.extra.s);
+    CHECK_EQ(static_cast<int8_t>(s.extra2.h), -1);
+    CHECK_EQ(decoded.extra2.h, s.extra2.h);
 }
 
 TEST_CASE("CBOR - struct with enum + variant") {

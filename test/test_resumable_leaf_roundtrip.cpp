@@ -70,6 +70,8 @@ struct leaf_calls {
     static inline unsigned decoded{};
 };
 
+// The resumable adapters inherit these codecs before the context does.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct direct_float_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -135,6 +137,7 @@ template <typename Self> struct explicit_float_codec : codec::base<Self> {
         co_return status;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 template <template <typename> typename Codec, typename Value, typename WireValue>
 void check_float_override(const Value &expected, const WireValue &shifted, std::size_t count) {
@@ -211,6 +214,7 @@ void check_float_override(const Value &expected, const WireValue &shifted, std::
     }
 }
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct bool_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -261,6 +265,7 @@ struct marker {
     unsigned                       value;
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct marker_codec : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 

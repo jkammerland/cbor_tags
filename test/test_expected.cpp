@@ -54,8 +54,9 @@ struct assignment_counter {
     assignment_counter()                           = default;
     assignment_counter(const assignment_counter &) = default;
     assignment_counter(assignment_counter &&)      = default;
-    assignment_counter &operator=(const assignment_counter &) {
-        ++assignments;
+    assignment_counter &operator=(const assignment_counter &other) {
+        if (this == &other)
+            ++assignments;
         return *this;
     }
 };
@@ -161,8 +162,12 @@ TEST_SUITE("expected/contract") {
         ex::expected<const std::string, int> moved(std::move(original));
         CHECK(*copied == "retained");
         CHECK(*moved == "retained");
+        // The const string must be copied by the move constructor.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         CHECK(*original == "retained");
         CHECK(std::move(original).value_or("fallback") == "retained");
+        // The rvalue observer must also copy this const payload.
+        // NOLINTNEXTLINE(bugprone-use-after-move)
         CHECK(*original == "retained");
         ex::expected<volatile explicit_int, int> volatile_value(std::in_place, 3);
         static_assert(std::is_same_v<decltype(*volatile_value), volatile explicit_int &>);
@@ -171,11 +176,15 @@ TEST_SUITE("expected/contract") {
         const_trivial trivial(std::in_place);
         const_trivial moved_trivial(std::move(trivial));
         CHECK(moved_trivial->number == 0);
+        // A trivial copy of the const member leaves its source unchanged.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         CHECK(trivial->number == 0);
         const_trivial trivial_error(ex::unexpect);
         trivial_error.error().number = 9;
         const_trivial moved_trivial_error(std::move(trivial_error));
         CHECK(moved_trivial_error.error().number == 9);
+        // Moving the error must preserve the active alternative.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         CHECK_FALSE(trivial_error.has_value());
     }
 
@@ -209,6 +218,8 @@ TEST_SUITE("expected/contract") {
         error   = ex::unexpected(std::string("again"));
         success = std::move(error);
         CHECK(success.error() == "again");
+        // Moving the payload must preserve the error alternative.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         CHECK_FALSE(error.has_value());
         const ex::unexpected<std::string> copy_error("copied");
         error = copy_error;
@@ -259,6 +270,8 @@ TEST_SUITE("expected/contract") {
         ex::expected<std::unique_ptr<int>, short>      owned(std::in_place, std::make_unique<int>(7));
         ex::expected<std::unique_ptr<const int>, long> moved(std::move(owned));
         CHECK(**moved == 7);
+        // The source must still contain the now-empty unique_ptr.
+        // NOLINTNEXTLINE(bugprone-use-after-move)
         CHECK(owned.has_value());
         CHECK(*owned == nullptr);
         ex::expected<short, std::unique_ptr<int>>      owned_error(ex::unexpect, std::make_unique<int>(8));
@@ -296,16 +309,22 @@ TEST_SUITE("expected/contract") {
         right = ex::unexpected(9);
         left  = std::move(right);
         CHECK(left.error() == 9);
+        // The source retains the error alternative after assignment.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         CHECK_FALSE(right.has_value());
         right = "d";
         left  = std::move(right);
         CHECK(*left == "d");
+        // The source retains the value alternative after assignment.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         CHECK(right.has_value());
         left = std::as_const(left);
         CHECK(*left == "d");
         result error(ex::unexpect, 11);
         left = std::move(error);
         CHECK(left.error() == 11);
+        // A cross-state assignment must also preserve the source alternative.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         CHECK_FALSE(error.has_value());
     }
 

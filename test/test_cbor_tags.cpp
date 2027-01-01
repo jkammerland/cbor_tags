@@ -6,6 +6,7 @@
 #include "cbor_tags/cbor_encoder.h"
 #include "cbor_tags/cbor_reflection.h"
 #include "cbor_tags/float16_ieee754.h"
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <cstddef>
@@ -431,14 +432,16 @@ TEST_CASE("Switching instead of variant") {
     };
 
     using namespace literals;
-    CHECK(enc(wrap_as_array(make_tag_pair(140_tag, F1{}), make_tag_pair(141_tag, F2{}), make_tag_pair(0xFFFF_hex_tag, F3{}))));
+    REQUIRE(enc(wrap_as_array(make_tag_pair(140_tag, F1{}), make_tag_pair(141_tag, F2{}), make_tag_pair(0xFFFF_hex_tag, F3{}))));
 
     auto dec = make_decoder(data);
 
     std::optional<as_array_any> arr;
     auto                        result = dec(arr);
     REQUIRE(result);
-    for (size_t i = 0; i < arr->size; ++i) {
+    const auto &array = require_optional(arr);
+    REQUIRE_EQ(array.size, 3U);
+    for (size_t i = 0; i < array.size; ++i) {
         as_tag_any any{};
         result = dec(any);
         REQUIRE(result);

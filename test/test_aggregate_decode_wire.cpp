@@ -96,8 +96,7 @@ TEST_SUITE("cbor_wire/aggregate_decode") {
             std::optional<point> output;
             auto                 dec = make_decoder(input);
             REQUIRE(dec(output));
-            REQUIRE(output.has_value());
-            CHECK_EQ(*output, (point{1, 2}));
+            REQUIRE_EQ(output, (point{1, 2}));
             int following{};
             REQUIRE(dec(following));
             CHECK_EQ(following, 7);

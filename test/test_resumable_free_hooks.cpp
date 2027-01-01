@@ -36,7 +36,7 @@ ct::resumable<ct::status_code> resumable_encode(Context &, const T &) {
 
 } // namespace readings
 
-enum level { low = 1 };
+enum level { unset = 0, low = 1 };
 template <typename Context> ct::resumable<ct::status_code> resumable_encode(Context &, const double &) { co_return ct::status_code::error; }
 
 struct label {};

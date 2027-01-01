@@ -1,4 +1,5 @@
 #include "cwt_openssl_test_support.h"
+#include "require_optional.h"
 
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
@@ -110,8 +111,8 @@ TEST_SUITE("roundtrip/cwt") {
         auto                                                     decode_result = make_decoder<codec::cwt>(buffer)(received);
         INFO(static_cast<int>(decode_result ? status_code::success : decode_result.error()));
         REQUIRE(decode_result);
-        REQUIRE(received.extra.application_claims);
-        CHECK(received.extra.application_claims->issuer == source.extra.application_claims->issuer);
+        const auto &claims = require_optional(received.extra.application_claims);
+        CHECK(claims.issuer == source.extra.application_claims->issuer);
         CHECK(received.extra.revision == source.extra.revision);
         CHECK(received.typ == source.typ);
     }

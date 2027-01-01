@@ -75,7 +75,7 @@ struct tagged_text {
 
 // An encoder writes an enum as the number it is made of, through the codecs
 // for that number. Reading one has to go through them as well
-enum class level : std::uint32_t { low = 1007, high = 2000 };
+enum class level : std::uint32_t { unset = 0, low = 1007, high = 2000 };
 
 // These have no reflected payload; only their codec supplies a complete item.
 struct marker {
@@ -88,6 +88,8 @@ struct tagged_marker {
     bool operator==(const tagged_marker &) const = default;
 };
 
+// Resumable decoders construct these codecs through intermediate mixins.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct markers : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
 
@@ -117,8 +119,13 @@ template <typename Self> struct count_tags : codec::decoder_base<Self> {
         ++seen;
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    count_tags() = default;
 };
 
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct reject_tags : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
     status_code observe_decoded_cbor_tag(std::uint64_t) { return status_code::unsupported_operation; }
@@ -175,8 +182,10 @@ template <typename Self> struct checked_numbers : codec::decoder_base<Self> {
         return status_code::success;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 // Reads the tag itself, and 1000 more than on the wire again
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct offset_readings : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
 
@@ -232,6 +241,7 @@ template <typename Self> struct marked_numbers : codec::decoder_base<Self> {
         return status;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 status_code parse_port(std::string_view text, std::uint16_t &port) {
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), port);
@@ -240,6 +250,7 @@ status_code parse_port(std::string_view text, std::uint16_t &port) {
 
 // A port comes as a number or as decimal text. The variant in here asks for
 // the very type this codec is for, at the byte the codec started on
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct self_asking_port : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
 
@@ -295,6 +306,7 @@ template <typename Self> struct each_others : codec::decoder_base<Self> {
         return status;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 } // namespace
 

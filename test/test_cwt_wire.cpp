@@ -1,4 +1,5 @@
 #include "cwt_test_support.h"
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <list>
@@ -649,8 +650,7 @@ TEST_SUITE("cbor_wire/cwt") {
         const auto result = dec(cwt);
         REQUIRE(result);
         CHECK_EQ(to_hex(*result), "d83dd29f40a041614162ff");
-        REQUIRE(value.payload);
-        CHECK(*value.payload == std::vector<std::byte>{std::byte{'a'}});
+        REQUIRE(value.payload == std::vector<std::byte>{std::byte{'a'}});
         CHECK(value.signature == std::vector<std::byte>{std::byte{'b'}});
         int following{};
         REQUIRE(dec(following));
@@ -783,9 +783,9 @@ TEST_SUITE("cbor_wire/cwt") {
         auto       dec = make_decoder<codec::cwt>(input);
 
         REQUIRE(dec(decoded));
-        REQUIRE(decoded.audience);
-        REQUIRE(std::holds_alternative<std::vector<std::string>>(*decoded.audience));
-        CHECK_EQ(std::get<std::vector<std::string>>(*decoded.audience), (std::vector<std::string>{"a", "b"}));
+        const auto &audience = require_optional(decoded.audience);
+        REQUIRE(std::holds_alternative<std::vector<std::string>>(audience));
+        CHECK_EQ(std::get<std::vector<std::string>>(audience), (std::vector<std::string>{"a", "b"}));
         CHECK_EQ(dec.tell(), input.end());
     }
 
@@ -817,8 +817,7 @@ TEST_SUITE("cbor_wire/cwt") {
         auto       result = dec(decoded);
 
         REQUIRE(result);
-        REQUIRE(decoded.audience);
-        CHECK_EQ(*decoded.audience, (audience_claim{std::vector<std::string>{"a", "b"}}));
+        REQUIRE_EQ(decoded.audience, (audience_claim{std::vector<std::string>{"a", "b"}}));
         CHECK_EQ(to_hex(*result), to_hex(input));
         CHECK_EQ(dec.tell(), input.end());
     }

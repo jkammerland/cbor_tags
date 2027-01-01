@@ -99,7 +99,8 @@ TEST_SUITE("detail/appender") {
 
         const std::array payload{std::byte{3}, std::byte{4}};
         append(buffer, std::span<const std::byte>{payload.data(), 0});
-        append(buffer, std::string_view{"abc", 0});
+        // Exercise an empty view backed by nonempty, non-null storage.
+        append(buffer, std::string_view{"abc"}.substr(0, 0));
         CHECK(buffer == original);
 
         append(buffer, std::span<const std::byte>{payload});

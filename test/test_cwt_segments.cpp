@@ -1,4 +1,5 @@
 #include "cwt_signing_test_support.h"
+#include "require_optional.h"
 
 #include <array>
 #include <utility>
@@ -109,8 +110,8 @@ TEST_SUITE("roundtrip/cwt") {
 
         cose_sign1_view message;
         REQUIRE(make_decoder<codec::cwt>(*bytes)(message));
-        REQUIRE(message.payload);
-        observed_input observation{.expected = {message.protected_header, *message.payload, aad}, .signature = message.signature};
+        const auto    &received = require_optional(message.payload);
+        observed_input observation{.expected = {message.protected_header, received, aad}, .signature = message.signature};
 
         REQUIRE(verify_sign1<observing_backend>(observation, message, aad));
         CHECK(observation.calls == 1);

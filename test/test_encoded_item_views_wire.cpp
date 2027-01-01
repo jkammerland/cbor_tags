@@ -27,6 +27,10 @@ template <typename Self> struct record_tags : codec::decoder_base<Self> {
         seen.push_back(tag);
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    record_tags() = default;
 };
 
 struct first_choice {
@@ -81,6 +85,10 @@ template <typename Self> struct read_then_match : codec::decoder_base<Self> {
             return result.error();
         return tag.tag == first_choice::cbor_tag ? status_code::success : status_code::no_match_for_tag;
     }
+
+  private:
+    friend Self;
+    read_then_match() = default;
 };
 
 struct shareable_view {
@@ -94,6 +102,10 @@ template <typename Self> struct borrow_shareable : codec::decoder_base<Self> {
         typename Self::encoded_item_view item;
         return static_cast<Self &>(*this).decode(item);
     }
+
+  private:
+    friend Self;
+    borrow_shareable() = default;
 };
 } // namespace
 
@@ -171,6 +183,8 @@ TEST_SUITE("cbor_wire/encoded_item_views") {
 
     TEST_CASE("a full table rejects a replayed raw shareable before borrowing its bytes") {
         struct full_table : smart_ptr::shared_ptr_decode_scope {
+            // Static dispatch must use the failing insert while retaining the other scope operations.
+            // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
             expected<void, status_code> insert_untracked() { return cbor::tags::unexpected<status_code>{status_code::size_limit_exceeded}; }
         } table;
 

@@ -1,4 +1,5 @@
 #include "cwt_test_support.h"
+#include "require_optional.h"
 
 TEST_SUITE("cbor_wire/cwt") {
     TEST_CASE("protected header decoding preserves destinations on malformed or trailing input") {
@@ -16,8 +17,9 @@ TEST_SUITE("cbor_wire/cwt") {
             CHECK(owned.alg == initial.alg);
             CHECK(owned.kid == initial.kid);
             CHECK(borrowed.alg == initial.alg);
-            REQUIRE(borrowed.kid);
-            CHECK(borrowed.kid->data() == initial.kid->data());
+            const auto &kid          = require_optional(borrowed.kid);
+            const auto &expected_kid = require_optional(initial.kid);
+            CHECK(kid.data() == expected_kid.data());
         }
     }
 }

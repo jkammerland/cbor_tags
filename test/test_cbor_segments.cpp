@@ -92,7 +92,7 @@ struct segmented_report_output {
     bool operator==(const segmented_report_output &) const = default;
 };
 
-struct copyable_owning_byte_view : std::ranges::view_interface<copyable_owning_byte_view> {
+struct copyable_owning_byte_view : std::ranges::view_base {
     std::vector<std::byte> bytes;
 
     copyable_owning_byte_view() = default;

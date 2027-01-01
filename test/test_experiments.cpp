@@ -48,7 +48,6 @@
 
 using namespace cbor::tags;
 
-std::string some_data = "Hello world!";
 // COMPILER BUG IF YOU RENAME TO "A". Overlaps with another struct A in another TU.
 // Should be a redefinition error, not a segfault in runtime because of wrong type used for deserialization.
 // The definitions belong to seperate TUs as well...Only happens in debug, not release mode for some reason too.
@@ -174,6 +173,7 @@ TEST_CASE("test suite") {
 
 // Base template for CRTP
 template <template <typename> typename... Mixins> struct base : Mixins<base<Mixins...>>... {
+    base() = default;
     using Mixins<base<Mixins...>>::decode...;
 
     template <typename T> constexpr int decode(T) { return 0; }
@@ -190,8 +190,14 @@ template <typename Derived> struct featureA_mixin {
         auto &self = static_cast<Derived &>(*this);
         return 1 + self.unique();
     }
+
+  private:
+    friend Derived;
+    featureA_mixin() = default;
 };
 
+// The CRTP helper is also the base of featureB_mixin.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename T> struct crtp_base {
     constexpr T       &underlying() { return static_cast<T &>(*this); }
     constexpr const T &underlying() const { return static_cast<const T &>(*this); }
@@ -199,6 +205,10 @@ template <typename T> struct crtp_base {
 
 template <typename Derived> struct featureB_mixin : ::crtp_base<Derived> {
     constexpr int decode(float) { return 2 + this->underlying().methodInA(); }
+
+  private:
+    friend Derived;
+    featureB_mixin() = default;
 };
 
 TEST_CASE("CRTP feature test") {
@@ -298,6 +308,7 @@ TEST_CASE("Assign string_view to string?") {
 
         std::string s2(s);
         CHECK_EQ(s, "Hello world!");
+        CHECK_EQ(s2, "Hello world!");
     }
     {
         std::array<std::byte, 5>            arr;
