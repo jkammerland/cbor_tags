@@ -1820,7 +1820,10 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             return value;
         }
 
-        if constexpr (detail::HasBulkUnsignedRead<decltype(reader_.position_)>) {
+        // A bulk position may belong to a narrower enclosing range. Unsized
+        // input must check that range's end for each argument byte.
+        if constexpr (detail::HasBulkUnsignedRead<decltype(reader_.position_)> &&
+                      (IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer>)) {
             if (payload_size == 0U)
                 return info;
             return reader_.read_unsigned(data_, payload_size);
@@ -1863,7 +1866,8 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
             }
         }
 
-        if constexpr (detail::HasBulkUnsignedRead<decltype(reader_.position_)>)
+        if constexpr (detail::HasBulkUnsignedRead<decltype(reader_.position_)> &&
+                      (IsContiguous<InputBuffer> || std::ranges::sized_range<const InputBuffer>))
             return static_cast<UInt>(reader_.read_unsigned(data_, byte_count));
 
         UInt value{};
