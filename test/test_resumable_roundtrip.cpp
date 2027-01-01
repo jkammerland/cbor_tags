@@ -73,6 +73,8 @@ struct mixin_tagged_value {
     bool operator==(const mixin_tagged_value &) const = default;
 };
 
+// Resumable adapters construct these codecs as intermediate bases.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct ordinary_tagged_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -125,6 +127,7 @@ struct header_tag_context_value {
 using header_context_value = std::array<int, 2>;
 
 // These overrides expose only the forms that receive an already-decoded header.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct contextual_variant_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -187,6 +190,7 @@ struct integer_codec_calls {
 };
 
 // Shift the application value to distinguish dispatch from the built-in codec.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct ordinary_uint32_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -230,7 +234,9 @@ template <typename Self> struct plain_uint32_codec {
         return status_code::success;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct explicit_uint32_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -296,6 +302,7 @@ template <typename Self> struct explicit_only_uint32_codec : codec::base<Self> {
         co_return status_code::success;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 template <typename T> std::vector<std::byte> ordinary_bytes(const T &value) {
     std::vector<std::byte> result;
@@ -468,6 +475,7 @@ struct metadata_tag_calls {
     static inline int decoded{};
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct rvalue_metadata_tag_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;

@@ -132,6 +132,10 @@ template <typename Self> struct toy_codec : codec::base<Self> {
         value = toy_value{decoded};
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    toy_codec() = default;
 };
 
 template <typename Enc, typename T>

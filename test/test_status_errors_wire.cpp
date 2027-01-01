@@ -50,6 +50,10 @@ template <typename Self> struct observing_codec : codec::decoder_base<Self> {
         }
         return static_cast<Self &>(*this).applier(value.value);
     }
+
+  private:
+    friend Self;
+    observing_codec() = default;
 };
 
 enum class codec_failure { standard, allocation, length, returned_status };

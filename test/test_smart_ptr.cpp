@@ -140,11 +140,19 @@ template <typename Self> struct wrap_nullable : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 
     void encode(mutable_nullable_member &value) { static_cast<Self &>(*this).encode(wrap_as_array{value.item}); }
+
+  private:
+    friend Self;
+    wrap_nullable() = default;
 };
 
 template <typename Self> struct plain_wrap_nullable {
     void        encode(const mutable_nullable_member &value) { static_cast<Self &>(*this).encode(wrap_as_array{value.item}); }
     status_code decode(mutable_nullable_member &value) { return static_cast<Self &>(*this).decode(wrap_as_array{value.item}); }
+
+  private:
+    friend Self;
+    plain_wrap_nullable() = default;
 };
 
 struct custom_nullable_member {
@@ -175,9 +183,17 @@ template <typename Self> struct count_raw_observations : codec::base<Self> {
         ++seen;
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    count_raw_observations() = default;
 };
 
-template <typename Self> struct application_graph : codec::shared_ptr<Self> {};
+template <typename Self> struct application_graph : codec::shared_ptr<Self> {
+  private:
+    friend Self;
+    application_graph() = default;
+};
 
 template <typename Self> struct audit_graph : codec::shared_ptr<Self> {
     status_code observe_decoded_cbor_tag(std::uint64_t tag) {
@@ -186,6 +202,10 @@ template <typename Self> struct audit_graph : codec::shared_ptr<Self> {
 
         return codec::shared_ptr<Self>::observe_decoded_cbor_tag(tag);
     }
+
+  private:
+    friend Self;
+    audit_graph() = default;
 };
 
 template <typename Self> struct record_tags : codec::base<Self> {
@@ -203,6 +223,10 @@ template <typename Self> struct record_tags : codec::base<Self> {
         observe_encoded_cbor_tag(tag);
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    record_tags() = default;
 };
 
 struct shared_envelope {
@@ -265,6 +289,10 @@ template <typename Self> struct read_shared_value : codec::decoder_base<Self> {
         out.value = *pointer;
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    read_shared_value() = default;
 };
 
 template <std::size_t Tag> using tagged_uint = std::tuple<static_tag<Tag>, std::uint64_t>;
@@ -324,6 +352,10 @@ template <typename Self> struct extension_shareable_codec : codec::base<Self> {
         auto &dec = static_cast<Self &>(*this);
         return cbor::tags::detail::decode_tagged_payload(dec, 28U, major, additional_info, [&] { return dec.decode(value.value); });
     }
+
+  private:
+    friend Self;
+    extension_shareable_codec() = default;
 };
 
 struct custom_record {
@@ -356,6 +388,10 @@ template <typename Self> struct custom_record_codec : codec::base<Self> {
         }
         return dec.decode(value.value);
     }
+
+  private:
+    friend Self;
+    custom_record_codec() = default;
 };
 
 using smart_ptr_only_decoder = decltype(make_decoder<codec::unique_ptr>(std::declval<std::vector<std::byte> &>()));

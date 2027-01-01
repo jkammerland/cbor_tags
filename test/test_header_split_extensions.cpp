@@ -30,12 +30,20 @@ template <typename Self> struct split_codec : codec::base<Self> {
         value = split_codec_value{decoded};
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    split_codec() = default;
 };
 
 template <typename Self> struct split_encoder_only : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 
     constexpr void encode(split_codec_value value) { static_cast<Self &>(*this).encode(value.value); }
+
+  private:
+    friend Self;
+    split_encoder_only() = default;
 };
 
 template <typename Self> struct split_decoder_only : codec::decoder_base<Self> {
@@ -50,6 +58,10 @@ template <typename Self> struct split_decoder_only : codec::decoder_base<Self> {
         value = split_codec_value{decoded};
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    split_decoder_only() = default;
 };
 
 } // namespace

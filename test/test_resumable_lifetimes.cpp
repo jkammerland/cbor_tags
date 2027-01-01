@@ -186,6 +186,8 @@ struct throwing_offset_output : output_buffer<output_chunks> {
         }
     };
 
+    // Instrument the committed cursor and count releases through the derived protocol.
+    // NOLINTBEGIN(bugprone-derived-method-shadowing-base-method)
     position_type position() const { return {base::position(), {}}; }
     position_type committed_position() const noexcept { return {base::committed_position(), failure}; }
     void          restore(const position_type &position) noexcept { base::restore(position.cursor); }
@@ -193,6 +195,7 @@ struct throwing_offset_output : output_buffer<output_chunks> {
         base::release();
         ++releases;
     }
+    // NOLINTEND(bugprone-derived-method-shadowing-base-method)
 
     std::exception_ptr failure;
     unsigned           releases{};

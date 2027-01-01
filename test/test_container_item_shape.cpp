@@ -38,6 +38,10 @@ template <typename Self> struct mutable_item_codec : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 
     void encode(empty_item &) { static_cast<Self &>(*this).encode(nullptr); }
+
+  private:
+    friend Self;
+    mutable_item_codec() = default;
 };
 
 struct empty_item_less {
@@ -70,6 +74,10 @@ template <typename Self> struct empty_item_codec : codec::base<Self> {
         std::nullptr_t value{};
         return static_cast<Self &>(*this).decode(value, major, info);
     }
+
+  private:
+    friend Self;
+    empty_item_codec() = default;
 };
 
 // Preserve the installed mixin's original Self, including its constraints.
@@ -84,6 +92,10 @@ template <typename Self, unsigned Value> struct configured_encoder {
 
     // The core array overload hides this identical signature.
     template <IsArray T> void encode(const T &) { static_cast<Self &>(*this).encode(Value); }
+
+  private:
+    friend Self;
+    configured_encoder() = default;
 };
 
 // Looking up a member customization can instantiate its deduced return type.

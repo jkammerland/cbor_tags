@@ -47,7 +47,9 @@ struct relabelled {
     }
 };
 
+// Resumable encode and transcode adapters construct these mixins.
 // Hooks for double only. They negate it, so the bytes show where they ran.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct negated_double_encode_hook : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 
@@ -65,6 +67,7 @@ template <typename Self> struct negated_double_transcode_hook : codec::encoder_b
         co_return co_await static_cast<Self &>(*this).retry(negated);
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 // Has hooks of its own, and weight_doubling_codec has hooks for it too. The
 // mixin doubles the weight on the wire, so the bytes show which of them ran.
@@ -86,6 +89,7 @@ struct weighted {
     }
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct weight_doubling_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -150,6 +154,7 @@ struct int_list : std::vector<int> {
 };
 
 // Reverses the ints on the wire, so the bytes and the values show whether it ran
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct reversed_ints_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -186,6 +191,7 @@ struct circle : shape {
     }
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct shape_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;

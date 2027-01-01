@@ -110,8 +110,14 @@ template <typename Self> struct complete_marker : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 
     void encode(const static_tag<7> &) { static_cast<Self &>(*this).encode(42U); }
+
+  private:
+    friend Self;
+    complete_marker() = default;
 };
 
+// The resumable hook adapter constructs this codec on behalf of the encoder.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct complete_marker_hook : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 
@@ -126,6 +132,10 @@ template <typename Self> struct mutable_marker : codec::base<Self> {
 
     void        encode(static_tag<7> &) { static_cast<Self &>(*this).encode(42U); }
     status_code decode(static_tag<7> &) { return static_cast<Self &>(*this).decode(number); }
+
+  private:
+    friend Self;
+    mutable_marker() = default;
 };
 
 struct specialized_record {
@@ -155,6 +165,7 @@ struct conflicting_tags : scalar_customization {
 [[maybe_unused]] constexpr static_tag<101> cbor_tag(const conflicting_tags &) { return {}; }
 
 // This codec owns the entire item, including its own tag.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct number_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -217,6 +228,10 @@ template <typename Self> struct rvalue_tag_codec : codec::base<Self> {
         const auto [major, info] = dec.read_initial_byte();
         return dec.decode(tag, major, info);
     }
+
+  private:
+    friend Self;
+    rvalue_tag_codec() = default;
 };
 
 template <typename Tagged, typename Options> void check_qualified_numeric_metadata() {

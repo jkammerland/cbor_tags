@@ -94,6 +94,8 @@ class bounded_write_source : public ct::output_buffer<std::vector<std::byte>> {
   public:
     using output_buffer::output_buffer;
 
+    // Use the derived transport for both window queries and partial writes.
+    // NOLINTBEGIN(bugprone-derived-method-shadowing-base-method)
     std::optional<std::span<std::byte>> borrow_window() { return std::nullopt; }
     std::size_t                         write(std::span<const std::byte> bytes) {
         if (allowance == 0)
@@ -102,6 +104,7 @@ class bounded_write_source : public ct::output_buffer<std::vector<std::byte>> {
         allowance -= count;
         return count;
     }
+    // NOLINTEND(bugprone-derived-method-shadowing-base-method)
 
     std::size_t allowance{};
     std::size_t writes_after_exhaustion{};
@@ -144,11 +147,14 @@ class derived_empty_window_source : public ct::output_buffer<std::vector<std::by
   public:
     using output_buffer::output_buffer;
 
+    // Exercise static dispatch to a derived buffer with an empty window.
+    // NOLINTBEGIN(bugprone-derived-method-shadowing-base-method)
     std::optional<std::span<std::byte>> borrow_window() { return std::span<std::byte>{}; }
     std::size_t                         write(std::span<const std::byte> bytes) {
         ++writes;
         return output_buffer::write(bytes);
     }
+    // NOLINTEND(bugprone-derived-method-shadowing-base-method)
 
     std::size_t writes{};
 };

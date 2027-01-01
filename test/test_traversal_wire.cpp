@@ -34,6 +34,10 @@ template <typename Self> struct centi_degrees : codec::decoder_base<Self> {
             degrees = static_cast<float>(centi) / 100.0F;
         return status;
     }
+
+  private:
+    friend Self;
+    centi_degrees() = default;
 };
 
 template <typename Self> struct header_offset_ids : codec::decoder_base<Self> {
@@ -46,6 +50,10 @@ template <typename Self> struct header_offset_ids : codec::decoder_base<Self> {
         id = static_cast<Self &>(*this).decode_unsigned(info) + 1000;
         return status_code::success;
     }
+
+  private:
+    friend Self;
+    header_offset_ids() = default;
 };
 
 // Ids are 1000 lower on the wire
@@ -59,6 +67,10 @@ template <typename Self> struct offset_ids : codec::decoder_base<Self> {
             id = std::uint64_t{wire} + 1000;
         return status;
     }
+
+  private:
+    friend Self;
+    offset_ids() = default;
 };
 
 template <typename T> std::string event_name(const T &value) {

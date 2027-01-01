@@ -28,6 +28,10 @@ template <typename Self> struct traversal_tag_observer : codec::decoder_base<Sel
         observed_tags.push_back(tag);
         return tag_status;
     }
+
+  private:
+    friend Self;
+    traversal_tag_observer() = default;
 };
 
 struct semantic_frame {

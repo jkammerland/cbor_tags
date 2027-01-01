@@ -91,6 +91,8 @@ struct explicit_only_tagged {
     template <typename Context> resumable<status_code> resumable_decode(Context &context) { co_return co_await context(value); }
 };
 
+// Resumable adapters construct these codecs as intermediate bases.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct rejecting_optional_bool_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -102,6 +104,7 @@ struct bool_hook_calls {
     static inline int count{};
 };
 
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct resumable_bool_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -135,11 +138,13 @@ template <typename Self> struct committed_rejecting_bool_codec : codec::base<Sel
         co_return status == status_code::success ? status_code::no_match_for_tag_simple_on_buffer : status;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 struct double_hook_calls {
     static inline int count{};
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct finite_double_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;
@@ -162,6 +167,7 @@ struct container_hook_calls {
     static inline int count{};
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct retry_container_codec : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;

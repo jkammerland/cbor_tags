@@ -109,7 +109,7 @@ struct counting_sized_bidirectional_bytes {
 
 static_assert(CborInputBuffer<counting_sized_bidirectional_bytes>);
 
-struct byte_view_with_unrelated_span : std::ranges::view_interface<byte_view_with_unrelated_span> {
+struct byte_view_with_unrelated_span : std::ranges::view_base {
     std::array<std::uint8_t, 3> bytes{};
 
     byte_view_with_unrelated_span() = default;

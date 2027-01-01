@@ -50,10 +50,18 @@ template <typename Self> struct float_array_codec : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 
     void encode(const std::vector<float> &) { static_cast<Self &>(*this).encode(42U); }
+
+  private:
+    friend Self;
+    float_array_codec() = default;
 };
 
 template <typename Self> struct passthrough_codec : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
+
+  private:
+    friend Self;
+    passthrough_codec() = default;
 };
 
 template <typename Float> constexpr bool float_array_is_constexpr() {

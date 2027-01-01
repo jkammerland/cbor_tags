@@ -17,8 +17,10 @@ namespace ct = cbor::tags;
 
 namespace marker_test {
 
+// These codecs are bases of other marker codecs and resumable adapters.
 // Explicit nullptr means undefined. A null denoting an absent optional is
 // part of the optional's encoding, independent of this customization.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct explicit_tokens : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -52,6 +54,7 @@ template <typename Self> struct reject_tag_header : ct::codec::decoder_base<Self
 
     ct::status_code decode(ct::static_tag<100> &, ct::major_type, std::byte) { return ct::status_code::unsupported_operation; }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 // A non-aggregate with only a header codec still needs the ordinary forwarding path.
 struct header_record {
@@ -63,6 +66,7 @@ struct header_record {
     bool operator==(const header_record &) const = default;
 };
 
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct record_header_codec : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -82,6 +86,7 @@ template <typename Self, typename Argument> struct remap_tag : ct::codec::decode
 
     ct::status_code decode(Argument) { return static_cast<Self &>(*this).decode(ct::static_tag<101>{}); }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 template <typename Self> using lvalue_tag = remap_tag<Self, ct::static_tag<100> &>;
 
@@ -89,9 +94,11 @@ template <typename Self> using temporary_tag = remap_tag<Self, ct::static_tag<10
 
 // These overloads have no retry declaration because the opposite argument
 // category must never call them.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct undeclared_lvalue_tag : lvalue_tag<Self> {};
 
 template <typename Self> struct undeclared_temporary_tag : temporary_tag<Self> {};
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 struct reading {
     static constexpr std::uint64_t cbor_tag = 100;
@@ -99,6 +106,7 @@ struct reading {
     bool                           operator==(const reading &) const = default;
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct optional_hook : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -125,6 +133,7 @@ struct second_reading {
 using nested_reading = std::variant<reading, int>;
 
 // A mixin owns the entire item, including the choice of tag number.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct remapped_reading : ct::codec::base<Self> {
     using ct::codec::base<Self>::decode;
     using ct::codec::base<Self>::encode;
@@ -172,11 +181,13 @@ template <typename Self> struct late_check : ct::codec::decoder_base<Self> {
         return ct::status_code::success;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 // A hook can ask an ordinary decoder to retry the tentative item. Starting
 // the hook itself again would repeat effects outside the declared retry.
 std::size_t hook_starts{};
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct delegated_late_check : late_check<Self> {
     ct::resumable<ct::status_code> resumable_decode(reading &record) {
         ++hook_starts;
@@ -202,6 +213,7 @@ struct reading_prefix {};
 
 // Both candidates can suspend in a nested variant. The wrapped one must
 // first commit its tag and array header together.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct nested_hooks : late_check<Self> {
     using late_check<Self>::decode;
 
@@ -231,6 +243,7 @@ template <typename Self> struct nested_hooks : late_check<Self> {
 
 std::vector<std::uint64_t> observed_tags;
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct log_tags : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -267,6 +280,7 @@ struct class_record {
     template <typename Decoder> auto decode(Decoder &decoder) { return decoder(value); }
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct direct_record : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 

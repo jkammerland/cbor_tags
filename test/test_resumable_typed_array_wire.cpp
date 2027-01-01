@@ -27,6 +27,8 @@ using array_type    = rfc8746::typed_array<std::uint16_t>;
 
 std::size_t tag_calls{};
 
+// Resumable adapters construct the tag observers as intermediate bases.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct counting_tag : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 
@@ -44,6 +46,7 @@ template <typename Self> struct rejecting_typed_array_tag : codec::base<Self> {
 
     void observe_encoded_cbor_tag(std::uint64_t) { throw cbor::tags::detail::encode_status_exception{status_code::size_limit_exceeded}; }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 constexpr std::array encoded{std::byte{0xd8}, std::byte{0x45}, std::byte{0x44}, std::byte{0x34},
                              std::byte{0x12}, std::byte{0xcd}, std::byte{0xab}};

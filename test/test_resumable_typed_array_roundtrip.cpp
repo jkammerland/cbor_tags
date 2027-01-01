@@ -244,7 +244,9 @@ void check_view_splits(const std::vector<std::uint32_t> &expected, MakeValue mak
     }
 }
 
+// The resumable adapter constructs this codec on behalf of the context.
 // An explicit codec hook remains the selected customization before this codec.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct typed_array_override : codec::base<Self> {
     using codec::base<Self>::decode;
     using codec::base<Self>::encode;

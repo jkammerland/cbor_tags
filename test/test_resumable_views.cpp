@@ -45,6 +45,8 @@ struct binary_string : encoded_item_view {
     auto end() const { return span().end(); }
 };
 
+// Resumable adapters construct the view codecs as intermediate bases.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct view_codec : codec::decoder_base<Self> {
     using codec::decoder_base<Self>::decode;
 
@@ -57,6 +59,7 @@ std::vector<std::uint64_t>          rejected_tags;
 std::vector<std::uint64_t>          tag_attempts;
 std::vector<std::vector<std::byte>> observed_items;
 
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct observe_item : codec::encoder_base<Self> {
     using codec::encoder_base<Self>::encode;
 
@@ -86,6 +89,7 @@ template <typename Self> struct defer_tag : codec::decoder_base<Self> {
 
     bool deferred{};
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 } // namespace raw_view_test
 
@@ -114,6 +118,9 @@ struct distinct_source : input_source<std::deque<std::byte>> {
         using difference_type = int;
         position_type()       = default;
         explicit position_type(base::iterator pos) : base::iterator(pos) {}
+
+        // Keep the narrower position type across both prefix and postfix operations.
+        // NOLINTBEGIN(bugprone-derived-method-shadowing-base-method)
         position_type &operator++() {
             base::iterator::operator++();
             return *this;
@@ -132,6 +139,7 @@ struct distinct_source : input_source<std::deque<std::byte>> {
             --*this;
             return copy;
         }
+        // NOLINTEND(bugprone-derived-method-shadowing-base-method)
     };
 
     std::deque<std::byte> &bytes;
@@ -139,9 +147,13 @@ struct distinct_source : input_source<std::deque<std::byte>> {
 
     auto begin() { return bytes.begin(); }
     auto end() { return bytes.end(); }
+
+    // The const source must expose the same narrow iterator at every boundary.
+    // NOLINTBEGIN(bugprone-derived-method-shadowing-base-method)
     auto begin() const { return position_type{base::begin()}; }
     auto end() const { return position_type{base::end()}; }
     auto committed_position() const noexcept { return position_type{base::committed_position()}; }
+    // NOLINTEND(bugprone-derived-method-shadowing-base-method)
 };
 static_assert(ResumableInputSource<distinct_source>);
 

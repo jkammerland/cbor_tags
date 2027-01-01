@@ -47,6 +47,10 @@ template <typename Self> struct plain_marker {
 
     unsigned    observed{};
     status_code decode(marker &) { return static_cast<Self &>(*this).decode(observed); }
+
+  private:
+    friend Self;
+    plain_marker() = default;
 };
 
 #if CBOR_TAGS_HAS_NAMED_REFLECTION
@@ -92,6 +96,10 @@ template <typename Self> struct codec : cbor::tags::codec::base<Self> {
     status_code decode(number &value, major_type major, std::byte info) {
         return static_cast<Self &>(*this).decode(value.value, major, info);
     }
+
+  private:
+    friend Self;
+    codec() = default;
 };
 } // namespace custom_field_test
 

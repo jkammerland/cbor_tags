@@ -104,6 +104,10 @@ template <typename Self> struct argument_tag_observer : codec::decoder_base<Self
         tags.push_back(tag);
         return result;
     }
+
+  private:
+    friend Self;
+    argument_tag_observer() = default;
 };
 
 } // namespace

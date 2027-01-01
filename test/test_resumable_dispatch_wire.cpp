@@ -53,6 +53,8 @@ struct point {
     int y;
 };
 
+// The resumable hook adapters need to construct each codec independently of Self.
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct reverse_point : ct::codec::encoder_base<Self> {
     using ct::codec::encoder_base<Self>::encode;
     // A materialized vector<bool> proxy must never reach a mutable overload.
@@ -113,6 +115,7 @@ template <typename Self> struct replace_tag : ct::codec::encoder_base<Self> {
     void encode(ct::static_tag<10> &) { static_cast<Self &>(*this).encode(ct::static_tag<12>{}); }
     void encode(const ct::dynamic_tag<std::uint64_t> &) { static_cast<Self &>(*this).encode(ct::static_tag<13>{}); }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
 struct inline_pair {
     static constexpr std::uint64_t cbor_tag = 10;
@@ -174,6 +177,7 @@ struct derived_packet : packet {
     using packet::packet;
 };
 
+// NOLINTBEGIN(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct packet_category : ct::codec::encoder_base<Self> {
     using ct::codec::encoder_base<Self>::encode;
     void encode(const packet &) { static_cast<Self &>(*this).encode(1U); }
@@ -215,7 +219,9 @@ template <typename Self> struct broad_codec : ct::codec::base<Self> {
         co_return status;
     }
 };
+// NOLINTEND(bugprone-crtp-constructor-accessibility)
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct exact_codec : ct::codec::base<Self> {
     using ct::codec::base<Self>::encode;
     using ct::codec::base<Self>::decode;
@@ -289,6 +295,7 @@ template <template <typename> typename... Codecs> void check_overloads() {
 using inner = std::variant<std::uint32_t, std::string>;
 using outer = std::variant<inner, bool>;
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct inner_codec : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
     ct::status_code decode(inner &value, ct::major_type major, std::byte info) {
@@ -310,6 +317,7 @@ template <typename Self> struct inner_codec : ct::codec::decoder_base<Self> {
 // Every tag number the decoder tells its observers about
 std::vector<std::uint64_t> observed_tags;
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct tag_log : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
@@ -334,6 +342,7 @@ struct eleven {
 using tagged_choice = std::variant<ten, thousand, eleven, int>;
 
 // The other direction: an inner's number is written 1000 higher
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct inner_writer : ct::codec::encoder_base<Self> {
     using ct::codec::encoder_base<Self>::encode;
     void encode(const inner &value) {
