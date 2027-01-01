@@ -14,7 +14,7 @@
 namespace {
 namespace ct = cbor::tags;
 
-enum class unit : std::uint16_t { none, celsius = 1000 };
+enum class unit : std::uint16_t { none = 0, celsius = 1000 };
 
 // The retry frame exists by now. Waiting for the rest of a number needs
 // nothing else, and an exception would ask for its message.
@@ -23,12 +23,16 @@ ct::resume_state resume_without_allocation(auto &operation) {
     return operation.resume();
 }
 
-template <typename T> void check_decode_byte_by_byte(std::string_view hex, const T &expected, T initial = {}) {
+template <typename T> struct decode_setup {
+    T initial{};
+};
+
+template <typename T> void check_decode_byte_by_byte(std::string_view hex, const T &expected, const decode_setup<T> &setup = {}) {
     CAPTURE(hex);
     const auto             wire = to_bytes(hex);
     std::vector<std::byte> input;
     input.reserve(wire.size() + 1);
-    auto value     = initial;
+    auto value     = setup.initial;
     auto decoder   = ct::make_resumable_decoder(input);
     auto operation = decoder(value);
     REQUIRE_FALSE(operation.done());
@@ -39,7 +43,7 @@ template <typename T> void check_decode_byte_by_byte(std::string_view hex, const
         REQUIRE(resume_without_allocation(operation) == ct::resume_state::need_input);
         CHECK(operation.committed_bytes() == 0);
         CHECK(to_hex(operation.remaining_input()) == to_hex(std::span{wire}.first(have)));
-        CHECK(value == initial);
+        CHECK(value == setup.initial);
     }
 
     // A trailing item must stay unread.
@@ -101,6 +105,12 @@ template <typename Self> struct short_integers : ct::codec::decoder_base<Self> {
         value = std::to_integer<int>(info);
         return ct::status_code::success;
     }
+
+  private:
+    // Both resumable contexts inherit the codec through the encode mixin.
+    friend Self;
+    template <typename, bool> friend struct ct::detail::resumable_encode_mixin;
+    short_integers() = default;
 };
 
 // Takes the temporary that an enum's underlying integer is encoded from.
@@ -108,18 +118,33 @@ template <typename Self> struct offset_temporaries : ct::codec::encoder_base<Sel
     using ct::codec::encoder_base<Self>::encode;
 
     void encode(int &&value) { static_cast<Self &>(*this).encode_major_and_size(static_cast<std::uint64_t>(value) + 1000, std::byte{}); }
+
+  private:
+    friend Self;
+    template <typename, bool> friend struct ct::detail::resumable_encode_mixin;
+    offset_temporaries() = default;
 };
 
 template <typename Self> struct offset_integer : ct::codec::encoder_base<Self> {
     using ct::codec::encoder_base<Self>::encode;
 
     void encode(ct::positive &value) { static_cast<Self &>(*this).encode_major_and_size(value + 10, std::byte{}); }
+
+  private:
+    friend Self;
+    template <typename, bool> friend struct ct::detail::resumable_encode_mixin;
+    offset_integer() = default;
 };
 
 template <typename Self> struct reject_tag : ct::codec::decoder_base<Self> {
     using ct::codec::decoder_base<Self>::decode;
 
     ct::status_code decode(ct::static_tag<300> &&) { return ct::status_code::unsupported_operation; }
+
+  private:
+    friend Self;
+    template <typename, bool> friend struct ct::detail::resumable_encode_mixin;
+    reject_tag() = default;
 };
 
 template <typename T> void check_integer_codec(T &value, std::string_view expected) {
@@ -202,7 +227,7 @@ TEST_SUITE("cbor_wire/resumable") {
         check_decode_byte_by_byte<std::uint32_t>("1a00011170", 70000);
         check_decode_byte_by_byte<std::uint8_t>("1b0000000000000007", 7);
         check_decode_byte_by_byte<std::int64_t>("3b000000012a05f1ff", -5000000000);
-        check_decode_byte_by_byte<ct::negative>("3a0001116f", ct::negative{70000}, ct::negative{1});
+        check_decode_byte_by_byte<ct::negative>("3a0001116f", ct::negative{70000}, {.initial = ct::negative{1}});
         check_decode_byte_by_byte<ct::float16_t>("f93e00", ct::float16_t{1.5F});
         check_decode_byte_by_byte<float>("fa3fc00000", 1.5F);
         check_decode_byte_by_byte<double>("fb4004000000000000", 2.5);
