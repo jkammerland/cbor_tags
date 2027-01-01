@@ -6,6 +6,7 @@
 [![Quality CI](https://github.com/jkammerland/cbor_tags/actions/workflows/quality.yml/badge.svg)](https://github.com/jkammerland/cbor_tags/actions/workflows/quality.yml)
 
 Encode C++ values as [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html) and decode them into your own types.
+You can build a data path with no heap allocations using fixed buffers, your own [allocators](doc/decoder_resource_limits.md#bounded-pmr-example) and data layouts, and [borrowed views](doc/experimental_ranges.md#borrowed-decode-views) into the input.
 The C++20 core and the full [C++26 STL-only build](#c26-stl-only) need no external libraries.
 
 [Introduction](#introduction) · [Build with CMake](#install-and-link) · [Examples](examples/README.md) · [Documentation](#-documentation) · [Requirements](#-requirements)
