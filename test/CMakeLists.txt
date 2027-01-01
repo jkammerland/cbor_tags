@@ -75,7 +75,7 @@ endif()
 
 if(CBOR_TAGS_TIDY_TARGET AND CBOR_TAGS_TIDY_TESTS)
   message(STATUS "Tidy enabled in tests")
-  target_tidy_sources(tests)
+  cbor_tags_register_tidy(tests)
 endif()
 
 # add tests for ctest
