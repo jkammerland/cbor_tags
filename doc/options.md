@@ -1,19 +1,23 @@
 # Encoder And Decoder Options
 
-`Options<...>` selects the result type, integer conversion policy and alias
-checks at compile time. In `cbor::tags`, `default_options` is an alias for
-`Options<default_expected>`.
+Options select the result type, integer conversion policy and alias checks
+at compile time.
+
+```cpp
+using namespace cbor::tags;
+
+static_assert(std::same_as<default_options, Options<default_expected>>);
+```
 
 ## Decoder Options
 
-Use `make_decoder_with_options<Options>(buffer)` when a decoder should use a
-non-default policy.
+Select the policy when creating the decoder.
 
 ```cpp
 auto dec = make_decoder_with_options<strict_integer_decoder_options>(buffer);
 ```
 
-Extensions still compose with decoder options:
+Pass any codec extensions after the options.
 
 ```cpp
 auto dec = make_decoder_with_options<strict_integer_decoder_options, my_extension>(buffer);
@@ -242,14 +246,59 @@ representation directly. An empty group contributes no bytes.
 
 ## Message helpers
 
-The [message helpers](../README.md#message-helpers) in
-`<cbor_tags/cbor_message.h>` create a fresh encoder or decoder for each call.
+The [message helpers](../README.md#message-helpers) create a fresh encoder
+or decoder for each call.
 
-| Call | Result |
-| --- | --- |
-| `encode_to(buffer, values...)` | `expected<std::size_t, status_code>` counts bytes written by this call. |
-| `decode_from<T>(input)` | `expected<T, decode_error>` requires the value to consume the entire input. |
-| `decode_prefix<T>(input)` | `expected<decoded_prefix<T>, decode_error>` provides `value` and `bytes_consumed`, leaving the suffix unexamined. |
+### Reading consecutive values
+
+The sender writes two integers. A receiver expecting one integer reports
+the first unread byte. A receiver expecting a sequence can read the first
+integer and use its length to find the second.
+
+```cpp
+#include <cbor_tags/cbor_message.h>
+
+#include <cassert>
+#include <cstddef>
+#include <span>
+#include <vector>
+
+int main() {
+    using namespace cbor::tags;
+
+    // 18 2a encodes 42. The next byte, 07, starts a second item.
+    std::vector<std::byte> buffer;
+    const auto written = encode_to(buffer, 42U, 7U);
+    if (!written) return 1;
+    assert(*written == 3);
+
+    const auto single = decode_from<unsigned>(buffer);
+    assert(!single && single.error().code == status_code::trailing_input);
+    assert(single.error().byte_offset == 2);
+
+    const auto first = decode_prefix<unsigned>(buffer);
+    if (!first) return 2;
+    assert(first->value == 42 && first->bytes_consumed == 2);
+
+    const auto rest = std::span{buffer}.subspan(first->bytes_consumed);
+    const auto second = decode_from<unsigned>(rest);
+    assert(second && *second == 7);
+}
+```
+
+Decoding a prefix leaves the suffix unexamined. When reading prefixes in a
+loop, check that each iteration consumes bytes. An empty tuple can succeed
+without consuming any.
+
+A failed decode discards its local value and reports the status and
+[cursor position](status_errors.md#decoder-position). A header descriptor
+can consume the entire input even when its payload is missing.
+Use [item validation](traversal.md) to check structure and text.
+
+### Fixed storage
+
+Each write to a fixed array or span starts at offset zero. Pass only the
+written bytes to the decoder.
 
 ```cpp
 #include <cbor_tags/cbor_message.h>
@@ -279,35 +328,31 @@ int main() {
 }
 ```
 
-`encode_to` writes [separate arguments](#groups-and-item-sequences) in order.
-Growable buffers append. Each call on a fixed array or span starts at offset
-zero. The output must be [measurable](#return-byte-counts). A failed write
-can leave partial output in the buffer. [Segmented output](experimental_ranges.md#segmented-output)
+### Storage and options
+
+| Call | Result |
+| --- | --- |
+| `encode_to(buffer, values...)` | `expected<std::size_t, status_code>` |
+| `decode_from<T>(input)` | `expected<T, decode_error>` |
+| `decode_prefix<T>(input)` | `expected<decoded_prefix<T>, decode_error>` |
+
+Growable buffers append. The output must support [byte counts](#return-byte-counts).
+A failed write can leave partial output. [Segmented output](experimental_ranges.md#segmented-output)
 can borrow payloads. Keep them alive and unchanged until written or flattened.
 
-Pass codecs as template arguments. The decode helpers accept an optional
-final options argument. Byte-count and consumed-byte options leave the
-helper result types unchanged. To customize encoder options, use
-`make_encoder_with_options<Options, Codecs...>(buffer)`. Every argument
-after the buffer in `encode_to` is a value to encode.
+Pass codecs as template arguments. The decoder accepts options as a final
+argument. Byte-count and consumed-byte options leave the helper result
+types unchanged. The encoder treats every argument after the buffer as a
+value to encode. Select [encoder options](#return-byte-counts) on the factory.
 
 Both decode helpers take an lvalue input, which may be const. Keep the input
-and its storage alive and stable while using borrowed fields. Each call
-creates an unqualified, default-initializable, move-constructible `T`.
-The [destination rules](decoder_resource_limits.md#decoder-contract) apply
-to default member initializers. For custom construction, PMR resources,
-runtime bounds or fixed storage, supply your own destination to
-`make_decoder(input)(destination)`.
+and its storage alive and stable while using borrowed fields.
 
-A failed decode discards the local value and reports `error().code` and
-the [cursor position](status_errors.md#decoder-position) in `error().byte_offset`.
-`decode_from` reports `status_code::trailing_input` at the first unread
-byte without parsing the suffix. A header descriptor alone can consume the
-entire input even when its payload is missing. Use [`validate_item`](traversal.md)
-for structure and text checks.
-
-An empty group such as `std::tuple<>` can yield `bytes_consumed == 0`.
-Check for progress when reading prefixes in a loop.
+The decoded type must be unqualified, default-initializable and
+move-constructible. The
+[destination rules](decoder_resource_limits.md#decoder-contract) apply to
+default member initializers. Use the ordinary decoder to supply your own
+destination, allocator, runtime bounds or fixed storage.
 
 ## Custom Option Sets
 

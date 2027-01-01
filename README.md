@@ -33,6 +33,7 @@ int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
     std::vector<std::byte> buffer;
 
+    // The fields travel in declaration order as one array [42, "ready"].
     const message sent{.sequence = 42, .text = "ready"};
     auto encoder = make_encoder(buffer);
     if (!encoder(sent)) return 1;
@@ -47,50 +48,74 @@ int main() {
 }
 ```
 
-The two fields encode as `[42, "ready"]` in declaration order.
-To send [two consecutive items](examples/01_basic_values.cpp), change the
-encoder and decoder calls to pass the fields separately.
+To send [two consecutive items](examples/01_basic_values.cpp), pass the
+fields separately on both sides.
 
 ```cpp
 if (!encoder(sent.sequence, sent.text)) return 1;
 if (!decoder(received.sequence, received.text)) return 1;
 ```
 
-For a single array, pass `wrap_as_array{sent.sequence, sent.text}`.
-To carry the sequence in a [byte string](doc/options.md#groups-and-item-sequences),
-encode it into a `std::vector<std::byte>` and pass that vector to the outer encoder.
+### Arrays and byte strings
+
+An array exposes the fields to a CBOR reader. A [byte string](doc/options.md#groups-and-item-sequences)
+lets a relay forward the encoded payload as one item.
+
+```cpp
+// One array, just like encoding the record above: [42, "ready"]
+std::vector<std::byte> array;
+auto write_array = make_encoder(array);
+if (!write_array(wrap_as_array{sent.sequence, sent.text})) return 1;
+
+// A relay can forward the two items as one byte string without decoding them.
+std::vector<std::byte> payload;
+auto write_fields = make_encoder(payload);
+if (!write_fields(sent.sequence, sent.text)) return 1;
+
+std::vector<std::byte> packet;
+auto write_packet = make_encoder(packet);
+if (!write_packet(payload)) return 1; // h'182a657265616479'
+```
 
 ### Tagged records
 
-To distinguish message types on the same connection, add a tag to `message`.
+To distinguish message types on the same connection, add a tag to the record.
 
 ```cpp
-static constexpr std::uint64_t cbor_tag = 321;
+// 321([42, "ready"])
+struct message {
+    static constexpr std::uint64_t cbor_tag = 321;
+    int sequence{};
+    std::string text;
+};
 ```
 
-The encoded value becomes `321([42, "ready"])`. The decoder checks the tag
-before reading the fields. See [tagged structs](examples/05_tagged_struct.cpp)
+The decoder checks the tag before reading the fields.
+See [tagged structs](examples/05_tagged_struct.cpp)
 and [other ways to supply a tag](#-custom-tag-handling).
 
 ### Message helpers
 
-For one message per buffer, `<cbor_tags/cbor_message.h>` provides
-`encode_to` and `decode_from`.
+For one record per packet, the decoder can check the packet boundary.
 
 ```cpp
-const message sent{.sequence = 42, .text = "ready"};
-std::vector<std::byte> buffer;
-const auto written = encode_to(buffer, sent);
-if (!written) return 1;
+#include <cbor_tags/cbor_message.h>
 
-const auto received = decode_from<message>(buffer);
-if (!received) return 2;
-return received->sequence == sent.sequence && received->text == sent.text ? 0 : 3;
+int main() {
+    const message sent{.sequence = 42, .text = "ready"};
+    std::vector<std::byte> buffer;
+    const auto written = encode_to(buffer, sent);
+    if (!written) return 1;
+
+    // Reject the packet if any bytes follow the message.
+    const auto received = decode_from<message>(buffer);
+    if (!received) return 2;
+    return received->sequence == sent.sequence && received->text == sent.text ? 0 : 3;
+}
 ```
 
-`*written` is the byte count for this call. `decode_from` returns a new
-value and rejects trailing bytes. Use [`decode_prefix`](doc/options.md#message-helpers)
-when another value can follow.
+Encoding returns the number of bytes written by this call. If another
+value can follow, [read the first value and its length](doc/options.md#reading-consecutive-values).
 
 ### Encoding and decoding
 

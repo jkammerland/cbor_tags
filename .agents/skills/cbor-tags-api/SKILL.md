@@ -13,4 +13,7 @@ Write the smallest call using the existing factories. Compare [basic values](../
 - Preserve the ordinary encoder type when counting bytes. Changing its options can silently bypass a custom overload. Check [dispatch and wire bytes](../cbor-tags-wire-review/SKILL.md) before publishing examples.
 - Before adding a new public pattern, show the missing use case and get design agreement. When replacing an API, check extension namespaces, unqualified calls, tests, guides and the installed consumer. Flag any released use and its compatibility cost. Keep a compatibility alias only by explicit agreement.
 
-Start a guide with the working factory example. Put shortcuts after it. Explain what crosses the boundary and which storage must outlive a view.
+Start a guide with the working factory example. Put shortcuts after it.
+Keep calls and type declarations in fenced C++ examples. Use comments to explain
+the use case or storage lifetime and assertions to show what the receiver gets.
+Compile and run the examples you change.

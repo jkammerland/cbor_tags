@@ -57,12 +57,10 @@ cmake -S "$work/checkout" -B "$work/checkout/build" -DCBOR_TAGS_OFFLINE=ON
 cmake --build "$work/checkout/build"
 "$work/checkout/build/cbor_message"
 
-# The helper snippet reuses the quick start's record and replaces the body of main.
+# Use the quick start's record with the helper example's own header and main.
 {
-    echo '#include <cbor_tags/cbor_message.h>'
-    sed '/^int main() {/q' "$work/checkout/main.cpp"
+    sed '/^int main() {/,$d' "$work/checkout/main.cpp"
     readme_example '### Message helpers' cpp
-    echo '}'
 } > "$work/installed/main.cpp"
 cmake --build "$work/installed/build"
 "$work/installed/build/cbor_message"

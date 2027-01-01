@@ -420,10 +420,10 @@ For major type 7, exact alternatives such as `bool`, `nullptr_t`, and
 pointer-null are selected before the `simple` catch-all, regardless of variant
 order.
 
-An ordinary `std::optional` cannot contain a smart pointer directly or through
-an untagged one-member group. Both empty states encode as CBOR `null`.
-A [named-map field](cxx26_named_maps.md#decode-behavior) can distinguish
-a missing key from a present key whose value is an empty pointer.
+An ordinary optional cannot contain a smart pointer directly or through
+an untagged one-member group. Both empty states encode as CBOR null.
+The [address book example](cxx26_named_maps.md#missing-key) uses a named
+map to distinguish an omitted nickname from an explicit request to clear it.
 
 Cycles are rejected. A tag 29 reference may only target a completed tag 28
 entry. The codec does not prewalk the graph and does not roll back after a
