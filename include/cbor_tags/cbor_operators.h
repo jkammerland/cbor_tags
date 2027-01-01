@@ -52,9 +52,9 @@ template <typename Compare> struct cbor_variant_visitor {
                 }();
 
                 if constexpr (std::is_same_v<Compare, std::less<>>) {
-                    return cmp < 0;
+                    return std::is_lt(cmp);
                 } else {
-                    return cmp > 0;
+                    return std::is_gt(cmp);
                 }
 
             } else if constexpr (IsSimple<T>) {

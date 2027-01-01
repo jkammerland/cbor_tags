@@ -61,23 +61,23 @@ expected<std::conditional_t<Exact, T, decoded_prefix<T>>, decode_error> decode_m
 
         offset = dec.byte_offset();
         if (!result.has_value()) {
-            return unexpected<decode_error>{{result.error(), offset}};
+            return unexpected<decode_error>{decode_error{.code = result.error(), .byte_offset = offset}};
         }
 
         // Check the cursor directly. The suffix can contain arbitrary bytes.
         if constexpr (Exact) {
             if (dec.tell() != std::ranges::end(std::as_const(input))) {
-                return unexpected<decode_error>{{status_code::trailing_input, offset}};
+                return unexpected<decode_error>{decode_error{.code = status_code::trailing_input, .byte_offset = offset}};
             }
         } else {
             output->bytes_consumed = offset;
         }
         return output;
     } catch (const std::bad_alloc &) {
-        return unexpected<decode_error>{{status_code::out_of_memory, offset}};
-    } catch (const std::length_error &) { return unexpected<decode_error>{{status_code::out_of_memory, offset}}; } catch (...) {
-        return unexpected<decode_error>{{status_code::error, offset}};
-    }
+        return unexpected<decode_error>{decode_error{.code = status_code::out_of_memory, .byte_offset = offset}};
+    } catch (const std::length_error &) {
+        return unexpected<decode_error>{decode_error{.code = status_code::out_of_memory, .byte_offset = offset}};
+    } catch (...) { return unexpected<decode_error>{decode_error{.code = status_code::error, .byte_offset = offset}}; }
 }
 
 } // namespace detail

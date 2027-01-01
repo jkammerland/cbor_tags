@@ -5,6 +5,8 @@
 
 namespace cbor::tags::codec {
 
+// Codec mixins support intermediate bases as well as direct inheritance by Self.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct unique_ptr : base<Self> {
     using base<Self>::decode;
     using base<Self>::encode;

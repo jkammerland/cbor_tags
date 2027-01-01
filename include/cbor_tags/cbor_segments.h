@@ -148,7 +148,7 @@ class basic_byte_segments {
     using iterator        = const_iterator;
     using const_reference = container_type::const_reference;
 
-    basic_byte_segments() : storage_{}, segments_(storage_.make_container()) {}
+    basic_byte_segments() : segments_(storage_.make_container()) {}
     explicit basic_byte_segments(storage_type storage) : storage_(std::move(storage)), segments_(storage_.make_container()) {}
 
     void reserve_segments(std::size_t count) {

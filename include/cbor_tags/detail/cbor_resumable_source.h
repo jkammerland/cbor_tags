@@ -380,7 +380,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
             if constexpr (std::same_as<inner_bookmark, indexed_bookmark>)
                 return left.outer_ == right.outer_ && left.inner_.offset == right.inner_.offset;
             else
-                return left.outer_ == right.outer_ && *left.inner_.current == *right.inner_.current;
+                return left.outer_ == right.outer_ && left.inner_.current == right.inner_.current;
         }
 
         // Begin-derived cursors always know their offset. For unsized chunks a
@@ -433,6 +433,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
             if constexpr (indexed) {
                 return outer_ == 0;
             } else {
+                assert(outer_.has_value());
                 return *outer_ == std::ranges::begin(*source_->storage_);
             }
         }
@@ -440,8 +441,10 @@ template <ResumableChunkStorage Storage> class chunk_source {
         void previous_chunk() {
             if constexpr (indexed)
                 --outer_;
-            else
+            else {
+                assert(outer_.has_value());
                 --*outer_;
+            }
         }
 
         void set_last_chunk() {
@@ -458,6 +461,7 @@ template <ResumableChunkStorage Storage> class chunk_source {
         void observe_boundary(inner_iterator boundary) const
             requires(!indexed_byte)
         {
+            assert(inner_.current.has_value());
             inner_.exhausted = *inner_.current == boundary;
             if constexpr (!sized) {
                 if (inner_.exhausted)

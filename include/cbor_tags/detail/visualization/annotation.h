@@ -24,7 +24,7 @@
 
 namespace cbor::tags::detail {
 
-template <typename Iterator> void format_bytes(auto &output_buffer, Iterator begin, Iterator end, AnnotationOptions options = {}) {
+template <typename Iterator> void format_bytes(auto &output_buffer, Iterator begin, const Iterator &end, AnnotationOptions options = {}) {
     if (begin == end) {
         return;
     }

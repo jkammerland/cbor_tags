@@ -2630,7 +2630,7 @@ struct decoder : public Decoders<decoder<InputBuffer, Options, Decoders...>>... 
     }
 
     template <typename RawView, typename Iterator>
-    constexpr void assign_encoded_view(RawView &value, Iterator start, Iterator cursor, size_type size) const {
+    constexpr void assign_encoded_view(RawView &value, const Iterator &start, const Iterator &cursor, size_type size) const {
         using raw_view_type       = std::remove_cvref_t<RawView>;
         using raw_range_type      = typename raw_view_type::range_type;
         using raw_byte_view_type  = typename raw_view_type::byte_view_type;

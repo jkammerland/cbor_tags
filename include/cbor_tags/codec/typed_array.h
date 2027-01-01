@@ -28,8 +28,10 @@
 #include <vector>
 
 namespace cbor::tags::codec {
+// Codec mixins support intermediate bases as well as direct inheritance by Self.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct typed_array;
-}
+} // namespace cbor::tags::codec
 
 namespace cbor::tags::rfc8746 {
 
@@ -937,7 +939,7 @@ template <typename Self> struct typed_array : base<Self> {
         if (status != status_code::success) {
             return status;
         }
-        status = rfc8746::detail::bounded_typed_array_payload_size_status<value_type, byte_order>(byte_count, min, max);
+        status = rfc8746::detail::bounded_typed_array_payload_size_status<value_type, byte_order>(byte_count, {.min = min, .max = max});
         if (status != status_code::success) {
             return status;
         }
@@ -1002,7 +1004,7 @@ template <typename Self> struct typed_array : base<Self> {
         if (status != status_code::success) {
             return status;
         }
-        status = rfc8746::detail::bounded_typed_array_payload_size_status<Value, ByteOrder>(payload_size_u64, min, max);
+        status = rfc8746::detail::bounded_typed_array_payload_size_status<Value, ByteOrder>(payload_size_u64, {.min = min, .max = max});
         if (status != status_code::success) {
             return status;
         }

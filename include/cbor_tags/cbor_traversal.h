@@ -258,7 +258,7 @@ template <typename Decoder, typename Visitor> class item_walker {
 
     status_code walk() { return read_item(0U); }
 
-    status_code walk_decoded(const catch_all_variant &value, source_range source) { return start_item(value, 0U, source); }
+    status_code walk_decoded(const catch_all_variant &value, const source_range &source) { return start_item(value, 0U, source); }
 };
 
 template <typename Decoder, typename Visitor>

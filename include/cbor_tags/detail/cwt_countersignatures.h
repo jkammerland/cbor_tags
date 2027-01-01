@@ -6,6 +6,8 @@
 
 namespace cbor::tags::cwt::detail {
 
+// Codec mixins support intermediate bases as well as direct inheritance by Self.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct countersignature_codec {
 
     template <typename Signature, bool Legacy> void encode(const countersignature_collection<Signature, Legacy> &value) {

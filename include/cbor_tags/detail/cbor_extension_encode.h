@@ -26,12 +26,6 @@ template <typename Encoder> constexpr void encode_extension_bstr_header(Encoder 
     append_cbor_major_argument(enc.appender_, enc.data_, size, cbor_bstr_major_byte);
 }
 
-template <typename Encoder>
-constexpr void encode_extension_tagged_bstr_header(Encoder &enc, std::uint64_t tag, std::uint64_t payload_size) {
-    encode_extension_tag_header(enc, tag);
-    encode_extension_bstr_header(enc, payload_size);
-}
-
 template <typename Encoder, typename R>
 concept ExtensionAppenderAcceptsSpanProvider =
     ByteSpanProvider<R> && requires(Encoder &enc, R &bytes) { enc.appender_.append_owned(enc.data_, bytes.span()); };

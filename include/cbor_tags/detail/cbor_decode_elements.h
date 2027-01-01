@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cbor_tags/cbor.h"
 #include "cbor_tags/cbor_detail.h"
 
 #include <cstdint>
@@ -154,6 +155,11 @@ constexpr status_code decode_map_elements(Decoder &decoder, Container &value, Ap
             completed();
         }
 
+        // Resuming after a key requires its pending entry, even when the value arrived in a later chunk.
+        if (!entry)
+            return status_code::error;
+        auto &current = *entry;
+
         const auto status = [&] {
             if constexpr (Indefinite) {
                 major_type major{};
@@ -163,14 +169,14 @@ constexpr status_code decode_map_elements(Decoder &decoder, Container &value, Ap
                     return header_status;
                 if (major == major_type::Simple && info == std::byte{31})
                     return status_code::malformed_structure;
-                return decoder.decode_after_header(entry->second, major, info);
+                return decoder.decode_after_header(current.second, major, info);
             } else
-                return decoder.decode(entry->second);
+                return decoder.decode(current.second);
         }();
         if (status != status_code::success)
             return status;
 
-        append(value, std::move(*entry));
+        append(value, std::move(current));
         entry.reset();
         key_complete = false;
         if constexpr (!Indefinite || CheckBounds)

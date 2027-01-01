@@ -74,23 +74,23 @@ template <CborInputBuffer Buffer> class tag_match {
     using payload_view     = bstr_view<payload_subrange>;
 
     constexpr tag_match() = default;
-    constexpr tag_match(std::uint64_t tag, iterator payload_begin, iterator payload_end)
-        : tag_(tag), payload_begin_(payload_begin), payload_end_(payload_end) {}
+    constexpr tag_match(std::uint64_t tag, const iterator &payload_begin, const iterator &payload_end)
+        : tag_(tag), payload_(payload_begin, payload_end) {}
 
     [[nodiscard]] constexpr std::uint64_t tag() const noexcept { return tag_; }
     [[nodiscard]] constexpr payload_view  payload_range() const {
-        return payload_view{payload_subrange{payload_iterator{payload_begin_}, payload_iterator{payload_end_}}};
+        return payload_view{payload_subrange{payload_iterator{payload_.begin()}, payload_iterator{payload_.end()}}};
     }
 
     [[nodiscard]] auto payload_span() const
         requires std::ranges::contiguous_range<const buffer_type>
     {
-        const auto size = static_cast<std::size_t>(std::ranges::distance(payload_begin_, payload_end_));
-        return std::span<const std::byte>{reinterpret_cast<const std::byte *>(std::to_address(payload_begin_)), size};
+        const auto size = static_cast<std::size_t>(std::ranges::distance(payload_));
+        return std::span<const std::byte>{reinterpret_cast<const std::byte *>(std::to_address(payload_.begin())), size};
     }
 
     template <template <typename> typename... Extensions> [[nodiscard]] auto make_decoder() const {
-        return tag_payload_decoder<buffer_type, Extensions...>{subrange{payload_begin_, payload_end_}};
+        return tag_payload_decoder<buffer_type, Extensions...>{payload_};
     }
 
     template <template <typename> typename... Extensions, typename T> [[nodiscard]] auto decode(T &value) const {
@@ -100,8 +100,7 @@ template <CborInputBuffer Buffer> class tag_match {
 
   private:
     std::uint64_t tag_{};
-    iterator      payload_begin_{};
-    iterator      payload_end_{};
+    subrange      payload_{};
 };
 
 template <CborInputBuffer Buffer, typename Predicate> class tag_view : public std::ranges::view_interface<tag_view<Buffer, Predicate>> {

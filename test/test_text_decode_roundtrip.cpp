@@ -29,9 +29,10 @@ TEST_SUITE("roundtrip/text_decode") {
 
         std::string decoded{"previous contents"};
         decoded.reserve(std::max(first.size(), appended.size()));
-        const auto   retained_capacity = decoded.capacity();
-        const auto  *retained_data     = decoded.data();
-        auto         dec               = make_decoder(buffer);
+        const auto retained_capacity = decoded.capacity();
+        // Capture the address while the pointer is valid. clear() can invalidate iterators and pointers.
+        const auto   retained_address = reinterpret_cast<std::uintptr_t>(decoded.data());
+        auto         dec              = make_decoder(buffer);
         std::uint8_t decoded_sentinel{};
 
         const auto decode_without_allocation = [&](auto &value) {
@@ -44,33 +45,33 @@ TEST_SUITE("roundtrip/text_decode") {
         REQUIRE_MESSAGE(result, status_message(result ? status_code::success : result.error()));
         CHECK_EQ(decoded, first);
         CHECK_EQ(decoded.capacity(), retained_capacity);
-        CHECK(static_cast<const void *>(decoded.data()) == static_cast<const void *>(retained_data));
+        CHECK(reinterpret_cast<std::uintptr_t>(decoded.data()) == retained_address);
 
         decoded.clear();
         result = decode_without_allocation(decoded);
         REQUIRE_MESSAGE(result, status_message(result ? status_code::success : result.error()));
         CHECK_EQ(decoded, empty);
         CHECK_EQ(decoded.capacity(), retained_capacity);
-        CHECK(static_cast<const void *>(decoded.data()) == static_cast<const void *>(retained_data));
+        CHECK(reinterpret_cast<std::uintptr_t>(decoded.data()) == retained_address);
 
         result = decode_without_allocation(decoded);
         REQUIRE_MESSAGE(result, status_message(result ? status_code::success : result.error()));
         CHECK_EQ(decoded, next);
         CHECK_EQ(decoded.capacity(), retained_capacity);
-        CHECK(static_cast<const void *>(decoded.data()) == static_cast<const void *>(retained_data));
+        CHECK(reinterpret_cast<std::uintptr_t>(decoded.data()) == retained_address);
 
         result = decode_without_allocation(decoded);
         REQUIRE_MESSAGE(result, status_message(result ? status_code::success : result.error()));
         CHECK_EQ(decoded, appended);
         CHECK_EQ(decoded.capacity(), retained_capacity);
-        CHECK(static_cast<const void *>(decoded.data()) == static_cast<const void *>(retained_data));
+        CHECK(reinterpret_cast<std::uintptr_t>(decoded.data()) == retained_address);
 
         result = decode_without_allocation(decoded_sentinel);
         REQUIRE_MESSAGE(result, status_message(result ? status_code::success : result.error()));
         CHECK_EQ(decoded_sentinel, sentinel);
         CHECK_EQ(decoded, appended);
         CHECK_EQ(decoded.capacity(), retained_capacity);
-        CHECK(static_cast<const void *>(decoded.data()) == static_cast<const void *>(retained_data));
+        CHECK(reinterpret_cast<std::uintptr_t>(decoded.data()) == retained_address);
         CHECK(dec.tell() == std::ranges::end(buffer));
     }
 

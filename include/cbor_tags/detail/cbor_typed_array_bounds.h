@@ -62,8 +62,14 @@ template <typename T, typed_array_byte_order ByteOrder> [[nodiscard]] constexpr 
     return static_cast<std::uint64_t>(sizeof(bit_type));
 }
 
+struct element_count_bounds {
+    std::size_t min;
+    std::size_t max;
+};
+
 template <typename T, typed_array_byte_order ByteOrder>
-[[nodiscard]] constexpr status_code bounded_typed_array_payload_size_status(std::uint64_t payload_size, std::size_t min, std::size_t max) {
+[[nodiscard]] constexpr status_code bounded_typed_array_payload_size_status(std::uint64_t payload_size, element_count_bounds bounds) {
+    const auto [min, max]       = bounds;
     constexpr auto element_size = typed_array_element_byte_size<T, ByteOrder>();
     constexpr auto max_elements = std::numeric_limits<std::uint64_t>::max() / element_size;
     if (std::cmp_greater(min, max_elements)) {
