@@ -747,7 +747,7 @@ TEST_SUITE("resumable/source") {
         std::vector<std::byte>          wire;
         REQUIRE(ct::make_encoder(wire)(expected));
         std::list<std::byte> bytes(wire.begin(), wire.end());
-        const auto           middle = std::next(bytes.begin(), wire.size() / 2);
+        const auto           middle = std::next(bytes.begin(), std::ssize(bytes) / 2);
         std::size_t          increments{};
         unsized_storage      storage;
         auto                 source = ct::make_input_source(storage);

@@ -34,7 +34,7 @@ using namespace cbor::tags::custom_1;
 
 namespace {
 
-enum class compact_enum : std::uint16_t { one = 0x0102 };
+enum class compact_enum : std::uint16_t { unset = 0, one = 0x0102 };
 
 struct compact_payload {
     std::uint16_t                                   a{};

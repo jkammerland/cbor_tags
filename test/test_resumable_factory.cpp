@@ -168,8 +168,10 @@ TEST_SUITE("roundtrip/resumable_factory") {
         chunks.emplace_back(second);
         REQUIRE(operation.resume() == resume_state::done);
         REQUIRE(operation.result());
+        REQUIRE(operation.committed_bytes() <= first.size() + second.size());
         auto        joined   = std::views::join(chunks);
-        auto        produced = std::ranges::subrange(joined.begin(), std::ranges::next(joined.begin(), operation.committed_bytes()));
+        const auto  count    = static_cast<std::ranges::range_difference_t<decltype(joined)>>(operation.committed_bytes());
+        auto        produced = std::ranges::subrange(joined.begin(), std::ranges::next(joined.begin(), count));
         std::string actual;
         auto        decoder = make_decoder(produced);
         REQUIRE(decoder(actual));

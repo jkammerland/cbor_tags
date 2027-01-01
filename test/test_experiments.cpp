@@ -48,7 +48,6 @@
 
 using namespace cbor::tags;
 
-std::string some_data = "Hello world!";
 // COMPILER BUG IF YOU RENAME TO "A". Overlaps with another struct A in another TU.
 // Should be a redefinition error, not a segfault in runtime because of wrong type used for deserialization.
 // The definitions belong to seperate TUs as well...Only happens in debug, not release mode for some reason too.
@@ -298,6 +297,7 @@ TEST_CASE("Assign string_view to string?") {
 
         std::string s2(s);
         CHECK_EQ(s, "Hello world!");
+        CHECK_EQ(s2, "Hello world!");
     }
     {
         std::array<std::byte, 5>            arr;

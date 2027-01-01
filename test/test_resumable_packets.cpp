@@ -60,8 +60,9 @@ TEST_SUITE("roundtrip/resumable_packets") {
         while (supplied != wire.size()) {
             // Empty descriptors and independently allocated owners force descriptor growth.
             input.emplace_back();
-            const auto count = std::min(std::size_t{1} + owners.size() % 7, wire.size() - supplied);
-            owners.push_back(std::make_unique<std::vector<std::byte>>(wire.begin() + supplied, wire.begin() + supplied + count));
+            const auto count  = std::min(std::size_t{1} + owners.size() % 7, wire.size() - supplied);
+            const auto packet = std::span{wire}.subspan(supplied, count);
+            owners.push_back(std::make_unique<std::vector<std::byte>>(packet.begin(), packet.end()));
             input.emplace_back(*owners.back());
             supplied += count;
             const auto state = operation.resume();
@@ -111,8 +112,9 @@ TEST_SUITE("roundtrip/resumable_packets") {
         std::vector<std::byte> produced;
         auto                   remaining = operation.committed_bytes();
         for (const auto chunk : output) {
-            const auto count = std::min(remaining, chunk.size());
-            produced.insert(produced.end(), chunk.begin(), chunk.begin() + count);
+            const auto count     = std::min(remaining, chunk.size());
+            const auto committed = chunk.first(count);
+            produced.insert(produced.end(), committed.begin(), committed.end());
             remaining -= count;
         }
         REQUIRE(remaining == 0);

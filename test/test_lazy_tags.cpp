@@ -633,7 +633,7 @@ TEST_CASE("lazy tag scanner uses no heap allocation while scanning") {
 
 TEST_CASE("lazy tag scanner decodes nested aggregate payloads after no-allocation scanning") {
     lazy_tag_payload       payload{.leaf = {.id = 7, .name = "alpha"}, .values = {1, 2, 3, 4}, .lookup = {{"x", 10}, {"y", 20}}};
-    std::vector<std::byte> unrelated(16 * 1024, std::byte{0xAB});
+    std::vector<std::byte> unrelated(std::size_t{16} * 1024, std::byte{0xAB});
     using payload_tag = tagged_object<static_tag<901>, lazy_tag_payload>;
     std::map<int, payload_tag> nested{{5, make_tag_pair(static_tag<901>{}, payload)}};
 

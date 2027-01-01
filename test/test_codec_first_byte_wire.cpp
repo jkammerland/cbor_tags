@@ -75,7 +75,7 @@ struct tagged_text {
 
 // An encoder writes an enum as the number it is made of, through the codecs
 // for that number. Reading one has to go through them as well
-enum class level : std::uint32_t { low = 1007, high = 2000 };
+enum class level : std::uint32_t { unset = 0, low = 1007, high = 2000 };
 
 // These have no reflected payload; only their codec supplies a complete item.
 struct marker {

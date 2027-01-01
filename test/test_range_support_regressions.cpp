@@ -247,21 +247,16 @@ TEST_CASE("explicit array range wrappers encode proxy reference ranges") {
 
 TEST_CASE("explicit map range wrappers keep proxy pair components strict") {
     std::vector<bool> flags{true, false};
-    auto              proxy_pairs = flags | std::views::transform([](auto bit) { return std::pair{1, bit}; });
+    using proxy_pairs = decltype(flags | std::views::transform([](auto bit) { return std::pair{1, bit}; }));
 
-    CHECK_FALSE(CanMakeMapRange<decltype(proxy_pairs) &>);
+    CHECK_FALSE(CanMakeMapRange<proxy_pairs &>);
 }
 
 TEST_CASE("explicit const nested wrappers reject non-const-iterable views early") {
-    std::vector<int> values{1, 2};
-
-    auto mutable_filtered = values | std::views::filter([](int) { return true; });
-    auto mutable_nested   = std::array{as_array_range(mutable_filtered)};
-    static_assert(CanMakeArrayRange<decltype(mutable_nested) &>);
-
-    auto       filtered = values | std::views::filter([](int) { return true; });
-    const auto nested   = std::array{as_array_range(filtered)};
-    static_assert(!CanMakeArrayRange<decltype(nested) &>);
+    using filtered = decltype(std::declval<std::vector<int> &>() | std::views::filter([](int) { return true; }));
+    using nested   = decltype(std::array{as_array_range(std::declval<filtered &>())});
+    static_assert(CanMakeArrayRange<nested &>);
+    static_assert(!CanMakeArrayRange<const nested &>);
 }
 
 TEST_CASE("byte string range wrappers reject zero chunk size for sized and unsized ranges") {

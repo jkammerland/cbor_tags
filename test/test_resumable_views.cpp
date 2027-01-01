@@ -25,7 +25,7 @@ namespace raw_view_test {
 struct count_read {
     std::size_t &reads;
 
-    const std::byte &operator()(const std::byte &byte) const {
+    const std::byte &operator()(std::byte &byte) const {
         ++reads;
         return byte;
     }

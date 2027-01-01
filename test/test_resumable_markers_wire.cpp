@@ -329,17 +329,21 @@ template <typename Self, typename Argument> struct resumable_retry_traits<static
 namespace {
 using marker_test::explicit_tokens;
 
+template <typename T> struct marker_setup {
+    T initial{};
+};
+
 template <typename T, template <typename> typename Codec = explicit_tokens>
-void check_marker_splits(std::string_view hex, const T &expected, T initial = {}) {
+void check_marker_splits(std::string_view hex, const T &expected, const marker_setup<T> &setup = {}) {
     const auto wire     = to_bytes(hex);
-    auto       ordinary = initial;
+    auto       ordinary = setup.initial;
     REQUIRE(ct::make_decoder<Codec>(wire)(ordinary));
     CHECK(ordinary == expected);
 
     for (std::size_t split = 0; split <= wire.size(); ++split) {
         CAPTURE(hex);
         CAPTURE(split);
-        auto                                  actual = initial;
+        auto                                  actual = setup.initial;
         std::list<std::span<const std::byte>> input{std::span{wire}.first(split)};
         auto                                  decoder   = ct::make_resumable_decoder<Codec>(input);
         auto                                  operation = decoder(actual);
@@ -388,7 +392,7 @@ void check_tag_mismatch(std::string_view hex, ct::status_code expected) {
 
 TEST_SUITE("cbor_wire/resumable") {
     TEST_CASE("an absent optional consumes null without decoding an explicit nullptr") {
-        check_marker_splits<std::optional<int>>("f6", std::nullopt, 42);
+        check_marker_splits<std::optional<int>>("f6", std::nullopt, {.initial = 42});
         check_marker_splits<std::nullptr_t>("f7", nullptr);
     }
 
@@ -447,7 +451,7 @@ TEST_SUITE("cbor_wire/resumable") {
 
     TEST_CASE("variant lookahead does not decode an explicit tag header") {
         using choice = std::variant<marker_test::reading, int>;
-        check_marker_splits<choice>("d86407", marker_test::reading{7}, 42);
+        check_marker_splits<choice>("d86407", marker_test::reading{7}, {.initial = 42});
     }
 
     TEST_CASE("tagged tuples and records after a header compare the tag number directly") {
@@ -455,20 +459,20 @@ TEST_SUITE("cbor_wire/resumable") {
         using dynamic_tuple = std::tuple<ct::dynamic_tag<std::uint64_t>, int>;
 
         check_marker_splits<std::tuple<ct::static_tag<100>, int>, non_retrying_tokens>("d86407", {ct::static_tag<100>{}, 7});
-        check_marker_splits<dynamic_tuple>("d86407", {{100}, 7}, {{100}, 0});
+        check_marker_splits<dynamic_tuple>("d86407", {{100}, 7}, {.initial = {{100}, 0}});
 
         check_marker_splits<std::optional<reading>>("d86407", reading{7});
         check_marker_splits<std::optional<tagged_field>>("d86407", tagged_field{{}, 7});
-        check_marker_splits<std::variant<tagged_field, int>>("d86407", tagged_field{{}, 7}, 42);
-        check_marker_splits<std::variant<hooked_reading, int>>("d86407", hooked_reading{{}, 7}, 42);
+        check_marker_splits<std::variant<tagged_field, int>>("d86407", tagged_field{{}, 7}, {.initial = 42});
+        check_marker_splits<std::variant<hooked_reading, int>>("d86407", hooked_reading{{}, 7}, {.initial = 42});
     }
 
     TEST_CASE("a variant passes the tag through an optional to a record with its own hook") {
         using record = marker_test::hooked_reading;
         using choice = std::variant<std::optional<record>, int>;
 
-        check_marker_splits<choice>("d86407", std::optional{record{{}, 7}}, 42);
-        check_marker_splits<choice>("f6", std::optional<record>{}, 42);
+        check_marker_splits<choice>("d86407", std::optional{record{{}, 7}}, {.initial = 42});
+        check_marker_splits<choice>("f6", std::optional<record>{}, {.initial = 42});
     }
 
     TEST_CASE("direct records dispatch inline tags as temporaries and tag fields as lvalues") {
@@ -493,8 +497,8 @@ TEST_SUITE("cbor_wire/resumable") {
         using tag    = ct::static_tag<100>;
         using choice = std::variant<tag, int>;
 
-        check_marker_splits<choice, marker_test::reject_tag_header>("d864", tag{}, 42);
-        check_marker_splits<choice, marker_test::lvalue_tag>("d865", tag{}, 42);
+        check_marker_splits<choice, marker_test::reject_tag_header>("d864", tag{}, {.initial = 42});
+        check_marker_splits<choice, marker_test::lvalue_tag>("d865", tag{}, {.initial = 42});
         check_tag_mismatch<choice, marker_test::lvalue_tag>("d864", ct::status_code::no_match_in_variant_on_buffer);
     }
 
@@ -526,17 +530,17 @@ TEST_SUITE("cbor_wire/resumable") {
     TEST_CASE("a direct codec takes priority over automatic class tagging inside wrappers") {
         using record = marker_test::class_record;
         using choice = std::variant<record, int>;
-        check_marker_splits<choice, marker_test::direct_record>("d86407", record{17}, 42);
+        check_marker_splits<choice, marker_test::direct_record>("d86407", record{17}, {.initial = 42});
         check_marker_splits<std::optional<record>, marker_test::direct_record>("d86407", record{17});
     }
 
     TEST_CASE("a tagged alternative without a number overload reaches its header codec") {
         using record = marker_test::header_record;
         using choice = std::variant<record, int>;
-        check_marker_splits<choice, marker_test::record_header_codec>("d86507", record{7}, 42);
+        check_marker_splits<choice, marker_test::record_header_codec>("d86507", record{7}, {.initial = 42});
 
         using wrapped = std::variant<std::optional<record>, int>;
-        check_marker_splits<wrapped, marker_test::record_header_codec>("d86507", std::optional{record{7}}, 42);
+        check_marker_splits<wrapped, marker_test::record_header_codec>("d86507", std::optional{record{7}}, {.initial = 42});
     }
 
     TEST_CASE("a variant lets a mixin hook choose and decline remapped tags") {
@@ -556,8 +560,8 @@ TEST_SUITE("cbor_wire/resumable") {
         REQUIRE(ct::make_encoder<remapped_reading>(ordinary)(sent));
         CHECK(ordinary == bytes);
 
-        check_marker_splits<choice, remapped_reading>("d86507", sent, 42);
-        check_marker_splits<choice, remapped_reading>("d866", other{}, 42);
+        check_marker_splits<choice, remapped_reading>("d86507", sent, {.initial = 42});
+        check_marker_splits<choice, remapped_reading>("d866", other{}, {.initial = 42});
         check_tag_mismatch<choice, remapped_reading>("d864", ct::status_code::no_match_in_variant_on_buffer);
 
         using nested = std::variant<nested_reading, other>;

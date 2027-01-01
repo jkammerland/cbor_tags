@@ -134,8 +134,14 @@ template <std::size_t Capacity, bool Windows> struct ring_run {
     std::size_t            resumes{};
     bool                   committed_what_it_saw = true;
 
-    expected<std::size_t, status_code> run(const std::vector<std::byte> &wire, std::size_t payload_start, std::size_t feed,
-                                           std::size_t cancel_at = std::numeric_limits<std::size_t>::max()) {
+    struct settings {
+        std::size_t payload_start;
+        std::size_t feed;
+        std::size_t cancel_at = std::numeric_limits<std::size_t>::max();
+    };
+
+    expected<std::size_t, status_code> run(const std::vector<std::byte> &wire, settings options) {
+        const auto [payload_start, feed, cancel_at] = options;
         resumable_test::ring_source<false, Capacity, Windows> ring;
         const auto                                            origin = ring.committed_position().offset();
         // A sink drains the ring as it goes, so a full ring never means a stall
@@ -316,7 +322,7 @@ TEST_SUITE("roundtrip/sinks") {
             for (const std::size_t feed : {1U, 5U, 9U}) {
                 CAPTURE(feed);
                 ring_run<9, true> ring;
-                const auto        result = ring.run(wire, head, feed);
+                const auto        result = ring.run(wire, {.payload_start = head, .feed = feed});
                 REQUIRE(result);
                 CHECK(*result == wire.size());
                 CHECK(ring.seen == blob);
@@ -328,7 +334,7 @@ TEST_SUITE("roundtrip/sinks") {
 
         SUBCASE("without windows the bytes come in copies") {
             ring_run<16, false> ring;
-            const auto          result = ring.run(wire, head, 16);
+            const auto          result = ring.run(wire, {.payload_start = head, .feed = 16});
             REQUIRE(result);
             CHECK(ring.seen == blob);
             CHECK(ring.borrowed == 0);
@@ -338,7 +344,7 @@ TEST_SUITE("roundtrip/sinks") {
 
         SUBCASE("a ring as small as the string head is enough") {
             ring_run<3, true> ring;
-            const auto        result = ring.run(wire, head, 3);
+            const auto        result = ring.run(wire, {.payload_start = head, .feed = 3});
             REQUIRE(result);
             CHECK(ring.seen == blob);
         }
@@ -350,7 +356,7 @@ TEST_SUITE("roundtrip/sinks") {
         REQUIRE(make_encoder(wire)(blob));
 
         ring_run<9, true> ring;
-        const auto        result = ring.run(wire, wire.size() - blob.size(), 4, 50);
+        const auto        result = ring.run(wire, {.payload_start = wire.size() - blob.size(), .feed = 4, .cancel_at = 50});
         REQUIRE_FALSE(result);
         CHECK(result.error() == status_code::cancelled);
         CHECK_FALSE(ring.seen.empty());

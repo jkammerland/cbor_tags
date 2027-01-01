@@ -351,7 +351,7 @@ TEST_SUITE("roundtrip/resumable") {
         std::vector<std::byte>   wire;
         REQUIRE(make_encoder(wire)(as_indefinite{expected}));
         std::list<std::byte> bytes(wire.begin(), wire.end());
-        const auto           middle = std::next(bytes.begin(), wire.size() / 2);
+        const auto           middle = std::next(bytes.begin(), std::ssize(bytes) / 2);
         using chunk                 = std::ranges::subrange<std::list<std::byte>::iterator>;
         static_assert(!std::ranges::sized_range<chunk>);
         std::list<chunk>   storage;
@@ -408,7 +408,7 @@ TEST_SUITE("roundtrip/resumable") {
         std::vector<std::byte>          wire;
         REQUIRE(make_encoder(wire)(as_indefinite{expected}));
         std::list<std::byte> bytes(wire.begin(), wire.end());
-        const auto           middle = std::next(bytes.begin(), wire.size() / 2);
+        const auto           middle = std::next(bytes.begin(), std::ssize(bytes) / 2);
         using chunk                 = std::ranges::subrange<std::list<std::byte>::iterator>;
         static_assert(!std::ranges::sized_range<chunk>);
         std::list<chunk>          storage;

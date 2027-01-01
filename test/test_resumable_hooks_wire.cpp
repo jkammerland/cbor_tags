@@ -419,6 +419,7 @@ TEST_SUITE("cbor_wire/resumable") {
         int        number = 3;
         const auto kept   = wrap_as_array{number, std::string{"ab"}, 5};
         number            = 4;
+        CHECK(std::get<0>(kept.values_) == number);
         CHECK(written(kept) == "830462616205");
 
         std::vector<std::byte> output;

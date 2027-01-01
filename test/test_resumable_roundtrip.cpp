@@ -810,7 +810,7 @@ TEST_SUITE("roundtrip/resumable") {
         const std::array<std::int64_t, 5> expected{1, -24, 256, -65537, std::numeric_limits<std::int64_t>::min()};
         const auto                        reference = ordinary_bytes(expected);
         std::list<std::byte>              bytes(reference.size());
-        const auto                        middle = std::next(bytes.begin(), reference.size() / 2);
+        const auto                        middle = std::next(bytes.begin(), std::ssize(bytes) / 2);
         using chunk                              = std::ranges::subrange<std::list<std::byte>::iterator>;
         std::array chunks{chunk{bytes.begin(), middle}, chunk{middle, bytes.end()}};
         static_assert(!std::ranges::contiguous_range<chunk>);

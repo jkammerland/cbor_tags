@@ -98,10 +98,16 @@ class throwing_commit_source {
 
 static_assert(ResumableInputSource<throwing_commit_source>);
 
+struct validation_run {
+    std::size_t cut;
+    std::size_t count;
+    std::size_t failing_commit;
+};
+
 // Validates bytes that arrive in two parts and returns how many commits that
 // took. failing_commit picks the commit() call that throws.
-std::size_t check_validation_with_failing_commit(std::span<const std::byte> bytes, std::size_t cut, std::size_t count,
-                                                 std::size_t failing_commit) {
+std::size_t check_validation_with_failing_commit(std::span<const std::byte> bytes, validation_run run) {
+    const auto [cut, count, failing_commit] = run;
     validation_chunks      chunks;
     throwing_commit_source source(chunks);
     source.failing_commit = failing_commit;
@@ -603,13 +609,13 @@ TEST_SUITE("cbor_wire/resumable") {
                 CAPTURE(bytes.size());
                 CAPTURE(count);
                 CAPTURE(cut);
-                const auto commits = check_validation_with_failing_commit(bytes, cut, count, never);
+                const auto commits = check_validation_with_failing_commit(bytes, {.cut = cut, .count = count, .failing_commit = never});
                 REQUIRE(commits > 0);
 
                 // Every commit of the clean run gets its turn to throw
                 for (std::size_t failing_commit = 0; failing_commit != commits; ++failing_commit) {
                     CAPTURE(failing_commit);
-                    check_validation_with_failing_commit(bytes, cut, count, failing_commit);
+                    check_validation_with_failing_commit(bytes, {.cut = cut, .count = count, .failing_commit = failing_commit});
                 }
             }
         }

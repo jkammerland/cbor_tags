@@ -101,12 +101,15 @@ class throwing_position_input {
         std::size_t                   absolute{};
 
         position_type() = default;
-        position_type(const std::vector<std::byte> &storage, const bool &armed, std::size_t offset)
-            : bytes(&storage), throw_assignment(&armed), absolute(offset) {}
+        position_type(const throwing_position_input &input, std::size_t offset)
+            : bytes(&input.storage_), throw_assignment(&input.throw_assignment), absolute(offset) {}
         position_type(const position_type &) = default;
         position_type &operator=(const position_type &other) {
             if (other.throw_assignment && *other.throw_assignment)
                 throw std::runtime_error("position assignment is armed");
+            if (this == &other)
+                return *this;
+
             bytes            = other.bytes;
             throw_assignment = other.throw_assignment;
             absolute         = other.absolute;
@@ -138,9 +141,9 @@ class throwing_position_input {
 
     explicit throwing_position_input(std::vector<std::byte> &storage) : storage_(storage) {}
 
-    position_type begin() const { return {storage_, throw_assignment, 0}; }
-    position_type end() const { return {storage_, throw_assignment, storage_.size()}; }
-    position_type committed_position() const noexcept { return {storage_, throw_assignment, committed_}; }
+    position_type begin() const { return {*this, 0}; }
+    position_type end() const { return {*this, storage_.size()}; }
+    position_type committed_position() const noexcept { return {*this, committed_}; }
     void          commit(position_type position) { committed_ = position.offset(); }
     auto          remaining(position_type position) const { return std::ranges::subrange(position, end()); }
     void          refresh() {}

@@ -111,7 +111,10 @@ TEST_CASE("status messages cover every declared status code") {
     for (auto status : statuses) {
         CHECK_NE(status_message(status), "Unknown CBOR status code"sv);
     }
-    CHECK_EQ(status_message(static_cast<status_code>(255)), "Unknown CBOR status code"sv);
+    // Exercise the fallback with an unassigned value of the fixed-width enum.
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    constexpr auto unknown = status_code{255};
+    CHECK_EQ(status_message(unknown), "Unknown CBOR status code"sv);
 }
 
 TEST_CASE("status messages distinguish a missing tag from a different tag number") {
