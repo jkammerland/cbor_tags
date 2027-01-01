@@ -1,3 +1,5 @@
+#include "counted_input.h"
+
 #include <array>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/cbor_resumable.h>
@@ -581,7 +583,7 @@ TEST_SUITE("cbor_wire/resumable_bulk") {
 
     TEST_CASE("known short structural arguments leave node payload bytes unvisited") {
         node_read_counts   counts;
-        counted_node_chunk input{{std::byte{0x5b}}, &counts};
+        counted_node_chunk input{.bytes = {std::byte{0x5b}}, .counts = &counts};
         input.bytes.insert(input.bytes.end(), 7, std::byte{});
         remaining_only_input<counted_node_chunk> source{input};
         static_assert(!std::ranges::sized_range<const decltype(source)>);
@@ -605,25 +607,23 @@ TEST_SUITE("cbor_wire/resumable_bulk") {
     }
 
     TEST_CASE("known short structural arguments do not visit bulk payload positions") {
-        struct counted_source : remaining_only_input<std::vector<std::byte>> {
-            using remaining_only_input::remaining_only_input;
-            mutable std::array<std::size_t, 9> queries{};
-
-            std::size_t remaining_size(iterator from) const {
-                ++queries[from.offset()];
-                return remaining_only_input::remaining_size(from);
-            }
-        };
         std::vector<std::byte> bytes(8);
         bytes.front() = std::byte{0x5b};
-        counted_source source{bytes};
+
+        remaining_only_input<std::vector<std::byte>>      input{bytes};
+        resumable_test::counted_input<decltype(input), 8> source{.source = input};
+        static_assert(!std::ranges::sized_range<const decltype(source)>);
         static_assert(ct::detail::HasBulkUnsignedRead<decltype(source)::iterator>);
+
         std::vector<std::byte> value;
         auto                   operation = ct::make_resumable_decoder(source)(value);
         REQUIRE_FALSE(operation.done());
         REQUIRE(operation.resume() == ct::resume_state::need_input);
         CHECK(operation.committed_bytes() == 0);
         CHECK(value.empty());
+
+        // Confirm that the adapter observed the length check before testing later positions.
+        CHECK(source.queries[1] > 0);
         for (std::size_t offset = 2; offset < source.queries.size(); ++offset)
             CHECK(source.queries[offset] == 0);
     }

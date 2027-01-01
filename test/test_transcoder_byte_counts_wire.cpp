@@ -67,7 +67,7 @@ struct encoder_only_options::return_type : result_without_bool {
     friend writer;
 
     return_type() = default;
-    return_type(unexpected<status_code> failure) : result_without_bool(failure) {}
+    return_type(cbor::tags::unexpected<status_code> failure) : result_without_bool(failure) {}
 };
 
 using strict_count_options = Options<return_byte_count, strict_integer_decoding>;

@@ -1,3 +1,4 @@
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <array>
@@ -44,7 +45,7 @@ class checked_arena final : public std::pmr::memory_resource {
         if (grants > 0)
             --grants;
         auto *address        = arena_.allocate(bytes, alignment);
-        live_[outstanding++] = {address, bytes, alignment};
+        live_[outstanding++] = {.address = address, .bytes = bytes, .alignment = alignment};
         ++requests;
         return address;
     }
@@ -218,7 +219,7 @@ struct cleanup_parent {
     template <typename Context> resumable<status_code> resumable_decode(Context &context) {
         std::vector<std::byte> input;
         auto                   decoder = make_resumable_decoder(input);
-        cleanup_child          child{pending};
+        cleanup_child          child{.pending = pending};
         const bool             finished =
             inner ? finish(decoder.start_with_resource(*inner, child), input, child) : finish(decoder(child), input, child);
         if (!finished)
@@ -463,7 +464,7 @@ TEST_SUITE("roundtrip/resumable_memory") {
                 CAPTURE(static_cast<int>(mode));
                 CAPTURE(use_inner_arena);
                 checked_arena  outer, inner;
-                cleanup_parent request{use_inner_arena ? &inner : nullptr, mode, {}, {}};
+                cleanup_parent request{.inner = use_inner_arena ? &inner : nullptr, .mode = mode, .pending = {}};
                 storage        input;
                 REQUIRE(make_encoder(input)(64));
 
@@ -474,8 +475,9 @@ TEST_SUITE("roundtrip/resumable_memory") {
                     CHECK(request.value == 64);
                 }
 
-                REQUIRE(request.pending.has_value());
-                CHECK_FALSE(request.pending->done());
+                const auto &task = require_optional(request.pending);
+                CHECK_FALSE(task.done());
+
                 CHECK(outer.balanced());
                 if (use_inner_arena)
                     CHECK(inner.balanced());
@@ -486,7 +488,7 @@ TEST_SUITE("roundtrip/resumable_memory") {
     }
 
     TEST_CASE("bounded storage covers ready and suspended codec frames through nested hooks") {
-        fields  sent{17, 1000};
+        fields  sent{.first = 17, .second = 1000};
         storage reference;
         auto    encode = make_encoder(reference);
         REQUIRE(encode(sent.first));
@@ -530,7 +532,7 @@ TEST_SUITE("roundtrip/resumable_memory") {
 
     TEST_CASE("a value arriving byte by byte uses nothing but the resource") {
         using samples = rfc8746::typed_array<std::uint16_t>;
-        const fields  sent{70000, -5};
+        const fields  sent{.first = 70000, .second = -5};
         const samples sent_samples{{1, 2, 513}};
         storage       wire;
         REQUIRE(make_encoder<codec::typed_array>(wire)(sent.first, sent.second, 2.5, sent_samples));
@@ -615,6 +617,38 @@ TEST_SUITE("roundtrip/resumable_memory") {
             CHECK(received == 93);
         }
         CHECK(arena.balanced());
+    }
+
+    TEST_CASE("initial encoder frame allocation failure preserves the output and permits retry") {
+        storage prefix;
+        REQUIRE(make_encoder(prefix)(1));
+        auto          wire    = prefix;
+        auto          output  = make_output_buffer(wire);
+        auto          encoder = make_resumable_encoder(output);
+        checked_arena arena;
+
+        // Only the operation state fits. Starting the coroutine must release it on failure.
+        arena.grants = 1;
+        CHECK_THROWS_AS(static_cast<void>(encoder.start_with_resource(arena, 93)), std::bad_alloc);
+        CHECK(arena.requests == 1);
+        CHECK(arena.balanced());
+        CHECK(wire == prefix);
+
+        // A successful retry appends one item and reports only the bytes it wrote.
+        arena.grants = -1;
+        {
+            auto       operation = encoder.start_with_resource(arena, 93);
+            const auto result    = operation.result();
+            REQUIRE(result);
+            REQUIRE(wire.size() > prefix.size());
+            CHECK(*result == wire.size() - prefix.size());
+        }
+        CHECK(arena.balanced());
+
+        int first{}, second{};
+        REQUIRE(make_decoder(wire)(first, second));
+        CHECK(first == 1);
+        CHECK(second == 93);
     }
 
     TEST_CASE("frame allocation honors a requested alignment") {
@@ -708,7 +742,7 @@ TEST_SUITE("roundtrip/resumable_memory") {
 
     TEST_CASE("nested operation construction selects its own resource before constructing codecs") {
         checked_arena  outer, inner;
-        nested_request request{outer, inner};
+        nested_request request{.outer = outer, .inner = inner};
         storage        bytes;
         const int      sent = 64;
         REQUIRE(make_encoder(bytes)(sent));

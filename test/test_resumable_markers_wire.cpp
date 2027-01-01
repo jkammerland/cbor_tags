@@ -1,3 +1,4 @@
+#include "counted_input.h"
 #include "test_util.h"
 
 #include <array>
@@ -262,6 +263,12 @@ template <typename Self> struct reject_tag : ct::codec::decoder_base<Self> {
     ct::status_code observe_decoded_cbor_tag(std::uint64_t tag) {
         return tag == 100 ? ct::status_code::size_limit_exceeded : ct::status_code::success;
     }
+
+  private:
+    // Both resumable contexts inherit the codec through the encode mixin.
+    friend Self;
+    template <typename, bool> friend struct ct::detail::resumable_encode_mixin;
+    reject_tag() = default;
 };
 
 struct tagged_field {
@@ -484,19 +491,13 @@ TEST_SUITE("cbor_wire/resumable") {
     }
 
     TEST_CASE("complete structural headers check each argument extent once") {
-        struct counted_ring : ct::input_ring<8> {
-            mutable std::array<std::size_t, 9> queries{};
-
-            std::size_t remaining_size(iterator from) const noexcept {
-                ++queries[from.offset()];
-                return ct::input_ring<8>::remaining_size(from);
-            }
-        } input;
-
         // Tag 1000 and a non-minimal two-byte string length each have a
         // separate argument, followed by one payload byte and a trailing item.
-        const auto wire = to_bytes("d903e85900010709");
-        REQUIRE(input.append(wire) == wire.size());
+        const auto        wire = to_bytes("d903e85900010709");
+        ct::input_ring<8> ring;
+        REQUIRE(ring.append(wire) == wire.size());
+
+        resumable_test::counted_input<decltype(ring), 8>         input{.source = ring};
         std::tuple<ct::static_tag<1000>, std::vector<std::byte>> value;
         auto                                                     operation = ct::make_resumable_decoder(input)(value);
         REQUIRE(operation.done());

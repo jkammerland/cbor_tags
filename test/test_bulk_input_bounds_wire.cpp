@@ -3,6 +3,7 @@
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_resumable_source.h>
 #include <cbor_tags/codec/typed_array.h>
+#include <cstddef>
 #include <iterator>
 #include <ranges>
 #include <vector>
@@ -11,9 +12,11 @@ namespace {
 namespace ct = cbor::tags;
 
 template <typename T> void check_bound(std::string_view hex, std::size_t admitted) {
-    const auto wire   = to_bytes(hex);
+    const auto wire = to_bytes(hex);
+    REQUIRE(admitted < wire.size());
+
     auto       source = ct::make_input_source(wire);
-    const auto input  = std::ranges::subrange(source.begin(), std::next(source.begin(), admitted));
+    const auto input  = std::ranges::subrange(source.begin(), std::next(source.begin(), static_cast<std::ptrdiff_t>(admitted)));
     static_assert(!std::ranges::sized_range<decltype(input)>);
     static_assert(ct::detail::HasBulkUnsignedRead<decltype(source)::iterator>);
 

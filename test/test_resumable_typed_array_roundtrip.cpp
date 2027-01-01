@@ -67,7 +67,7 @@ struct counted_unsized_destination {
     std::uint16_t      *begin() { return values.data(); }
     counted_unsized_end end() {
         auto *last = values.empty() ? values.data() : values.data() + values.size();
-        return {last, &comparisons};
+        return {.position = last, .comparisons = &comparisons};
     }
 
     void clear() { values.clear(); }

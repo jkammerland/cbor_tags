@@ -174,7 +174,7 @@ TEST_SUITE("cbor_wire/typed_array_destinations") {
         byte_output storage;
         storage.push_back(std::byte{0xf6});
         std::size_t               narrow_calls{};
-        volatile qualified_output output{storage, narrow_calls};
+        volatile qualified_output output{.storage = storage, .narrow_calls = narrow_calls};
         static_assert(std::ranges::contiguous_range<decltype(output)>);
 
         const auto result = ct::make_encoder<ct::codec::typed_array>(output)(ta::typed_array_ref<std::uint16_t, order>{values});
