@@ -18,3 +18,8 @@ template <typename Optional> auto &require_optional(Optional &value, std::source
 template <typename T> T require_optional(std::optional<T> &&value, std::source_location caller = std::source_location::current()) {
     return std::move(require_optional(value, caller));
 }
+
+// A const temporary cannot be moved from, but must still return an owned value.
+template <typename T> T require_optional(const std::optional<T> &&value, std::source_location caller = std::source_location::current()) {
+    return require_optional(value, caller);
+}
