@@ -204,6 +204,9 @@ jobs:
         cmake -S . -B build/tidy -DCBOR_TAGS_BUILD_TESTS=ON -DCBOR_TAGS_TIDY_TESTS=ON
         ctest --test-dir build/tidy -R '^embedded_tidy$' --no-tests=error --output-on-failure
 
+    - name: Run clang-tidy on test sources
+      run: cmake --build build/tidy --target tidy-tests --parallel 4 -- -k 0
+
   coverage:
     name: C++ Coverage Report
     runs-on: ubuntu-latest

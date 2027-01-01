@@ -17,13 +17,17 @@
 
 namespace cbor::tags::detail {
 
+struct typed_array_element_bounds {
+    std::uint64_t minimum;
+    std::uint64_t maximum;
+};
+
 // Compares bytes like ordinary decoding, so an odd length past a bound reports the bound
 template <std::size_t ElementSize>
-[[nodiscard]] constexpr status_code typed_array_byte_count_status(std::uint64_t byte_count, std::uint64_t min_count,
-                                                                  std::uint64_t max_count) {
+[[nodiscard]] constexpr status_code typed_array_byte_count_status(std::uint64_t byte_count, typed_array_element_bounds elements) {
     constexpr auto max_elements = std::numeric_limits<std::uint64_t>::max() / ElementSize;
-    const bool     too_short    = min_count > max_elements || byte_count < min_count * ElementSize;
-    const bool     too_long     = max_count <= max_elements && byte_count > max_count * ElementSize;
+    const bool     too_short    = elements.minimum > max_elements || byte_count < elements.minimum * ElementSize;
+    const bool     too_long     = elements.maximum <= max_elements && byte_count > elements.maximum * ElementSize;
     if (too_short || too_long || byte_count > std::numeric_limits<std::size_t>::max())
         return status_code::size_limit_exceeded;
 
@@ -135,7 +139,7 @@ resumable<status_code> resumable_decode_typed_array(Context &context, R &range, 
     // Lengths get checked with the header, so a rejected array commits nothing.
     std::uint64_t byte_count{};
     const auto    check = [&](std::uint64_t size) {
-        const auto status = typed_array_byte_count_status<element_size>(size, min_count, max_count);
+        const auto status = typed_array_byte_count_status<element_size>(size, {.minimum = min_count, .maximum = max_count});
         if constexpr (CheckDestination) {
             if (status == status_code::success)
                 return typed_array_destination_size_status(range, size / element_size);

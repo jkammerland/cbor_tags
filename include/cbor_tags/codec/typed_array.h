@@ -465,6 +465,8 @@ struct multi_dimensional_array_traits<rfc8746::multi_dimensional_array_ref<Dimen
 
 namespace cbor::tags::codec {
 
+// Resumable adapters construct this codec through an intermediate base as well as directly through Self.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct typed_array : base<Self> {
     using base<Self>::decode;
     using base<Self>::encode;
