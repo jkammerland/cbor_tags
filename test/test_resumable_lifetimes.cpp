@@ -240,8 +240,8 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         CHECK(current->resume() == resume_state::done);
         REQUIRE(waiter.done());
         waiter.rethrow();
-        REQUIRE(result.has_value());
-        CHECK(*result);
+        const auto &outcome = require_optional(result);
+        CHECK(outcome);
         CHECK(value == sent);
         CHECK_FALSE(current);
         CHECK(task.has_value());

@@ -1,3 +1,4 @@
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <array>
@@ -474,10 +475,8 @@ TEST_SUITE("roundtrip/resumable_memory") {
                     CHECK(request.value == 64);
                 }
 
-                if (request.pending)
-                    CHECK_FALSE(request.pending->done());
-                else
-                    FAIL("Cleanup did not retain the child task");
+                const auto &task = require_optional(request.pending);
+                CHECK_FALSE(task.done());
 
                 CHECK(outer.balanced());
                 if (use_inner_arena)
