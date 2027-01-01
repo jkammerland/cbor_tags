@@ -19,16 +19,13 @@ int main() {
     std::string text = "ready";
     int following = 42;
 
-    // Encode both items into the buffer.
     auto encoder = make_encoder(buffer);
     if (!encoder(text, following)) {
         return 1;
     }
 
-    // Declare a receiver for the item following the validated text.
     int received{};
 
-    // Create a decoder over the encoded items.
     auto decoder = make_decoder(buffer);
 
     // Validate the next complete item without constructing its value.
@@ -41,7 +38,6 @@ int main() {
         return 1;
     }
 
-    // Check the following value and complete consumption.
     if (received != following || decoder.tell() != buffer.end()) {
         return 2;
     }

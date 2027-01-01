@@ -1,24 +1,28 @@
 # Item traversal and validation
 
-Use `validate_item` to check the next complete CBOR item. Success leaves any
-following item unread.
-
 ```cpp
+#include <array>
 #include <cbor_tags/cbor_traversal.h>
 
 using namespace cbor::tags;
-auto decoder = make_decoder(buffer);
-auto result = validate_item(decoder);
+
+int main() {
+    const std::array<unsigned char, 3> buffer{0x82, 1, 2}; // [1, 2]
+    auto decoder = make_decoder(buffer);
+    if (!validate_item(decoder)) return 1;
+
+    // Require exactly one item in this buffer.
+    if (decoder.tell() != buffer.end()) return 2;
+}
 ```
 
-Validation checks structure, UTF-8 in each text chunk, and simple-value
-encodings. Schema, tag semantics, map-key uniqueness, and deterministic
-encoding require additional checks.
+`validate_item` consumes one complete item and checks its structure, UTF-8
+in each text chunk, and simple-value encodings. Omit the end check to
+[read the next item](../examples/13_item_validation.cpp) with the same decoder.
+Schema, tag semantics, map-key uniqueness, and deterministic encoding
+require additional checks.
 
 ## Visit an item
-
-`walk_item` delivers headers, scalar values, and borrowed payloads to one
-visitor. For example, count arrays in an item:
 
 ```cpp
 #include "cbor_tags/cbor_encoder.h"
@@ -36,19 +40,13 @@ using namespace cbor::tags;
 arrays = [[int, int], [int]]
 */
 int main() {
-    // Hold the encoded data while the visitor reads it.
     std::vector<std::byte> buffer;
-
-    // Define one outer array containing two inner arrays.
     std::vector<std::vector<int>> source{{1, 2}, {3}};
-
-    // Encode the nested arrays into the buffer.
     auto encoder = make_encoder(buffer);
     if (!encoder(source)) {
         return 1;
     }
 
-    // Count arrays when the visitor enters their headers.
     std::size_t array_count = 0;
     auto count_arrays = [&array_count](const auto &value, const auto &context) {
         using value_type = std::remove_cvref_t<decltype(value)>;
@@ -60,23 +58,21 @@ int main() {
         }
     };
 
-    // Walk one complete item with the array-counting callback.
     auto decoder = make_decoder(buffer);
     auto result = walk_item(decoder, count_arrays);
     if (!result) {
         return 1;
     }
 
-    // Check the count and complete consumption.
     assert(array_count == 3);
     assert(decoder.tell() == buffer.end());
     return 0;
 }
 ```
 
-The visitor must accept every event type. Return `void`, or return
-`status_code::success` to continue and another status to fail the walk.
-Success means the entire item was consumed.
+`walk_item` consumes one complete item on success. Its visitor must accept
+every event type. Return `void` or `status_code::success` to continue.
+Any other status stops the walk.
 
 | `context.kind` | Value | `context.source` |
 | --- | --- | --- |

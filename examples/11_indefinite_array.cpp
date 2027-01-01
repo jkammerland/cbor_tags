@@ -13,7 +13,6 @@ int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
     std::vector<std::byte> buffer;
 
-    // Define the array elements.
     std::vector<int> source{1, 2, 3};
 
     // Encode the array without a length in its header.
@@ -22,7 +21,6 @@ int main() {
         return 1;
     }
 
-    // Store the decoded elements in a vector.
     std::vector<int> received;
 
     // Decode through the closing break with the ordinary container decoder.

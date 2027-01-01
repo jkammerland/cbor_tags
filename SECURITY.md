@@ -9,10 +9,10 @@ open a public issue for an undisclosed vulnerability.
 
 ## Ownership Boundary
 
-`cbor_tags` owns parsing the requested CBOR segment from the stable input range
-admitted by the caller. The library is responsible for behavior introduced by
-its implementation while supported inputs and customizations honor their
-documented contracts.
+`cbor_tags` is responsible for parsing the bytes required by the requested
+C++ values within the stable input range supplied by the caller. This
+includes behavior introduced by the library while supported inputs and
+customizations honor their documented contracts.
 
 The application owns:
 

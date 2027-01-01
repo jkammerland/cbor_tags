@@ -17,10 +17,8 @@ int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
     std::vector<std::byte> buffer;
 
-    // Define an outer array containing two inner arrays.
     std::vector<std::vector<int>> source{{1, 2}, {3}};
 
-    // Encode the nested arrays into the buffer.
     auto encoder = make_encoder(buffer);
     if (!encoder(source)) {
         return 1;
@@ -48,13 +46,11 @@ int main() {
         }
     };
 
-    // Walk the item with the named callback.
     auto decoder = make_decoder(buffer);
     if (!walk_item(decoder, print_bytes)) {
         return 1;
     }
 
-    // Check that the complete item was consumed.
     if (decoder.tell() != buffer.end()) {
         return 2;
     }

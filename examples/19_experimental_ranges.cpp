@@ -27,16 +27,13 @@ int main() {
         return 1;
     }
 
-    // Store the decoded values in a vector.
     std::vector<int> received;
 
-    // Decode the array into the receiver.
     auto decoder = make_decoder(buffer);
     if (!decoder(received)) {
         return 1;
     }
 
-    // Check the independently specified filtered values and complete consumption.
     std::vector<int> expected{2, 4, 6};
     if (received != expected || decoder.tell() != buffer.end()) {
         return 2;

@@ -1,8 +1,5 @@
 # Decoder Resource Limits
 
-The synchronous typed decoder reads CBOR directly. It does not perform a structural preflight pass or impose a nesting limit. Apply an
-application message-size limit before decoding:
-
 ```cpp
 if (input.size() > max_message_bytes)
     return input_too_large;
@@ -11,19 +8,18 @@ auto decoder = cbor::tags::make_decoder(input);
 return decoder(value);
 ```
 
-For streaming or resumable parsing, enforce the same policy against the cumulative bytes received.
-That alone doesn't bound memory with the [resumable decoder](resumable.md): it can reserve the length a
-string, array, or map header announces before the payload arrives, so a 5-byte header can reserve
-1 GiB. Bound untrusted strings and containers with `as_bounded_size<0, limit>(value)`, which fails
-with `status_code::size_limit_exceeded` before reserving, or use a bounded allocator.
+Limit the message size before decoding. The ordinary typed decoder reads
+the requested C++ values directly, without a structural preflight pass or
+a nesting limit.
+
+For streaming input, limit cumulative bytes received. The
+[resumable decoder](resumable.md) can reserve the length declared by a
+string, array, or map header before the payload arrives. A five-byte header
+can trigger a 1 GiB reservation. Use `as_bounded_size<0, limit>(value)` to
+reject excessive lengths with `status_code::size_limit_exceeded` before
+reservation, or use a bounded allocator.
 
 ## Decoder Contract
-
-The core CBOR decoder appends to growable owning sequences and strings. Maps that
-support `insert_or_assign` for the decoded entry update existing keys.
-Other maps use `insert`, so a `std::multimap` keeps each entry for a key.
-Start with an empty destination for a fresh result. Codec extensions can
-define their own destination contract.
 
 ```cpp
 std::string source = "payload";
@@ -37,12 +33,17 @@ if (!dec(destination)) return 1;
 assert(destination == "prefix:payload");
 ```
 
-A failed encoder or decoder call is terminal for that instance. Its destination
-or output buffer may be partially modified; discard it after failure unless its
-type documents a stronger guarantee. In particular, `status_code::incomplete`
-means that the fixed input does not contain a complete value and does not make
-the decoder resumable. The caller owns the input buffer; the next section
-defines the input and segment contract.
+The core CBOR decoder appends to growable owning sequences and strings. Maps that
+support `insert_or_assign` for the decoded entry update existing keys.
+Other maps use `insert`, so a `std::multimap` keeps each entry for a key.
+Start with an empty destination for a fresh result. Codec extensions can
+define their own destination contract.
+
+A failed ordinary encoder or decoder call is terminal for that instance.
+Discard partially modified destinations or output buffers unless their type
+documents a stronger guarantee. `status_code::incomplete` means the input
+ended before the decoder could read the requested value. The decoder cannot
+resume and does not roll back input consumption or destination changes.
 
 Definite borrowed views are formed only after their complete payload is
 available, preventing out-of-bounds views without a second traversal.
@@ -63,61 +64,41 @@ output span may share its backing allocation with a source span only when their
 byte regions do not overlap; see [encoder source/output
 aliasing](options.md#encoder-sourceoutput-aliasing).
 
-## Input Buffer And Segment Parsing
+## Input Buffer And Parsing
 
-The ownership split is deliberately simple:
+The caller owns the input, framing, and admission limits. Keep the supplied
+`[begin, end)` range stable while decoding and for the lifetime of any
+borrowed views. Iterators and reported sizes must accurately describe the
+range, including the extent promised by `std::ranges::sized_range`.
 
-- **Input buffer:** caller responsibility. The caller owns its lifetime,
-  framing/admission limit, and a stable admitted `[begin, end)` range for the
-  call. The caller also owns the truthfulness of the C++ range semantics it
-  exposes, including any `std::ranges::sized_range` extent promise.
-- **Parsing a given CBOR segment from that buffer:** library responsibility.
-  Here, a segment is the next requested CBOR item (or items), including a
-  definite item's header-declared payload. It is not a transport frame or a
-  promise to validate arbitrary trailing input. The decoder accepts supported
-  input ranges that do not model `std::ranges::sized_range`.
-
-An unsized non-contiguous input is not a request for a structural preflight
-pass. When a CBOR header declares a definite byte/text-string payload or
-container length, the core typed decoder consumes that segment once. If it
-reaches the end before the declared segment is complete, it returns
-`status_code::incomplete`; it does not rewind the reader or undo already
-decoded destination contents.
+The decoder reads only what the requested C++ types require. For example,
+a [header descriptor](#header-descriptors) leaves the payload unread.
+Decoding a string also requires its payload. The decoder accepts unsized,
+non-contiguous input and reads it incrementally.
 
 ```cpp
-// `input` is a supported non-contiguous range that does not model
-// std::ranges::sized_range.
-// It contains: 0x65, 'o', 'k' -- a tstr header that declares five bytes.
+// Unsized, non-contiguous input contains 0x65, 'o', 'k'.
+// The text header declares five bytes.
 std::string output{"prefix:"};
 auto decoder = cbor::tags::make_decoder(input);
 const auto result = decoder(output);
 
 // result.error() == cbor::tags::status_code::incomplete
-// output == "prefix:ok"; the input has been consumed to its end.
+// output == "prefix:ok" and the decoder has reached the end.
 ```
 
-This is the ordinary decoder's contract, not a resumable or transactional one. A
-caller that needs message-size admission checks performs them at its transport
-or framing boundary. A caller that supplies a `std::ranges::sized_range` is
-responsible for that range's size/extent contract.
+For contiguous or sized input, the decoder checks that a definite string's
+entire payload is available before reserving storage. For definite arrays
+and maps on sized input, it checks a lower bound before reserving storage
+from the declared count. One byte per array element or two per map pair
+must remain. This check cannot establish that the container is complete.
+The decoder skips that reservation for unsized input or when an element,
+key or mapped value can consume zero bytes under the built-in rules.
 
-For contiguous input or input that models `std::ranges::sized_range`, the
-decoder uses the range-provided extent to check a definite string payload's
-exact availability before reserving, without an explicit decoder prewalk. For
-definite arrays/maps, it performs only a lower-bound reservation guard: one
-input byte per array item and two input bytes per map entry. That guard does
-not prove a complete or structurally valid container. For unsized
-non-contiguous input, the core decoder deliberately does neither a validation
-traversal nor a header-directed reservation: a CBOR length header alone never
-justifies `reserve`.
-
-This section describes ordinary core typed decoding. An extension may define
-its own documented terminal availability/status boundary, but that does not
-authorize a prewalk for recovery, ordinary decode validation, or rollback. A
-scanner is a separately designed semantic feature (for example, Concise Data Definition Language (CDDL) or
-lazy-tag discovery), not a generic extension escape hatch. Such a feature
-needs its own documentation and tests, returns an explicit terminal status,
-and does not make prewalking or rollback valid in the core decoder.
+Extensions can define their own terminal error conditions. A separate
+scanner such as [lazy tag discovery](experimental_ranges.md#lazy-tag-scanning)
+must document and test its behavior and report a terminal status. Ordinary
+typed decoding does not use a preliminary scan for validation or recovery.
 
 ### Header descriptors
 
@@ -128,9 +109,9 @@ headers set `indefinite = true` and `size = 0`. `as_tag_any` likewise leaves its
 tagged value unread. A successful header decode does not prove its contents
 are present.
 
-Use [`walk_item` or `validate_item`](traversal.md) to consume a complete item.
-Low-level visitors can decode `indefinite_break` explicitly; they must enforce
-legal break positions and matching, definite string chunks.
+Use [`walk_item` or `validate_item`](traversal.md) to check and consume one
+complete item. If you decode `indefinite_break` yourself, check break positions
+and require definite chunks of the matching string type.
 
 For an indefinite header, a bounded wrapper accepts only the unrestricted
 `[0, UINT64_MAX]` range; other bounds return `size_limit_exceeded`. To limit an
@@ -285,17 +266,9 @@ range-wrapper examples.
 - `std::variant` alternatives do not currently receive their parent's PMR
   allocator context.
 
-For an input that models `std::ranges::sized_range`, definite container lengths
-receive a range-provided lower-bound check before `reserve`: one byte per array
-item and two bytes per map pair. This caps a header-directed reservation by
-remaining input bytes; it is not a full structural validation. For an unsized
-input, the decoder does not walk the remaining range merely to validate an
-untrusted length or justify reservation; it decodes incrementally and may
-retain a successfully decoded prefix on failure. Indefinite containers also
-decode in one pass and can retain a successfully decoded prefix when a later
-item exceeds the bound. See
-[CDDL Size-Bounded Containers](cddl_handling.md#size-bounded-containers) for
-nesting and range-wrapper examples.
+The [reservation checks](#input-buffer-and-parsing) also apply to bounded
+destinations. An indefinite container can retain a decoded prefix when a
+later item exceeds the bound.
 
 ## Recursive Decode Paths
 

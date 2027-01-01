@@ -1,123 +1,116 @@
-# Learn cbor_tags one step at a time
+# cbor_tags examples
 
-Read the numbered programs in order. Each is a standalone C++20 program, with
-its Concise Data Definition Language (CDDL) schema immediately above `main()` and short comments separating the steps.
-Examples 01 and 03 group related basics; later files introduce one feature each.
-Examples 19–22 form an experimental range, view and segment sequence.
-Example 23 introduces experimental CWT claim encoding and decoding; example 24
-connects an application crypto backend using optional OpenSSL.
-Example 25 builds a complete signed token with external AAD and receiver validation;
-example 26 requires signatures from two independent keys.
-Example 27 chooses application layouts; examples 28–29 keep payload bytes borrowed
-through signing, token encoding, decoding and verification.
-Examples 40–47 introduce resumable operations, from bound containers to coroutine
-consumers, custom hooks, a bounded ring buffer and typed arrays. The two consumer
-examples share a minimal coroutine frame owner in `resumable_consumer.h`. The ring
-example is standalone and uses standard-library storage.
+Each C++20 program includes its [CDDL schema](#cddl) above `main()`.
+[Build and run](#build-and-run) one example or the full set.
 
 ## Learning order
 
-| File | Purpose | New idea |
-| --- | --- | --- |
-| [01_basic_values.cpp](01_basic_values.cpp) | Encode and decode basic values | Integer, text, boolean, floating-point and byte-string values form a sequence, not an array. |
-| [02_receiver_layout.cpp](02_receiver_layout.cpp) | Choose receiver-side types | The sender uses std::string; the receiver uses std::string_view for the same CBOR text. |
-| [03_containers.cpp](03_containers.cpp) | Use arrays and maps | A vector is one array item; a map contains key/value pairs. |
-| [04_struct.cpp](04_struct.cpp) | Reflect a struct | Public aggregate members become an array in declaration order. |
-| [05_tagged_struct.cpp](05_tagged_struct.cpp) | Identify a struct | A static CBOR tag identifies the payload without becoming a field. |
-| [06_optional.cpp](06_optional.cpp) | Represent absence | A present optional encodes its value; an empty optional encodes null. |
-| [07_variant.cpp](07_variant.cpp) | Select a value type | Distinct CBOR major types select different variant alternatives. |
-| [08_nested_arrays.cpp](08_nested_arrays.cpp) | Nest familiar containers | Arrays can contain other arrays without a new codec. |
-| [09_decode_error.cpp](09_decode_error.cpp) | Inspect a failure | Decoding text into an integer returns a specific error. |
-| [10_strict_integer_decoding.cpp](10_strict_integer_decoding.cpp) | Check integer ranges | Strict decoding rejects an integer that does not fit its destination. |
-| [11_indefinite_array.cpp](11_indefinite_array.cpp) | Omit the array length | An indefinite array ends with a break token; ordinary vector decoding consumes it. |
-| [12_array_header.cpp](12_array_header.cpp) | Read a header separately | The header declares a count and leaves the elements unread. |
-| [13_item_validation.cpp](13_item_validation.cpp) | Validate one item | Validation checks the next complete item and leaves subsequent items unread. |
-| [14_item_visitor.cpp](14_item_visitor.cpp) | Visit one item | Print value bytes at their nesting depth, separating groups and omitting container headers. |
-| [15_typed_array.cpp](15_typed_array.cpp) | Opt into typed arrays | RFC 8746 arrays decode into owning typed arrays, reusable numeric sequences, or exact-size spans. |
-| [16_unique_pointer.cpp](16_unique_pointer.cpp) | Opt into unique pointers | A pointee encodes as its value; an empty pointer encodes null. |
-| [17_custom_codec.cpp](17_custom_codec.cpp) | Write an application codec | A codec writes `Temperature` as a tagged integer and checks the tag before reading the degrees. |
-| [18_cddl_schema.cpp](18_cddl_schema.cpp) | Generate a schema | Generate and print the same record schema introduced in example 04. |
-| [19_experimental_ranges.cpp](19_experimental_ranges.cpp) | Encode a filtered range | Avoid an intermediate container while still writing CBOR bytes. |
-| [20_experimental_byte_view.cpp](20_experimental_byte_view.cpp) | Borrow a decoded byte payload | A decoded span points into the encoded input rather than copying its payload. |
-| [21_experimental_segments.cpp](21_experimental_segments.cpp) | Encode headers and borrowed payloads | Keep headers in owned segments and views into original text and bytes in wire order. |
-| [22_experimental_forward_view.cpp](22_experimental_forward_view.cpp) | Forward an encoded view | Borrow a complete encoded array without decoding or re-encoding its elements. |
-| [23_experimental_cwt_claims.cpp](23_experimental_cwt_claims.cpp) | Encode and decode CWT claims | Opt into registered integer claim labels; signing and application validation are separate steps. |
-| [24_experimental_cwt_backend.cpp](24_experimental_cwt_backend.cpp) | Connect a custom crypto backend | Forward an application key through signing and verification, using OpenSSL as the replaceable provider. |
-| [25_experimental_cwt_token.cpp](25_experimental_cwt_token.cpp) | Send and verify a complete CWT | Protect headers, supply external AAD, encode and decode the tagged message, then validate the verified claims. |
-| [26_experimental_cwt_multi_signer.cpp](26_experimental_cwt_multi_signer.cpp) | Require two token signers | Append a COSE_Sign signature and verify each signer with its own trusted key. |
-| [27_experimental_cwt_custom_types.cpp](27_experimental_cwt_custom_types.cpp) | Choose application field names and storage | Encode an owning application type and decode into a different type with borrowed text. |
-| [28_experimental_cwt_borrowed_token.cpp](28_experimental_cwt_borrowed_token.cpp) | Sign and receive through views | Use a caller-owned signature buffer, encode segments, then decode views, verify with AAD and check claims. |
-| [29_experimental_cwt_borrowed_multi_signer.cpp](29_experimental_cwt_borrowed_multi_signer.cpp) | Share one payload between signers | Keep separate signature buffers and require both trusted signers before reading borrowed claims. |
-| [30_experimental_cwt_fields.cpp](30_experimental_cwt_fields.cpp) | Select application fields | Integer and text labels bind to independently chosen receiver storage. |
-| [31_experimental_cwt_type.cpp](31_experimental_cwt_type.cpp) | Describe the complete token | Protected `typ` distinguishes a COSE object from its payload content type. |
-| [32_experimental_cwt_header_claims.cpp](32_experimental_cwt_header_claims.cpp) | Carry claims in protected headers | Verify first, then compare replicated claims by value. |
-| [33_experimental_cwt_countersignature.cpp](33_experimental_cwt_countersignature.cpp) | Countersign a completed signature | A Sign1 countersignature binds the original signature as well as its payload. |
-| [34_experimental_cwt_abbreviated_countersignature.cpp](34_experimental_cwt_abbreviated_countersignature.cpp) | Use an abbreviated countersignature | The application supplies its algorithm and key context. |
-| [35_experimental_cwt_countersignature_chain.cpp](35_experimental_cwt_countersignature_chain.cpp) | Verify a countersignature chain | Each verification step authenticates its selected signature only. |
-| [36_experimental_cwt_public_keys.cpp](36_experimental_cwt_public_keys.cpp) | Encode public key material | COSE_Key represents public parameters independently of a crypto library. |
-| [37_experimental_cwt_confirmation.cpp](37_experimental_cwt_confirmation.cpp) | Bind a token to a public key | A confirmation claim identifies the presenter's key. |
-| [38_experimental_cwt_key_thumbprint.cpp](38_experimental_cwt_key_thumbprint.cpp) | Identify public key material | Hash the deterministically encoded required public-key parameters. |
-| [39_experimental_cwt_confirmation_token.cpp](39_experimental_cwt_confirmation_token.cpp) | Verify token and presenter possession | Authenticate the issuer assertion, then verify the presenter's challenge signature. |
-| [40_a_resumable.cpp](40_a_resumable.cpp) | Continue a truncated record | A failed ordinary decode is terminal; a resumable decode keeps its progress and finishes once the missing bytes are appended. |
-| [40_resumable.cpp](40_resumable.cpp) | Decode items as input grows | Append bytes to a deque, resume, and inspect the completed values. |
-| [41_resumable_encoding.cpp](41_resumable_encoding.cpp) | Encode into bounded output | Expose a fixed array in two spans and inspect its committed encoded prefix. |
-| [42_resumable_validation.cpp](42_resumable_validation.cpp) | Validate without constructing values | Validate CBOR structure and UTF-8 one item at a time across chunks; check that no item was cut off when the input stops. |
-| [43_resumable_coroutine.cpp](43_resumable_coroutine.cpp) | Await an operation from a coroutine | A serialized codec resume completes the waiting consumer inline. |
-| [44_resumable_generator.cpp](44_resumable_generator.cpp) | Consume a sequence of top-level items | Copy each yielded value before requesting the next; cancel the wait when the transport ends and check that no item was cut off. |
-| [45_resumable_custom_hook.cpp](45_resumable_custom_hook.cpp) | Customize resumable encoding and decoding | ADL hooks retain progress while choosing an application-specific wire layout. |
-| [46_resumable_ring.cpp](46_resumable_ring.cpp) | Stream an image through [fixed rings](../doc/resumable.md#reuse-fixed-storage-with-rings) | Handle short writes with `output_ring` and `input_ring`. After cancellation, the committed prefix can end inside a message and the application must resynchronize. |
-| [47_resumable_typed_array.cpp](47_resumable_typed_array.cpp) | Resume typed arrays | Decode into reused, bounded storage as bytes arrive, one whole element at a time; a bound fails on the header, before the payload; a view waits for the whole array, then outlives its operation. |
-| [48_resumable_retry.cpp](48_resumable_retry.cpp) | Delegate from a resumable hook | Retry ordinary double decoding across input deliveries, then reject non-finite values. |
+### Values and records
+
+| Example | What it shows |
+| --- | --- |
+| [01 Basic values](01_basic_values.cpp) | Use `make_encoder` and `make_decoder` for five consecutive items. The last, a `std::vector<std::byte>`, encodes as a byte string. |
+| [02 Receiver layout](02_receiver_layout.cpp) | Send a `std::string` and receive a `std::string_view`. Keep the encoded buffer alive and unchanged while using the view. |
+| [03 Containers](03_containers.cpp) | Encode a `std::vector<int>` as an array and a `std::map` as a map. Decode both in one call. |
+| [04 Struct](04_struct.cpp) | By default, multiple fields form an array in declaration order. A single field encodes directly. |
+| [05 Tagged struct](05_tagged_struct.cpp) | A static tag identifies the record without adding a field. |
+| [06 Optional](06_optional.cpp) | CBOR null clears a previously set optional. |
+| [07 Variant](07_variant.cpp) | The CBOR major type selects the alternative. |
+| [08 Nested arrays](08_nested_arrays.cpp) | Each inner array can have a different length. |
+
+### Decoding and codecs
+
+| Example | What it shows |
+| --- | --- |
+| [09 Decode error](09_decode_error.cpp) | Inspect the error when text arrives in place of an integer. |
+| [10 Strict integers](10_strict_integer_decoding.cpp) | Reject values outside the destination's range. |
+| [11 Indefinite array](11_indefinite_array.cpp) | End an array with a break token when the length is unknown. |
+| [12 Array header](12_array_header.cpp) | Check the count before reading individual elements. |
+| [13 Item validation](13_item_validation.cpp) | Validate one item and decode the next. |
+| [14 Item visitor](14_item_visitor.cpp) | Print value bytes at their nesting depth. |
+| [15 Typed arrays](15_typed_array.cpp) | Decode RFC 8746 arrays into owned storage, reusable sequences or exact-size spans. |
+| [16 Unique pointers](16_unique_pointer.cpp) | Encode the pointee's value or null. |
+| [17 Custom codec](17_custom_codec.cpp) | Require an application tag before decoding a temperature. |
+| [18 CDDL schema](18_cddl_schema.cpp) | Generate the schema for the record in example 04. |
+
+### Experimental ranges and views
+
+| Example | What it shows |
+| --- | --- |
+| [19 Filtered range](19_experimental_ranges.cpp) | Encode a view without collecting the filtered values first. |
+| [20 Byte view](20_experimental_byte_view.cpp) | Encoding copies the bytes. The decoded span borrows the payload from the input buffer. |
+| [21 Segments](21_experimental_segments.cpp) | Output segments own the headers and borrow the original text and bytes. |
+| [22 Forwarding](22_experimental_forward_view.cpp) | Forward an encoded array, including its header, without decoding its elements. |
+
+### Experimental CWT and COSE
+
+| Example | What it shows |
+| --- | --- |
+| [23 Claims](23_experimental_cwt_claims.cpp) | Encode issuer, subject and expiry under registered integer labels. |
+| [24 Crypto backend](24_experimental_cwt_backend.cpp) | Connect an application key and signing backend. |
+| [25 Signed token](25_experimental_cwt_token.cpp) | Verify a signature with external authenticated data before checking claims. |
+| [26 Multiple signers](26_experimental_cwt_multi_signer.cpp) | Require signatures from two trusted keys. |
+| [27 Application types](27_experimental_cwt_custom_types.cpp) | Map owning sender fields to a receiver with borrowed text. |
+| [28 Borrowed token](28_experimental_cwt_borrowed_token.cpp) | Sign into caller-owned storage and verify views into the receive buffer. |
+| [29 Shared payload](29_experimental_cwt_borrowed_multi_signer.cpp) | Both signers borrow the same payload and use separate signature buffers. |
+| [30 Field selection](30_experimental_cwt_fields.cpp) | Select claims by integer or text label. |
+| [31 Token type](31_experimental_cwt_type.cpp) | The protected `typ` header identifies the complete COSE object. |
+| [32 Header claims](32_experimental_cwt_header_claims.cpp) | Verify the signature before comparing issuer claims in the header and payload. |
+| [33 Countersignature](33_experimental_cwt_countersignature.cpp) | Verify both the issuer's signature and the notary's countersignature. |
+| [34 Abbreviated countersignature](34_experimental_cwt_abbreviated_countersignature.cpp) | Supply the algorithm and key separately. |
+| [35 Countersignature chain](35_experimental_cwt_countersignature_chain.cpp) | Verify each required signature in the chain. |
+| [36 Public keys](36_experimental_cwt_public_keys.cpp) | Decode an Ed25519 public key as a view. |
+| [37 Confirmation](37_experimental_cwt_confirmation.cpp) | Identify a holder key by ID. Proof of possession is separate. |
+| [38 Key thumbprint](38_experimental_cwt_key_thumbprint.cpp) | Hash the required public parameters in deterministic order. |
+| [39 Confirmation token](39_experimental_cwt_confirmation_token.cpp) | Verify the token and check the thumbprint before importing the holder's key. |
+
+### Resumable operations
+
+| Example | What it shows |
+| --- | --- |
+| [40a Truncated record](40_a_resumable.cpp) | A failed ordinary decode is terminal. A resumable decode continues when the missing elements arrive. |
+| [40 Input chunks](40_resumable.cpp) | Append borrowed chunks and resume a two-item decode. |
+| [41 Bounded output](41_resumable_encoding.cpp) | Expose storage in spans and decode only the committed prefix. |
+| [42 Validation](42_resumable_validation.cpp) | Check structure and UTF-8 across chunks and detect a truncated final item. |
+| [43 Coroutine](43_resumable_coroutine.cpp) | Completing a decode resumes the waiting consumer inline. |
+| [44 Generator](44_resumable_generator.cpp) | Copy each item before requesting the next and check for truncation at end of input. |
+| [45 Custom hooks](45_resumable_custom_hook.cpp) | Choose a wire order independent of the struct declaration. |
+| [46 Ring buffers](46_resumable_ring.cpp) | Handle short writes with [fixed rings](../doc/resumable.md#reuse-fixed-storage-with-rings). Cancellation can leave a partial message, so resynchronize before continuing. |
+| [47 Typed arrays](47_resumable_typed_array.cpp) | Check the bound at the header and decode whole elements as they arrive. A borrowed view waits for the full array. |
+| [48 Retry](48_resumable_retry.cpp) | Delegate to the ordinary decoder as bytes arrive, then reject non-finite doubles. |
 
 ## CDDL
 
-CDDL describes the structure of CBOR data, such as a record containing an integer
-and a text string:
+[Concise Data Definition Language (CDDL)](https://www.rfc-editor.org/rfc/rfc8610.html)
+describes the wire format. In example 04, the record is an array containing
+an integer and a text string.
 
 ```text
 record = [int, tstr]
 ```
 
-See the [CDDL standard, RFC 8610](https://www.rfc-editor.org/rfc/rfc8610.html).
-
 ## Build and run
 
-From the repository root, use a C++20 compiler, CMake 3.23 or newer, and Ninja:
+From the repository root, build example 01 with CMake 3.23 or newer, Ninja
+and a C++20 compiler.
 
 ```bash
-cmake -S . -B build/examples -G Ninja \
-  -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_CXX_STANDARD=20 \
-  -DCMAKE_CXX_EXTENSIONS=OFF \
-  -DCBOR_TAGS_BUILD_EXAMPLES=ON \
-  -DCBOR_TAGS_BUILD_TESTS=OFF \
-  -DCBOR_TAGS_BUILD_CLI=OFF
+cmake -S . -B build/examples -G Ninja -DCBOR_TAGS_BUILD_EXAMPLES=ON
+cmake --build build/examples --target cbor_tags_example_01_basic_values
+./build/examples/examples/cbor_tags_example_01_basic_values
+```
+
+For examples 24–26, 28–29, 32–35 and 38–39, install the OpenSSL development
+files and add `-DCBOR_TAGS_ENABLE_CWT_OPENSSL=ON` to the configure command.
+
+Build and test all enabled examples.
+
+```bash
 cmake --build build/examples --parallel
 ctest --test-dir build/examples -L examples --output-on-failure --no-tests=error
 ```
 
-Example targets keep standard `assert` checks enabled in every build configuration.
-When compiling an example manually, leave `NDEBUG` undefined. Encoding, decoding,
-and feeding calls execute separately from their assertions.
-
-Run one example directly:
-
-```bash
-./build/examples/examples/cbor_tags_example_01_basic_values
-```
-
-For multi-configuration generators, build with `--config Debug`, test with
-`-C Debug`, and run the executable from `examples/Debug`; Windows adds `.exe`.
-
-Examples 24–26, 28–29, 32–35, and 38–39 additionally require OpenSSL development files and the explicit opt-in:
-
-```bash
-cmake -S . -B build/examples -DCBOR_TAGS_ENABLE_CWT_OPENSSL=ON
-cmake --build build/examples --target \
-  cbor_tags_example_24_experimental_cwt_backend \
-  cbor_tags_example_25_experimental_cwt_token \
-  cbor_tags_example_26_experimental_cwt_multi_signer \
-  cbor_tags_example_28_experimental_cwt_borrowed_token \
-  cbor_tags_example_29_experimental_cwt_borrowed_multi_signer
-ctest --test-dir build/examples -R '^example_(24|25|26|28|29)_' --output-on-failure --no-tests=error
-```
+CMake keeps assertions enabled for examples. When compiling manually, leave
+`NDEBUG` undefined. For multi-configuration generators, build with `--config Debug`,
+test with `-C Debug` and run the executable from `build/examples/examples/Debug`.
+Windows adds `.exe`.

@@ -15,7 +15,6 @@ int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
     std::vector<std::byte> buffer;
 
-    // Define an owned pointee and an empty pointer.
     auto source = std::make_unique<int>(42);
     std::unique_ptr<int> empty;
 
@@ -25,11 +24,9 @@ int main() {
         return 1;
     }
 
-    // Declare receivers for a new owned value and an empty pointer.
     std::unique_ptr<int> received;
     auto received_empty = std::make_unique<int>(99);
 
-    // Decode both values with the unique-pointer codec.
     auto decoder = make_decoder<codec::unique_ptr>(buffer);
     if (!decoder(received, received_empty)) {
         return 1;

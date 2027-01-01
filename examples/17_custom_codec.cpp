@@ -49,7 +49,6 @@ int main() {
     // Hold the encoded data that would normally be transferred to the receiver.
     std::vector<std::byte> buffer;
 
-    // Define an application temperature value.
     app::Temperature source{.degrees = 21};
 
     // Install the application codec explicitly on the encoder.
@@ -77,7 +76,6 @@ int main() {
         return 1;
     }
 
-    // Check the reconstructed value and complete consumption.
     if (received.degrees != source.degrees || decoder.tell() != buffer.end()) {
         return 2;
     }

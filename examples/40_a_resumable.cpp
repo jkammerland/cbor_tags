@@ -26,20 +26,19 @@ int main() {
     82                   # array(2)
        67                #   text(7)
           73746174696f6e #     "station"
-       83                #   array(3) <-- ONLY 1 element below !?
+       83                #   array(3), only the first element is present
           01             #     unsigned(1)
     */
 
-    // Try to decode incomplete object. Message::values only has 1 element, expected 3
+    // The ordinary decoder reports incomplete and cannot resume.
     {
         auto dec = ct::make_decoder(buffer);
         auto result = dec(m);
         assert(!result && result.error() == ct::status_code::incomplete);
-        // This decoding is now incomplete, and there is no way to reasonably resume decoding with the current API.
     }
 
-    // Instead, if this can happen in your setup, the solution is to use the resumable APIs!
-    // (Reset 'm' first, a failed decode can leave half-decoded stuff in it, see doc/status_errors.md)
+    // A failed decode can leave partial results in m (see doc/status_errors.md).
+    // Reset it before starting a resumable decode from the beginning.
     m = Message{};
     auto resumable_dec = ct::make_resumable_decoder(buffer);
     auto session = resumable_dec(m);
@@ -47,20 +46,19 @@ int main() {
     assert(m.name == "station");
     assert(m.values.size() == 1);
 
-    // Let us append 2 more uints. In reality, you would use a resumable encoder, but for simplicity...
+    // Append the missing integers without another array header.
+    // Example 41 covers resumable encoding.
     auto enc = ct::make_encoder(buffer);
     const auto encode_result = enc(10u, 1000u);
     assert(encode_result);
-    // See example 41 for resumable encoding.
 
-    // In theory, we should be able to resume and complete the 3 element array decoding.
+    // The session continues after the first element.
     const auto state = session.resume();
     assert(state == ct::resume_state::done);
     const auto result = session.result();
     assert(result);
     assert(*result == buffer.size());
 
-    // Sanity check the decoded message 'm'
     assert(m.name == "station");
     assert(m.values.size() == 3);
     assert(m.values[0] == 1);

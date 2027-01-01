@@ -77,63 +77,24 @@ person = {age: int, name: tstr, employer: tstr}
 
 ## Decode Behavior
 
-Named-map decoding is key based, so map entries may arrive in any order.
-Named-map keys are matched as text strings. Encoders produced by this library
-emit definite text-string keys for named maps; chunked indefinite text-string
-keys are outside the named-map matching contract.
-
 ```cpp
+// input contains {"name": "Ada", "employer": "AcmeCo", "age": 42}
 Person decoded{};
 auto dec = make_decoder(input);
-
-// Decodes from any key order:
-//
-// {
-//   "name": "Ada",
-//   "employer": "AcmeCo",
-//   "age": 42
-// }
 if (!dec(as_named_map{decoded})) return 1;
 ```
 
-```cpp
-// Required fields:
-//   Missing required keys are rejected.
-//
-// Optional fields:
-//   Missing optional keys decode as std::nullopt.
-//   Explicit CBOR null values are rejected for optional named-map fields.
-//
-// Duplicate fields:
-//   Duplicate known keys are rejected.
-//
-// Unknown fields:
-//   Unknown keys are rejected unless the struct has an extension field.
-//
-// Extension key storage:
-//   Owning key types such as std::string work with contiguous and
-//   non-contiguous decoder inputs. Borrowed key types such as
-//   std::string_view require contiguous input and must not outlive it.
-//
-// Extension fields:
-//   A flattened named-map shape may contain at most one extension field.
-//   Multiple as_named_extension members in the root or nested named groups are
-//   rejected at compile time because ownership of an unknown key would be
-//   ambiguous. Nested as_named_map members are scoped maps and may have their
-//   own extension field.
-//
-// Flattened fixed keys:
-//   Fixed field names must be unique after flattening all as_named_group
-//   members. Duplicate fixed names are rejected at compile time.
-```
+Use definite text-string keys in any order. Chunked keys are outside the
+named-map contract. Decoding rejects missing required keys and duplicate
+keys. Unknown keys require an extension field.
+
+For a fixed `std::optional<T>` field, a missing key leaves the optional
+disengaged, even if it held a value before decoding. A present key decodes
+as `T`. For example, `std::optional<std::string>` rejects CBOR `null`.
+With [`codec::unique_ptr`](smart_pointers.md#unique-ownership),
+`std::optional<std::unique_ptr<int>>` accepts `null` and holds an empty pointer.
 
 ## Optional Fields, Groups, And Extension Keys
-
-An `as_named_extension` field adds entries to the enclosing named map.
-Extension keys must be unique under the extension map's key comparison, even
-with a `std::multimap`. They must also differ from every fixed field name,
-including omitted optionals and fields in flattened groups. Both ordinary
-and resumable encoders and decoders reject duplicate keys.
 
 ```cpp
 struct NameComponents {
@@ -146,20 +107,13 @@ using NameComponentsGroup = as_named_group<NameComponents>;
 using StringExtensions = as_named_extension<std::map<std::string, std::string>>;
 
 struct PersonalData {
-    // Optional field:
-    // Encoded only when it has a value.
     std::optional<std::string> displayName;
 
-    // Named group:
-    // NameComponents is flattened into the surrounding map.
+    // Flatten firstName and familyName into the enclosing map.
     NameComponentsGroup NameComponents;
-
-    // Optional field:
-    // Encoded only when it has a value.
     std::optional<std::uint32_t> age;
 
-    // Typed extension map:
-    // Unknown text keys are captured here as string values.
+    // Keep extra keys such as "nickname" when forwarding this record.
     StringExtensions extensions;
 };
 
@@ -218,43 +172,20 @@ PersonalData = {? displayName: tstr, NameComponents, ? age: uint, * tstr => tstr
 NameComponents = (? firstName: tstr, ? familyName: tstr)
 ```
 
-The group member is not encoded as a nested map.
+`as_named_group` flattens `firstName` and `familyName` into the enclosing
+map. The compiler requires unique fixed names and at most one
+`as_named_extension` after flattening. Each nested `as_named_map` has its
+own scope.
 
-```cpp
-// Encoded:
-//
-// {
-//   "firstName": "Ada",
-//   "age": 42,
-//   "nickname": "ace"
-// }
-//
-// Not encoded:
-//
-// {
-//   "NameComponents": {
-//     "firstName": "Ada"
-//   },
-//   "age": 42,
-//   "nickname": "ace"
-// }
-```
+The decoder clears the extension map before reading entries. Here it stores
+`"ace"` under `data.extensions.value_["nickname"]`. Use owning keys such as
+`std::string` for non-contiguous or resumable input. Borrowed keys such as
+`std::string_view` require contiguous input that stays alive and unchanged.
 
-Extension fields only receive keys that do not match a known field or group
-field.
-
-```cpp
-// Known keys:
-//   "displayName", "firstName", "familyName", and "age"
-//
-// Extension keys:
-//   "nickname" is decoded into:
-//
-//   data.extensions.value_["nickname"]
-//
-// Without the extension field:
-//   "nickname" is rejected as an unknown key.
-```
+Extension keys must be unique under the extension map's key comparison, even
+with a `std::multimap`. They must also differ from every fixed name, including
+omitted optionals and flattened fields. Both ordinary and resumable encoders
+and decoders reject duplicates.
 
 ## Larger Example
 
@@ -361,22 +292,4 @@ location = (office: tstr, country: tstr, ? timezone: tstr)
 owner = (? givenName: tstr, ? familyName: tstr)
 ```
 
-```cpp
-// Decode checks:
-//   "office" and "country" are required because AccountLocation uses
-//   plain std::string fields.
-//
-//   "timezone" may be absent because it is std::optional<std::string>.
-//
-//   Duplicate known keys are rejected:
-//     "givenName" twice
-//
-//   Duplicate extension keys are rejected:
-//     "nickname" twice
-//
-//   Extension keys must not shadow known fields:
-//     "accountId", "givenName", "familyName", "office", "country",
-//     "timezone", "roles", "counters", and "active"
-//
-//   Named-map keys must be text strings.
-```
+`office` and `country` are required. The optional `timezone` may be absent.

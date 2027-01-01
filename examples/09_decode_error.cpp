@@ -17,7 +17,6 @@ int main() {
     // Define text that cannot be decoded as an integer.
     std::string source = "not an integer";
 
-    // Encode the text value.
     auto encoder = make_encoder(buffer);
     if (!encoder(source)) {
         return 1;

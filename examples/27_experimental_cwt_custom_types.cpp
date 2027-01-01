@@ -78,7 +78,6 @@ int main() {
     // Choose different field names and borrowed text for the receiver.
     app::received_claims received{};
 
-    // Decode one claims map directly into the receiver's application type.
     auto decoder = make_decoder<codec::cwt>(buffer);
     if (!decoder(received) || decoder.tell() != buffer.end()) {
         return 1;

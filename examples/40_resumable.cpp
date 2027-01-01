@@ -46,7 +46,6 @@ int main() {
     assert(first_state == ct::resume_state::need_input);
     std::cout << "first input: " << example::to_hex(first_chunk) << '\n';
 
-    // subspan(2) supplies every byte after the two already supplied.
     const auto last_chunk = bytes.subspan(2);
     input.push_back(last_chunk);
     const auto final_state = operation.resume();

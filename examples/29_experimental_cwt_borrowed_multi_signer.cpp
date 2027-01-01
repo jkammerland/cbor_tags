@@ -86,7 +86,6 @@ int main() {
     byte_segments outgoing;
     std::vector<std::byte> received_buffer;
 
-    // Define the claim that both signers will authenticate.
     cwt::claims_set source{
         .subject = "alice",
     };
@@ -184,7 +183,6 @@ int main() {
     auto signed_token = make_tag_pair(cwt::cose_sign_tag{}, received);
     auto token = make_tag_pair(cwt::cwt_tag{}, signed_token);
 
-    // Decode exactly one complete multi-signer token.
     auto token_decoder = make_decoder<codec::cwt>(received_buffer);
     if (!token_decoder(token) || token_decoder.tell() != received_buffer.end()) {
         return 2;
