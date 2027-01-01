@@ -111,6 +111,39 @@ template <typename BitType> [[nodiscard]] BitType byteswap_bits(BitType value) n
     }
 }
 
+// Volatile elements require individual loads or stores in either byte order.
+template <typename T, typename Word>
+concept BulkSwappableElement =
+    !std::is_volatile_v<T> && (std::is_arithmetic_v<T> || std::same_as<T, float16_t>) &&
+    (std::same_as<Word, std::uint16_t> || std::same_as<Word, std::uint32_t> || std::same_as<Word, std::uint64_t>);
+
+// Wire payloads can be unaligned. Fixed-width copies let the compiler vectorize
+// the byte swaps without forming typed pointers into the byte string.
+template <typename Word> inline void copy_swapped_words(std::byte *destination, const std::byte *source, std::size_t count) noexcept {
+    for (std::size_t index = 0; index < count; ++index) {
+        Word word{};
+        std::memcpy(&word, source + index * sizeof(Word), sizeof(Word));
+        word = byteswap_bits(word);
+        std::memcpy(destination + index * sizeof(Word), &word, sizeof(Word));
+    }
+}
+
+template <typename Word> void copy_swapped_payload(std::span<std::byte> destination, std::span<const std::byte> source) noexcept {
+    const auto count = source.size() / sizeof(Word);
+
+#if defined(__x86_64__) && defined(__linux__) && (defined(__GNUC__) || defined(__clang__))
+    // Four 32-byte vectors amortize dispatch. Compile only the inner loop for AVX2.
+    if (source.size() >= 128U && __builtin_cpu_supports("avx2")) {
+        const auto copy_avx2 = [](std::byte *out, const std::byte *in, std::size_t words)
+                                   __attribute__((target("avx2"))) { copy_swapped_words<Word>(out, in, words); };
+        copy_avx2(destination.data(), source.data(), count);
+        return;
+    }
+#endif
+
+    copy_swapped_words<Word>(destination.data(), source.data(), count);
+}
+
 template <typed_array_byte_order ByteOrder, typename BitType> [[nodiscard]] BitType native_to_wire_bits(BitType bits) noexcept {
     if constexpr (sizeof(BitType) != 1U && !native_matches_byte_order<ByteOrder> &&
                   (std::is_unsigned_v<BitType> || std::same_as<BitType, std::array<std::byte, 16>>)) {
@@ -156,8 +189,10 @@ void write_endian_payload_to(std::span<std::byte> output, std::span<const T> val
     if (values.empty()) {
         return;
     }
-    if constexpr (native_matches_byte_order<ByteOrder>) {
+    if constexpr (native_matches_byte_order<ByteOrder> && !std::is_volatile_v<T>) {
         std::memcpy(output.data(), values.data(), values.size_bytes());
+    } else if constexpr (BulkSwappableElement<T, bit_type>) {
+        copy_swapped_payload<bit_type>(output, std::as_bytes(values));
     } else {
         auto *cursor = output.data();
         for (const auto value : values) {
@@ -191,28 +226,34 @@ template <typename T, typed_array_byte_order ByteOrder, typename AssignPayload>
         });
 }
 
+template <typed_array_byte_order ByteOrder, typename T>
+    requires IsTypedArrayElementFor<T, ByteOrder>
+void read_endian_payload_to(std::span<T> values, std::span<const std::byte> payload) {
+    using value_type = std::remove_cv_t<T>;
+    using bit_type   = typename typed_array_traits<value_type, ByteOrder>::bit_type;
+    static_assert(sizeof(value_type) == sizeof(bit_type));
+
+    if (payload.empty()) {
+        return;
+    }
+    if constexpr (native_matches_byte_order<ByteOrder> && !std::is_volatile_v<T>) {
+        std::memcpy(values.data(), payload.data(), payload.size());
+    } else if constexpr (BulkSwappableElement<T, bit_type>) {
+        copy_swapped_payload<bit_type>(std::as_writable_bytes(values), payload);
+    } else {
+        for (auto &value : values) {
+            value   = from_endian<ByteOrder, value_type>(payload.first(sizeof(T)));
+            payload = payload.subspan(sizeof(T));
+        }
+    }
+}
+
 template <typename T, typed_array_byte_order ByteOrder>
     requires IsTypedArrayElementFor<T, ByteOrder>
 [[nodiscard]] std::vector<std::remove_cv_t<T>> copy_values(std::span<const std::byte> payload) {
     using value_type = std::remove_cv_t<T>;
-    using bit_type   = typename typed_array_traits<value_type, ByteOrder>::bit_type;
-
     std::vector<value_type> values(payload.size() / sizeof(value_type));
-    if (payload.empty()) {
-        return values;
-    }
-    if constexpr (native_matches_byte_order<ByteOrder>) {
-        std::memcpy(values.data(), payload.data(), payload.size());
-    } else {
-        auto *cursor = payload.data();
-        for (auto &value : values) {
-            bit_type wire_bits{};
-            std::memcpy(&wire_bits, cursor, sizeof(wire_bits));
-            const auto native_bits = wire_to_native_bits<ByteOrder>(wire_bits);
-            value                  = std::bit_cast<value_type>(native_bits);
-            cursor += sizeof(wire_bits);
-        }
-    }
+    read_endian_payload_to<ByteOrder>(std::span{values}, payload);
     return values;
 }
 

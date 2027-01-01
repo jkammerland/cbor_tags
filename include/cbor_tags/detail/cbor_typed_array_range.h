@@ -2,12 +2,12 @@
 
 #include "cbor_tags/cbor.h"
 #include "cbor_tags/detail/cbor_extension_decode.h"
+#include "cbor_tags/detail/cbor_typed_array_payload.h"
 
 #include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -38,6 +38,14 @@ concept TypedArrayAfterAppendableRange = requires(R &range, std::ranges::range_v
 
 template <typename R>
 concept TypedArrayAppendableRange = TypedArrayBackAppendableRange<R> || TypedArrayAfterAppendableRange<R>;
+
+// The exact overload must accept this receiver. A const descriptor may
+// expose only a narrower overload even when the mutable type accepts size_t.
+template <typename R>
+concept TypedArrayCountResizableRange = std::ranges::contiguous_range<R> && requires(R &range) {
+    { static_cast<void (std::remove_cvref_t<R>::*)(std::size_t)>(&std::remove_cvref_t<R>::resize) } -> std::invocable<R &, std::size_t>;
+    range.resize(std::size_t{});
+};
 
 template <typename R>
 concept TypedArrayDestinationRange = TypedArrayWritableRange<R>;
@@ -77,8 +85,8 @@ template <TypedArrayDestinationRange R> [[nodiscard]] status_code typed_array_de
     return status_code::success;
 }
 
-template <bool NativeEndian, typename Decoder, TypedArrayDestinationRange R, typename DecodeValue>
-[[nodiscard]] status_code decode_typed_array_range(Decoder &dec, R &range, std::uint64_t byte_count, DecodeValue decode_value) {
+template <rfc8746::typed_array_byte_order ByteOrder, typename Decoder, TypedArrayDestinationRange R>
+[[nodiscard]] status_code decode_typed_array_range(Decoder &dec, R &range, std::uint64_t byte_count) {
     using value_type  = std::ranges::range_value_t<R>;
     const auto count  = byte_count / sizeof(value_type);
     auto       status = typed_array_destination_size_status(range, count);
@@ -92,25 +100,21 @@ template <bool NativeEndian, typename Decoder, TypedArrayDestinationRange R, typ
     }
 
     // A complete contiguous input can be copied straight into existing storage.
-    constexpr bool resize_contiguous = std::ranges::contiguous_range<R> && requires { range.resize(std::size_t{}); };
+    constexpr bool resize_contiguous = TypedArrayCountResizableRange<R>;
     if constexpr (IsContiguous<typename Decoder::input_buffer_type> && std::ranges::contiguous_range<R> &&
                   (!TypedArrayAppendableRange<R> || resize_contiguous)) {
         if constexpr (TypedArrayAppendableRange<R>) {
             range.resize(static_cast<std::size_t>(count));
+            if (typed_array_range_size(range) != count)
+                return status_code::unexpected_group_size;
         }
         return consume_extension_bstring_payload(dec, byte_count, [&](auto &&payload) {
             if (byte_count == 0U) {
                 return status_code::success;
             }
             const auto *bytes = reinterpret_cast<const std::byte *>(std::ranges::data(payload));
-            if constexpr (NativeEndian) {
-                std::memcpy(std::ranges::data(range), bytes, static_cast<std::size_t>(byte_count));
-            } else {
-                for (auto &value : range) {
-                    value = decode_value(std::span<const std::byte>{bytes, sizeof(value_type)});
-                    bytes += sizeof(value_type);
-                }
-            }
+            rfc8746::detail::read_endian_payload_to<ByteOrder>(std::span{std::ranges::data(range), static_cast<std::size_t>(count)},
+                                                               {bytes, static_cast<std::size_t>(byte_count)});
             return status_code::success;
         });
     } else {
@@ -136,7 +140,7 @@ template <bool NativeEndian, typename Decoder, TypedArrayDestinationRange R, typ
                     }
                     byte = static_cast<std::byte>(dec.read_uint8());
                 }
-                write_value(decode_value(std::span<const std::byte>{bytes}));
+                write_value(rfc8746::detail::from_endian<ByteOrder, value_type>(bytes));
             }
             return status_code::success;
         };

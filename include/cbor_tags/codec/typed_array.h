@@ -945,9 +945,7 @@ template <typename Self> struct typed_array : base<Self> {
         }
 
         auto &dec = static_cast<Self &>(*this);
-        return tags::detail::decode_typed_array_range<rfc8746::detail::native_matches_byte_order<byte_order>>(
-            dec, array.values(), byte_count,
-            [](std::span<const std::byte> bytes) { return rfc8746::detail::from_endian<byte_order, value_type>(bytes); });
+        return tags::detail::decode_typed_array_range<byte_order>(dec, array.values(), byte_count);
     }
 
     template <typename T, rfc8746::typed_array_byte_order ByteOrder>
