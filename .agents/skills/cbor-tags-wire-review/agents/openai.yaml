@@ -1,0 +1,4 @@
+interface:
+  display_name: "CBOR Tags Wire Review"
+  short_description: "Check codec dispatch, wire bytes and ownership"
+  default_prompt: "Use $cbor-tags-wire-review to compare the changed API with the ordinary codecs and verify its wire format."

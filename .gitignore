@@ -18,6 +18,7 @@ out/
 CMakeSettings.json
 CLAUDE.md
 AGENTS.md
+!/AGENTS.md
 a.out
 *.pdf
 build*/
