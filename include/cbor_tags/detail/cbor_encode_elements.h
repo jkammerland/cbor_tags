@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 namespace cbor::tags::detail {
 
 struct encoded_element_complete {
@@ -15,11 +17,11 @@ struct encode_elements_available {
 template <typename Encoder>
 concept ReportsShortWrite = requires { typename Encoder::reports_short_write; };
 
-template <typename Encoder, typename T> constexpr bool encode_element(Encoder &encoder, const T &item) {
+template <typename Encoder, typename T> constexpr bool encode_element(Encoder &encoder, T &&item) {
     if constexpr (ReportsShortWrite<Encoder>)
-        return encoder.encode(item);
+        return encoder.encode(std::forward<T>(item));
     else {
-        encoder.encode(item);
+        encoder.encode(std::forward<T>(item));
         return true;
     }
 }

@@ -1,6 +1,7 @@
 #include "test_util.h"
 
 #include <algorithm>
+#include <array>
 #include <cbor_tags/cbor_resumable.h>
 #include <cstddef>
 #include <cstdint>
@@ -109,6 +110,38 @@ template <typename Self> struct offset_temporaries : ct::codec::encoder_base<Sel
     void encode(int &&value) { static_cast<Self &>(*this).encode_major_and_size(static_cast<std::uint64_t>(value) + 1000, std::byte{}); }
 };
 
+template <typename Self> struct offset_integer : ct::codec::encoder_base<Self> {
+    using ct::codec::encoder_base<Self>::encode;
+
+    void encode(ct::positive &value) { static_cast<Self &>(*this).encode_major_and_size(value + 10, std::byte{}); }
+};
+
+template <typename Self> struct reject_tag : ct::codec::decoder_base<Self> {
+    using ct::codec::decoder_base<Self>::decode;
+
+    ct::status_code decode(ct::static_tag<300> &&) { return ct::status_code::unsupported_operation; }
+};
+
+template <typename T> void check_integer_codec(T &value, std::string_view expected) {
+    std::vector<std::byte> ordinary;
+    REQUIRE(ct::make_encoder<offset_integer>(ordinary)(value));
+    CHECK(to_hex(ordinary) == expected);
+
+    auto check_resumable = [&](auto &output) {
+        auto encoder   = ct::make_resumable_encoder<offset_integer>(output);
+        auto operation = encoder(value);
+        REQUIRE(operation.done());
+        REQUIRE(operation.result());
+        REQUIRE(operation.committed_bytes() == expected.size() / 2);
+        CHECK(to_hex(std::span{output}.first(operation.committed_bytes())) == expected);
+    };
+
+    std::vector<std::byte>   growing;
+    std::array<std::byte, 9> bounded{};
+    check_resumable(growing);
+    check_resumable(bounded);
+}
+
 enum class level : int { low = 5 };
 
 struct class_tagged {
@@ -131,9 +164,40 @@ template <typename Self> struct resumable_retry_traits<int, short_integers<Self>
 template <typename Self> struct resumable_retry_traits<int, offset_temporaries<Self>> {
     static constexpr bool encode = true;
 };
+template <typename Self> struct resumable_retry_traits<positive, offset_integer<Self>> {
+    static constexpr bool encode = true;
+};
+template <typename Self> struct resumable_retry_traits<static_tag<300>, reject_tag<Self>> {
+    static constexpr bool decode = true;
+};
 } // namespace cbor::tags
 
 TEST_SUITE("cbor_wire/resumable") {
+    TEST_CASE("integer encoding dispatches the nested positive codec on bounded output") {
+        ct::integer positive{ct::positive{1}};
+        ct::integer negative{ct::negative{1}};
+        check_integer_codec(positive, "0b");
+        check_integer_codec(negative, "20");
+    }
+
+    TEST_CASE("map encoding preserves mutable mapped references") {
+        ct::positive                  value{1};
+        std::map<int, ct::positive &> values{{1, value}};
+        check_integer_codec(values, "a1010b");
+    }
+
+    TEST_CASE("a temporary tag codec can reject a split tag immediately") {
+        const auto   wire = to_bytes("d9");
+        class_tagged value;
+        auto         decoder   = ct::make_resumable_decoder<reject_tag>(wire);
+        auto         operation = decoder(value);
+
+        REQUIRE(operation.done());
+        REQUIRE_FALSE(operation.result());
+        CHECK(operation.result().error() == ct::status_code::unsupported_operation);
+        CHECK(operation.committed_bytes() == 0);
+    }
+
     TEST_CASE("numbers cut off at any byte wait without allocating") {
         check_decode_byte_by_byte<std::uint32_t>("1a00011170", 70000);
         check_decode_byte_by_byte<std::uint8_t>("1b0000000000000007", 7);
