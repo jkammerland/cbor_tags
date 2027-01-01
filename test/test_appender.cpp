@@ -39,10 +39,20 @@ TEST_SUITE("detail/appender") {
             element &operator=(const element &) = default;
             element &operator=(element &&)      = delete;
         };
-        std::array<element, 1>                        items{};
-        cbor::tags::detail::appender<decltype(items)> append;
-        append(items, element{.value = 42});
-        CHECK_EQ(items.front().value, 42);
+        struct mutable_source {
+            int             value{};
+            mutable_source &operator=(mutable_source &)  = default;
+            mutable_source &operator=(mutable_source &&) = delete;
+        };
+
+        const auto check = []<typename T>() {
+            std::array<T, 1>                              items{};
+            cbor::tags::detail::appender<decltype(items)> append;
+            append(items, T{.value = 42});
+            CHECK_EQ(items.front().value, 42);
+        };
+        check.template operator()<element>();
+        check.template operator()<mutable_source>();
     }
 
     TEST_CASE("resuming a map value requires a pending key") {

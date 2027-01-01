@@ -271,7 +271,9 @@ template <typename T> struct appender<T, true> {
 
     constexpr void operator()(T &container, value_type value) {
         ensure_capacity(container, 1);
-        if constexpr (std::is_nothrow_move_assignable_v<value_type> || !std::is_copy_assignable_v<value_type>)
+        // Preserve assignment from a mutable lvalue when a move would throw or is deleted.
+        using destination = decltype(container[head_]);
+        if constexpr (std::is_nothrow_assignable_v<destination, value_type &&> || !std::is_assignable_v<destination, value_type &>)
             container[head_++] = std::move(value);
         else
             container[head_++] = value;
