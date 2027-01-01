@@ -1,4 +1,5 @@
 #include "cwt_openssl_test_support.h"
+#include "require_optional.h"
 
 #include <cbor_tags/cwt/countersignatures.h>
 
@@ -198,13 +199,16 @@ TEST_SUITE("roundtrip/cwt/countersignatures") {
         REQUIRE(bytes);
         basic_header_map<true, countersignature_headers_view> decoded;
         REQUIRE(make_decoder<codec::cwt>(*bytes)(decoded));
-        REQUIRE(decoded.extra.full);
-        REQUIRE(decoded.extra.full->signatures.size() == 1);
-        const auto &countersignature = decoded.extra.full->signatures.front();
+        const auto &signatures = require_optional(decoded.extra.full).signatures;
+        REQUIRE(signatures.size() == 1);
+        const auto &countersignature = signatures.front();
+        REQUIRE(countersignature.signature.size() == 1);
         CHECK(countersignature.signature.front() == std::byte{2});
         CHECK(countersignature.signature.data() >= bytes->data());
         CHECK(countersignature.signature.data() < bytes->data() + bytes->size());
-        REQUIRE(countersignature.unprotected.extra.full);
-        CHECK(countersignature.unprotected.extra.full->signatures.front().signature.front() == std::byte{1});
+        const auto &nested = require_optional(countersignature.unprotected.extra.full).signatures;
+        REQUIRE(nested.size() == 1);
+        REQUIRE(nested.front().signature.size() == 1);
+        CHECK(nested.front().signature.front() == std::byte{1});
     }
 }

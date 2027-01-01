@@ -1,4 +1,5 @@
 #include "range_payload_fixtures.h"
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <array>
@@ -403,9 +404,9 @@ TEST_SUITE("cbor_wire/custom_class_tags") {
 
         std::optional<Record> optional;
         REQUIRE(make_decoder(bytes)(optional));
-        REQUIRE(optional);
-        CHECK_EQ(optional->first, 9U);
-        CHECK_EQ(optional->second, 10U);
+        const auto &record = require_optional(optional);
+        CHECK_EQ(record.first, 9U);
+        CHECK_EQ(record.second, 10U);
 
         std::variant<int, Record> choice;
         REQUIRE(make_decoder(bytes)(choice));

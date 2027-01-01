@@ -1,3 +1,4 @@
+#include "require_optional.h"
 #include "resumable_packet_fixture.h"
 
 #include <algorithm>
@@ -170,24 +171,23 @@ TEST_SUITE("roundtrip/resumable_packets") {
         auto                                            operation = encoder(expected);
         REQUIRE_FALSE(operation.done());
         const auto retained = output.begin().offset();
-        const auto held     = output.publish();
-        REQUIRE(held);
-        REQUIRE(held->last.offset() - held->first.offset() > 2);
+        const auto held     = require_optional(output.publish());
+        REQUIRE(held.last.offset() - held.first.offset() > 2);
 
         std::vector<std::byte> produced;
-        auto                   sent_through = held->first;
+        auto                   sent_through = held.first;
         ++sent_through;
         ++sent_through;
-        copy_bytes(produced, held->first, sent_through);
-        const std::vector<std::byte> pending_send(sent_through, held->last);
+        copy_bytes(produced, held.first, sent_through);
+        const std::vector<std::byte> pending_send(sent_through, held.last);
 
         // A partial send keeps the original packet storage borrowed and unreclaimed.
         output.reclaim_ready();
         CHECK(output.begin().offset() == retained);
         CHECK(operation.resume() == ct::resume_state::need_output);
-        CHECK(std::vector<std::byte>(sent_through, held->last) == pending_send);
-        copy_bytes(produced, sent_through, held->last);
-        output.complete_send(*held);
+        CHECK(std::vector<std::byte>(sent_through, held.last) == pending_send);
+        copy_bytes(produced, sent_through, held.last);
+        output.complete_send(held);
         output.reclaim_ready();
         CHECK(output.begin().offset() > retained);
 

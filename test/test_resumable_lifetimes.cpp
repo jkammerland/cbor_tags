@@ -1,3 +1,4 @@
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <cbor_tags/cbor_decoder.h>
@@ -236,19 +237,19 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         *current = make_resumable_decoder(replacement)(new_value);
         REQUIRE(waiter.done());
         REQUIRE_NOTHROW(waiter.rethrow());
-        REQUIRE(result);
-        REQUIRE_FALSE(*result);
-        CHECK(result->error() == status_code::cancelled);
+        const auto &outcome = require_optional(result);
+        REQUIRE_FALSE(outcome);
+        CHECK(outcome.error() == status_code::cancelled);
         CHECK(notifications == 1);
         CHECK_FALSE(current);
         CHECK(original.releases == 1);
 
         if (transfer) {
-            REQUIRE(retained);
+            auto &replacement_operation = require_optional(retained);
             CHECK(replacement.releases == 0);
             REQUIRE(make_encoder(second)(42));
-            REQUIRE(retained->resume() == resume_state::done);
-            REQUIRE(retained->result());
+            REQUIRE(replacement_operation.resume() == resume_state::done);
+            REQUIRE(replacement_operation.result());
             CHECK(new_value == 42);
             retained.reset();
         }
@@ -278,9 +279,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         CHECK_FALSE(moved);
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK(actual == expected);
     }
 
@@ -297,9 +298,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
             CHECK(resumed);
             REQUIRE(consumer.done());
             CHECK_NOTHROW(consumer.rethrow());
-            REQUIRE(result);
-            REQUIRE_FALSE(*result);
-            CHECK(result->error() == status_code::cancelled);
+            const auto &outcome = require_optional(result);
+            REQUIRE_FALSE(outcome);
+            CHECK(outcome.error() == status_code::cancelled);
         }
 
         const int              expected = 65536;
@@ -319,9 +320,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         auto check_cancelled = [](const raw_consumer &consumer, const std::optional<operation_result> &result) {
             REQUIRE(consumer.done());
             CHECK_NOTHROW(consumer.rethrow());
-            REQUIRE(result);
-            REQUIRE_FALSE(*result);
-            CHECK(result->error() == status_code::cancelled);
+            const auto &outcome = require_optional(result);
+            REQUIRE_FALSE(outcome);
+            CHECK(outcome.error() == status_code::cancelled);
         };
 
         SUBCASE("decode") {
@@ -443,9 +444,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
             REQUIRE(operation.done());
             REQUIRE(consumer.done());
             CHECK_NOTHROW(consumer.rethrow());
-            REQUIRE(result);
-            REQUIRE_FALSE(*result);
-            CHECK(result->error() == status_code::cancelled);
+            const auto &outcome = require_optional(result);
+            REQUIRE_FALSE(outcome);
+            CHECK(outcome.error() == status_code::cancelled);
             REQUIRE_FALSE(operation.result());
             CHECK(operation.result().error() == status_code::cancelled);
             CHECK(operation.committed_bytes() == committed);
@@ -500,9 +501,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
             REQUIRE(waiter.done());
             REQUIRE_NOTHROW(waiter.rethrow());
-            REQUIRE(result);
-            REQUIRE_FALSE(*result);
-            CHECK(result->error() == expected_status);
+            const auto &outcome = require_optional(result);
+            REQUIRE_FALSE(outcome);
+            CHECK(outcome.error() == expected_status);
             REQUIRE_FALSE(operation.result());
             CHECK(operation.result().error() == expected_status);
             CHECK(operation.committed_bytes() == bytes.size());
@@ -552,9 +553,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         CHECK(resumed);
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK(actual == expected);
     }
 
@@ -587,9 +588,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK(actual == expected);
         CHECK_FALSE(operation);
         if (moved) {
@@ -616,9 +617,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK_FALSE(operation);
         std::string actual;
         REQUIRE(make_decoder(bytes)(actual));
@@ -649,8 +650,8 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
         REQUIRE(replacement.done());
         CHECK_NOTHROW(replacement.rethrow());
         CHECK_FALSE(abandoned_result);
-        REQUIRE(result);
-        REQUIRE(*result);
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
         CHECK(actual == expected);
     }
 
@@ -675,9 +676,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE(*result);
-        CHECK(**result == bytes.size());
+        const auto &outcome = require_optional(result);
+        REQUIRE(outcome);
+        CHECK(*outcome == bytes.size());
         CHECK(actual == expected);
     }
 
@@ -701,9 +702,9 @@ TEST_SUITE("roundtrip/resumable_lifetimes") {
 
         REQUIRE(consumer.done());
         CHECK_NOTHROW(consumer.rethrow());
-        REQUIRE(result);
-        REQUIRE_FALSE(*result);
-        CHECK(result->error() == status_code::cancelled);
+        const auto &outcome = require_optional(result);
+        REQUIRE_FALSE(outcome);
+        CHECK(outcome.error() == status_code::cancelled);
         CHECK(frames_destroyed == 1);
         REQUIRE(operation.done());
         REQUIRE_FALSE(operation.result());

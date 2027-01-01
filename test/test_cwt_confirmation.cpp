@@ -1,3 +1,5 @@
+#include "require_optional.h"
+
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/codec/cwt.h>
@@ -19,12 +21,12 @@ TEST_CASE("cwt confirmation keeps independently supplied methods") {
     REQUIRE(make_encoder<codec::cwt>(buffer)(source));
     cwt::confirmation_view<cwt::rsa_public_key_view> received;
     REQUIRE(make_decoder<codec::cwt>(buffer)(received));
-    REQUIRE(received.key);
-    REQUIRE(received.kid);
-    REQUIRE(received.thumbprint);
-    CHECK(std::ranges::equal(received.key->modulus, source.key->modulus));
-    CHECK(std::ranges::equal(*received.kid, *source.kid));
-    CHECK(std::ranges::equal(*received.thumbprint, *source.thumbprint));
+    const auto &key        = require_optional(received.key);
+    const auto &kid        = require_optional(received.kid);
+    const auto &thumbprint = require_optional(received.thumbprint);
+    CHECK(std::ranges::equal(key.modulus, source.key->modulus));
+    CHECK(std::ranges::equal(kid, *source.kid));
+    CHECK(std::ranges::equal(thumbprint, *source.thumbprint));
 }
 
 TEST_SUITE_END();

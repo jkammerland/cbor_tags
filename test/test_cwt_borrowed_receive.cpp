@@ -1,4 +1,5 @@
 #include "cwt_signing_test_support.h"
+#include "require_optional.h"
 
 using namespace cwt_test;
 
@@ -47,7 +48,8 @@ TEST_SUITE("roundtrip/cwt") {
 
         byte_segments outgoing;
         REQUIRE(make_encoder<codec::cwt>(outgoing)(as_cwt(as_cose_sign1(sent))));
-        for (const auto field : {sent.protected_header, *sent.payload, sent.signature}) {
+        const auto &sent_payload = require_optional(sent.payload);
+        for (const auto field : {sent.protected_header, sent_payload, sent.signature}) {
             CHECK(std::ranges::any_of(outgoing, [&](const auto &segment) {
                 return segment.is_borrowed() && segment.data() == field.data() && segment.size() == field.size();
             }));
@@ -60,16 +62,16 @@ TEST_SUITE("roundtrip/cwt") {
         auto            decoder = make_decoder<codec::cwt>(bytes);
         REQUIRE(decoder(token));
         REQUIRE(decoder.tell() == bytes.end());
-        REQUIRE(received.payload);
+        const auto &received_payload = require_optional(received.payload);
         check_borrowed_from(received.protected_header, bytes);
-        check_borrowed_from(*received.payload, bytes);
+        check_borrowed_from(received_payload, bytes);
         check_borrowed_from(received.signature, bytes);
         REQUIRE(verify_sign1<signature_presence_es256_backend>(nullptr, received));
 
         application::identity identity{};
-        auto                  claims_decoder = make_decoder<codec::cwt>(*received.payload);
+        auto                  claims_decoder = make_decoder<codec::cwt>(received_payload);
         REQUIRE(claims_decoder(identity));
-        CHECK(claims_decoder.tell() == received.payload->end());
+        CHECK(claims_decoder.tell() == received_payload.end());
         CHECK(identity.user == source.subject);
         CHECK(identity.deadline == 42);
         check_borrowed_from(std::as_bytes(std::span{identity.user.data(), identity.user.size()}), bytes);

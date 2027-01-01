@@ -3,6 +3,7 @@
 #include "cbor_tags/cbor_encoder.h"
 #include "cbor_tags/extensions/cbor_visualization.h"
 #include "character_traits.h"
+#include "require_optional.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -186,9 +187,9 @@ TEST_CASE("security regression: nested optional variant accepts simple alternati
     REQUIRE(result);
     REQUIRE(std::holds_alternative<std::optional<std::variant<bool, int>>>(decoded));
     const auto &optional_value = std::get<std::optional<std::variant<bool, int>>>(decoded);
-    REQUIRE(optional_value.has_value());
-    REQUIRE(std::holds_alternative<bool>(*optional_value));
-    CHECK_FALSE(std::get<bool>(*optional_value));
+    const auto &value          = require_optional(optional_value);
+    REQUIRE(std::holds_alternative<bool>(value));
+    CHECK_FALSE(std::get<bool>(value));
 }
 
 TEST_CASE("security regression: catch-all simple variant accepts bool simple values") {

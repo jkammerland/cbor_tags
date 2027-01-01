@@ -9,6 +9,7 @@
 #include "cbor_tags/codec/unique_ptr.h"
 #include "cbor_tags/detail/cbor_optional_variant_traits.h"
 #include "cbor_tags/extensions/cbor_visualization.h"
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <array>
@@ -214,8 +215,8 @@ TEST_CASE("custom variant traits decode an optional tagged alternative after a d
     variant received;
     REQUIRE(tags::make_decoder(bytes)(received));
     REQUIRE(received.selected() == 1);
-    REQUIRE(std::get<1>(received.storage).has_value());
-    CHECK(std::get<1>(*std::get<1>(received.storage)) == "ccat");
+    const auto &tagged = require_optional(std::get<1>(received.storage));
+    CHECK(std::get<1>(tagged) == "ccat");
 }
 
 TEST_CASE("variant decoding preserves hard alternative failures") {

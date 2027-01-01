@@ -1,4 +1,5 @@
 #include "cbor_tags/cwt/types.h"
+#include "require_optional.h"
 
 #include <doctest/doctest.h>
 #include <ostream>
@@ -26,12 +27,12 @@ TEST_SUITE("roundtrip/cwt") {
         claims.cwt_id   = std::vector<std::byte>{std::byte{17}, std::byte{34}};
         const auto view = project(claims);
         static_assert(std::same_as<decltype(view), const claims_view>);
-        REQUIRE(view.issuer);
-        CHECK(*view.issuer == *claims.issuer);
-        CHECK(view.issuer->data() == claims.issuer->data());
-        REQUIRE(view.cwt_id);
-        CHECK(view.cwt_id->data() == claims.cwt_id->data());
-        CHECK(view.cwt_id->size() == claims.cwt_id->size());
+        const auto &issuer = require_optional(view.issuer);
+        CHECK(issuer == *claims.issuer);
+        CHECK(issuer.data() == claims.issuer->data());
+        const auto &id = require_optional(view.cwt_id);
+        CHECK(id.data() == claims.cwt_id->data());
+        CHECK(id.size() == claims.cwt_id->size());
 
         const header_map header{.alg = algorithm::es256, .kid = std::nullopt, .crit = {}};
         CHECK(project(header).alg == algorithm::es256);

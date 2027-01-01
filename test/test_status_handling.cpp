@@ -5,6 +5,7 @@
 #include "cbor_tags/cbor_integer.h"
 #include "character_traits.h"
 #include "magic_enum/magic_enum.hpp"
+#include "require_optional.h"
 #include "test_util.h"
 
 #include <algorithm>
@@ -538,8 +539,8 @@ TEST_SUITE("Decoding the wrong thing") {
             }
 
             REQUIRE_EQ(decoded.size(), 2);
-            REQUIRE(decoded[0].has_value());
-            CHECK_EQ(std::string_view(decoded[0]->data(), decoded[0]->size()), std::string_view(long_value));
+            const auto &text = require_optional(decoded[0]);
+            CHECK_EQ(std::string_view(text), std::string_view(long_value));
             CHECK_FALSE(decoded[1].has_value());
         }
 
@@ -564,8 +565,8 @@ TEST_SUITE("Decoding the wrong thing") {
             }
 
             REQUIRE_EQ(decoded.size(), 2);
-            REQUIRE(decoded.at(1).has_value());
-            CHECK_EQ(std::string_view(decoded.at(1)->data(), decoded.at(1)->size()), std::string_view(long_value));
+            const auto &text = require_optional(decoded.at(1));
+            CHECK_EQ(std::string_view(text), std::string_view(long_value));
             CHECK_FALSE(decoded.at(2).has_value());
         }
     }

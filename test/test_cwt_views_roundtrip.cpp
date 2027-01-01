@@ -1,4 +1,5 @@
 #include "cwt_test_support.h"
+#include "require_optional.h"
 
 #include <algorithm>
 #include <cbor_tags/codec/unique_ptr.h>
@@ -46,20 +47,29 @@ TEST_SUITE("roundtrip/cwt") {
             REQUIRE(decoded.cwt_id);
             CHECK(std::ranges::equal(*decoded.cwt_id, *source.cwt_id));
         });
-        auto view = as_view(source);
-        CHECK(view.issuer->data() == source.issuer->data());
-        CHECK(view.subject->data() == source.subject->data());
-        CHECK(std::get<0>(*view.audience).data() == std::get<0>(*source.audience).data());
-        CHECK(view.cwt_id->data() == source.cwt_id->data());
+        auto        view     = as_view(source);
+        const auto &issuer   = require_optional(view.issuer);
+        const auto &subject  = require_optional(view.subject);
+        const auto &audience = require_optional(view.audience);
+        const auto &id       = require_optional(view.cwt_id);
+
+        const auto &original_issuer   = require_optional(source.issuer);
+        const auto &original_subject  = require_optional(source.subject);
+        const auto &original_audience = require_optional(source.audience);
+        const auto &original_id       = require_optional(source.cwt_id);
+
+        CHECK(issuer.data() == original_issuer.data());
+        CHECK(subject.data() == original_subject.data());
+        CHECK(std::get<0>(audience).data() == std::get<0>(original_audience).data());
+        CHECK(id.data() == original_id.data());
     }
 
     TEST_CASE("cwt audience views preserve array shape and borrow each string") {
         claims_set source;
-        source.audience       = std::vector<std::string>{"first", "second"};
-        const auto projection = as_view(source);
-        REQUIRE(projection.audience);
-        const auto &projected = std::get<std::vector<std::string_view>>(*projection.audience);
-        const auto &original  = std::get<std::vector<std::string>>(*source.audience);
+        source.audience        = std::vector<std::string>{"first", "second"};
+        const auto  projection = as_view(source);
+        const auto &projected  = std::get<std::vector<std::string_view>>(require_optional(projection.audience));
+        const auto &original   = std::get<std::vector<std::string>>(*source.audience);
         REQUIRE(projected.size() == 2);
         CHECK(projected[0].data() == original[0].data());
         CHECK(projected[1].data() == original[1].data());
@@ -67,23 +77,23 @@ TEST_SUITE("roundtrip/cwt") {
         REQUIRE(bytes);
         claims_view decoded;
         REQUIRE(make_decoder<codec::cwt>(*bytes)(decoded));
-        REQUIRE(decoded.audience);
-        CHECK(std::get<std::vector<std::string_view>>(*decoded.audience) == projected);
+        const auto &received = require_optional(decoded.audience);
+        CHECK(std::get<std::vector<std::string_view>>(received) == projected);
         const auto reencoded = encode_to_bytes(decoded);
         REQUIRE(reencoded);
         claims_set restored;
         REQUIRE(make_decoder<codec::cwt>(*reencoded)(restored));
         CHECK(restored.audience == source.audience);
 
-        source.audience  = std::vector<std::string>{};
-        const auto empty = as_view(source);
-        REQUIRE(empty.audience);
-        CHECK(std::get<std::vector<std::string_view>>(*empty.audience).empty());
+        source.audience            = std::vector<std::string>{};
+        const auto  empty          = as_view(source);
+        const auto &empty_audience = require_optional(empty.audience);
+        CHECK(std::get<std::vector<std::string_view>>(empty_audience).empty());
         const auto empty_bytes = encode_to_bytes(empty);
         REQUIRE(empty_bytes);
         REQUIRE(make_decoder<codec::cwt>(*empty_bytes)(decoded));
-        REQUIRE(decoded.audience);
-        CHECK(std::get<std::vector<std::string_view>>(*decoded.audience).empty());
+        const auto &decoded_empty = require_optional(decoded.audience);
+        CHECK(std::get<std::vector<std::string_view>>(decoded_empty).empty());
         source.audience.reset();
         CHECK_FALSE(as_view(source).audience);
     }
@@ -112,8 +122,8 @@ TEST_SUITE("roundtrip/cwt") {
         CHECK(decoded.issuer == token.identity.provider);
         CHECK(decoded.subject == token.identity.user);
         CHECK(decoded.expiration == numeric_date{token.deadline});
-        REQUIRE(decoded.cwt_id);
-        CHECK(std::ranges::equal(*decoded.cwt_id, token.nonce));
+        const auto &id = require_optional(decoded.cwt_id);
+        CHECK(std::ranges::equal(id, token.nonce));
     }
 
     TEST_CASE("cose headers and envelopes roundtrip through borrowed models") {
@@ -156,8 +166,12 @@ TEST_SUITE("roundtrip/cwt") {
         });
         const auto borrowed = as_view(multiple);
         CHECK(borrowed.protected_header.data() == multiple.protected_header.data());
-        CHECK(borrowed.payload->data() == multiple.payload->data());
-        CHECK(borrowed.unprotected.kid->data() == multiple.unprotected.kid->data());
+        const auto &payload          = require_optional(borrowed.payload);
+        const auto &kid              = require_optional(borrowed.unprotected.kid);
+        const auto &original_payload = require_optional(multiple.payload);
+        const auto &original_kid     = require_optional(multiple.unprotected.kid);
+        CHECK(payload.data() == original_payload.data());
+        CHECK(kid.data() == original_kid.data());
         REQUIRE(borrowed.signatures.size() == 2);
         CHECK(borrowed.signatures[1].signature.data() == multiple.signatures[1].signature.data());
 
@@ -184,8 +198,11 @@ TEST_SUITE("roundtrip/cwt") {
             REQUIRE(make_decoder<codec::cwt>(*bytes)(decoded));
             CHECK(decoded.context == source.context);
             CHECK(decoded.sign_protected.has_value() == with_signer);
-            if (with_signer)
-                CHECK(std::ranges::equal(*decoded.sign_protected, *source.sign_protected));
+            if (with_signer) {
+                const auto &received = require_optional(decoded.sign_protected);
+                const auto &original = require_optional(source.sign_protected);
+                CHECK(std::ranges::equal(received, original));
+            }
             CHECK(std::ranges::equal(decoded.body_protected, source.body_protected));
             CHECK(std::ranges::equal(decoded.external_aad, source.external_aad));
             CHECK(std::ranges::equal(decoded.payload, source.payload));
@@ -205,8 +222,8 @@ TEST_SUITE("roundtrip/cwt") {
         REQUIRE(bytes);
         std::optional<claims_view> decoded;
         REQUIRE(make_decoder<codec::cwt>(*bytes)(decoded));
-        REQUIRE(decoded);
-        CHECK(decoded->issuer == source.issuer);
+        const auto &claims = require_optional(decoded);
+        CHECK(claims.issuer == source.issuer);
 
         std::vector<std::byte> pointer_bytes;
         auto                   pointer = std::make_unique<claims_view>(projection);

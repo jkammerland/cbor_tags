@@ -1,3 +1,5 @@
+#include "require_optional.h"
+
 #include <algorithm>
 #include <array>
 #include <cbor_tags/cbor_resumable.h>
@@ -258,8 +260,8 @@ template <template <typename> typename... Codecs> void check_overloads() {
         }
         REQUIRE(operation.done());
         REQUIRE(operation.result());
-        REQUIRE(decoded.has_value());
-        CHECK(decoded->value == 242);
+        const auto &packet_value = require_optional(decoded);
+        CHECK(packet_value.value == 242);
     }
 
     const packet           value{7};
@@ -603,8 +605,8 @@ TEST_SUITE("cbor_wire/resumable") {
         auto                 optional_operation = optional_decoder(optional);
         REQUIRE(optional_operation.done());
         REQUIRE(optional_operation.result());
-        REQUIRE(optional.has_value());
-        CHECK(std::get<0>(*optional) == 1256);
+        const auto &inner_value = require_optional(optional);
+        CHECK(std::get<0>(inner_value) == 1256);
 
         outer ordinary;
         int   trailer{};

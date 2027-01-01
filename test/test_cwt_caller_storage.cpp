@@ -1,4 +1,5 @@
 #include "cwt_openssl_test_support.h"
+#include "require_optional.h"
 
 #include <array>
 
@@ -121,12 +122,13 @@ TEST_SUITE("roundtrip/cwt") {
 
         REQUIRE(decode_protected_header(*bytes, borrowed));
         REQUIRE(decode_protected_header(*bytes, owned));
-        REQUIRE(borrowed.kid);
-        REQUIRE(owned.kid);
-        CHECK(std::ranges::equal(*borrowed.kid, *source.kid));
-        CHECK(*owned.kid == *source.kid);
-        CHECK(std::ranges::any_of(*bytes, [&](const auto &byte) { return &byte == borrowed.kid->data(); }));
-        CHECK(owned.kid->data() != borrowed.kid->data());
+        const auto &borrowed_kid = require_optional(borrowed.kid);
+        const auto &owned_kid    = require_optional(owned.kid);
+        const auto &expected_kid = require_optional(source.kid);
+        CHECK(std::ranges::equal(borrowed_kid, expected_kid));
+        CHECK(owned_kid == expected_kid);
+        CHECK(std::ranges::any_of(*bytes, [&](const auto &byte) { return &byte == borrowed_kid.data(); }));
+        CHECK(owned_kid.data() != borrowed_kid.data());
 
         const std::vector<std::byte> empty;
         REQUIRE(decode_protected_header(empty, borrowed));

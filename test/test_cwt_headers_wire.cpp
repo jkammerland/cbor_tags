@@ -1,3 +1,5 @@
+#include "require_optional.h"
+
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/codec/cwt.h>
@@ -44,8 +46,8 @@ TEST_SUITE("cbor_wire/cwt") {
         std::vector<std::byte> input{std::byte{0xa1}, std::byte{0x0f}, std::byte{0xa1}, std::byte{0x01}, std::byte{0x07}};
         cwt::basic_header_map<false, header_wire_test::extra> header;
         REQUIRE(make_decoder<codec::cwt>(input)(header));
-        REQUIRE(header.extra.claims);
-        CHECK(header.extra.claims->at(1) == 7);
+        const auto &claims = require_optional(header.extra.claims);
+        CHECK(claims.at(1) == 7);
     }
 
     TEST_CASE("unknown extension duplicates are rejected") {

@@ -1,3 +1,5 @@
+#include "require_optional.h"
+
 #include <cbor_tags/cbor_decoder.h>
 #include <cbor_tags/cbor_encoder.h>
 #include <cbor_tags/codec/cwt.h>
@@ -153,8 +155,8 @@ TEST_CASE("cwt public key views borrow named owners") {
     auto view = cwt::as_view(key);
     CHECK(view.x.data() == key.x.data());
     CHECK(std::get<std::span<const std::byte>>(view.y).data() == std::get<std::vector<std::byte>>(key.y).data());
-    REQUIRE(view.kid);
-    CHECK(view.kid->data() == key.kid->data());
+    const auto &kid = require_optional(view.kid);
+    CHECK(kid.data() == key.kid->data());
 
     key.curve = "application-curve";
     view      = cwt::as_view(key);

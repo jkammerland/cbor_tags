@@ -931,8 +931,7 @@ TEST_CASE("unique_ptr wire interoperates with optional values") {
     std::optional<std::uint64_t> optional;
     auto                         optional_dec = make_decoder(bytes);
     REQUIRE(optional_dec(optional));
-    REQUIRE(optional);
-    CHECK_EQ(*optional, 7U);
+    REQUIRE_EQ(optional, 7U);
 
     std::vector<std::byte> optional_bytes;
     auto                   optional_enc = make_encoder(optional_bytes);
