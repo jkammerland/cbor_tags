@@ -119,13 +119,9 @@ TEST_CASE("Transforming view 1") {
     CHECK(uppercase_result == "HELLO WORLD");
 }
 
-template <typename Iter1, typename Iter2> class zip_iterator {
-  private:
+template <typename Iter1, typename Iter2> struct zip_iterator {
     Iter1 it1;
     Iter2 it2;
-
-  public:
-    zip_iterator(const Iter1 &it1, const Iter2 &it2) : it1(it1), it2(it2) {}
 
     auto operator*() const { return std::make_pair(*it1, *it2); }
 
@@ -149,8 +145,8 @@ template <typename Range1, typename Range2> class zip_container {
   public:
     zip_container(Range1 &r1, Range2 &r2) : range1(r1), range2(r2) {}
 
-    auto begin() { return zip_iterator<iter1_t, iter2_t>(std::begin(range1), std::begin(range2)); }
-    auto end() { return zip_iterator<iter1_t, iter2_t>(std::end(range1), std::end(range2)); }
+    auto begin() { return zip_iterator<iter1_t, iter2_t>{.it1 = std::begin(range1), .it2 = std::begin(range2)}; }
+    auto end() { return zip_iterator<iter1_t, iter2_t>{.it1 = std::end(range1), .it2 = std::end(range2)}; }
 };
 TEST_CASE("Transforming view 2 - to std::byte view") {
     std::deque<char> char_deque{'H', 'e', 'l', 'l', 'o', ' ', 'W', 'o', 'r', 'l', 'd'};
