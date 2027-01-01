@@ -42,7 +42,7 @@ readme_example() {
 }
 
 mkdir "$work/installed" "$work/checkout"
-readme_example '### Tagged record round trip' cpp > "$work/installed/main.cpp"
+readme_example '## 🔧 Quick Start' cpp > "$work/installed/main.cpp"
 readme_example '### Install and link' cmake > "$work/installed/CMakeLists.txt"
 
 cmake -S "$work/installed" -B "$work/installed/build" -DCMAKE_PREFIX_PATH="$work/prefix"

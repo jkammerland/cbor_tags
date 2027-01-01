@@ -14,28 +14,33 @@ the codec and serialization/tag helpers.
 
 ## Encode and decode claims
 
-Start with the [compiled claims example](../examples/23_experimental_cwt_claims.cpp)
-for a complete encode/decode program with its CDDL and explicit result checks.
-
 ```cpp
+#include <cbor_tags/cbor_message.h>
 #include <cbor_tags/cwt/cwt.h>
+#include <cstdint>
 
 using namespace cbor::tags;
 
-cwt::claims_set claims{
-    .issuer = "coap://as.example.com",
-    .subject = "erikw",
-    .expiration = std::int64_t{1444064944},
-};
+int main() {
+    cwt::claims_set claims{
+        .issuer = "coap://as.example.com",
+        .subject = "erikw",
+        .expiration = std::int64_t{1444064944},
+    };
 
-auto bytes = cwt::encode_to_bytes(claims);
-if (bytes) {
-    cwt::claims_set decoded{};
-    auto decoder = make_decoder<codec::cwt>(*bytes);
-    auto result = decoder(decoded);
-    // Check result before using decoded.
+    auto bytes = cwt::encode_to_bytes(claims);
+    if (!bytes) return 1;
+
+    auto decoded = decode_from<cwt::claims_set, codec::cwt>(*bytes);
+    if (!decoded) return 2;
 }
 ```
+
+`cwt::encode_to_bytes(claims)` installs the CWT codec and returns an owned
+byte vector on success. To write into your own buffer, use
+[`encode_to<codec::cwt>(buffer, claims)`](options.md#message-helpers).
+Select `codec::cwt` explicitly with the message helpers or with
+[`make_encoder` and `make_decoder`](../examples/23_experimental_cwt_claims.cpp).
 
 Claims use the integer labels in [RFC 8392 §3.1](https://www.rfc-editor.org/rfc/rfc8392.html#section-3.1).
 Encoding claims alone does not sign them. The application validates issuer,
@@ -49,10 +54,6 @@ claims.audience = cwt::audience_claim{std::string{"coap://light.example.com"}};
 claims.audience = cwt::audience_claim{
     std::vector<std::string>{"coap://light.example.com", "coap://sensor.example.com"}};
 ```
-
-`encode_to_bytes` installs the CWT codec. With an encoder or decoder of your own,
-select it explicitly with `make_encoder<codec::cwt>` or
-`make_decoder<codec::cwt>`. Omitting it for CWT models is a compile-time error.
 
 ## Borrowed models and application layouts
 
