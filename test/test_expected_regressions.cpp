@@ -77,13 +77,16 @@ constexpr auto expected_fallback_results = std::array{22, 22, 22, 22, 7, 7, 8, 8
 static_assert(implicit_fallback_results<false>() == expected_fallback_results);
 static_assert(implicit_fallback_results<true>() == expected_fallback_results);
 
-struct accepts_anything {
-    template <typename U> constexpr explicit accepts_anything(const U &) {}
+struct accepts_error_tag {
+    template <typename U>
+        requires std::is_same_v<std::remove_cvref_t<U>, ex::unexpect_t>
+    constexpr explicit accepts_error_tag(U &&) {}
 };
-using tagged_result = ex::expected<accepts_anything, explicit_int>;
+using tagged_result = ex::expected<accepts_error_tag, explicit_int>;
 template <typename Tag>
-constexpr bool rejects_error_tag = !std::is_constructible_v<tagged_result, Tag> && !std::is_constructible_v<tagged_result, Tag &> &&
-                                   !std::is_constructible_v<tagged_result, Tag &&>;
+constexpr bool rejects_error_tag = std::is_constructible_v<accepts_error_tag, Tag> && std::is_constructible_v<accepts_error_tag, Tag &> &&
+                                   std::is_constructible_v<accepts_error_tag, Tag &&> && !std::is_constructible_v<tagged_result, Tag> &&
+                                   !std::is_constructible_v<tagged_result, Tag &> && !std::is_constructible_v<tagged_result, Tag &&>;
 static_assert(rejects_error_tag<ex::unexpect_t>);
 static_assert(rejects_error_tag<const ex::unexpect_t>);
 static_assert(rejects_error_tag<volatile ex::unexpect_t>);
