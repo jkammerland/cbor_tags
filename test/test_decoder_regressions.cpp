@@ -161,8 +161,8 @@ struct CountingUnsizedByteRange {
     std::list<std::byte> bytes;
     mutable std::size_t  increments{};
 
-    [[nodiscard]] iterator begin() const noexcept { return {bytes.cbegin(), &increments}; }
-    [[nodiscard]] iterator end() const noexcept { return {bytes.cend(), &increments}; }
+    [[nodiscard]] iterator begin() const noexcept { return {.current = bytes.cbegin(), .increments = &increments}; }
+    [[nodiscard]] iterator end() const noexcept { return {.current = bytes.cend(), .increments = &increments}; }
 };
 
 struct ReserveTrackingIntVector : std::vector<int> {
@@ -211,7 +211,7 @@ struct ReservationProbeRange {
     using value_type = std::uint8_t;
     using size_type  = std::size_t;
 
-    ReservationProbeRange() {}
+    ReservationProbeRange() = default;
 
     std::vector<value_type> values;
     size_type               reserve_calls{};
@@ -732,7 +732,7 @@ TEST_CASE("decoder leaves mutable strings unchanged for truncated definite paylo
 
 TEST_CASE("decoder validates definite string payloads once") {
     SUBCASE("byte string") {
-        CountingSizeByteBuffer input{{std::byte{0x42}, std::byte{0x01}, std::byte{0x02}}};
+        CountingSizeByteBuffer input{.bytes = {std::byte{0x42}, std::byte{0x01}, std::byte{0x02}}};
         std::vector<std::byte> decoded;
         auto                   dec = make_decoder(input);
 
@@ -743,7 +743,7 @@ TEST_CASE("decoder validates definite string payloads once") {
     }
 
     SUBCASE("text string") {
-        CountingSizeByteBuffer input{{std::byte{0x62}, std::byte{'o'}, std::byte{'k'}}};
+        CountingSizeByteBuffer input{.bytes = {std::byte{0x62}, std::byte{'o'}, std::byte{'k'}}};
         std::string            decoded;
         auto                   dec = make_decoder(input);
 
@@ -757,7 +757,7 @@ TEST_CASE("decoder validates definite string payloads once") {
 TEST_CASE("decoder consumes unsized indefinite string chunks in one traversal") {
     SUBCASE("byte string") {
         CountingUnsizedByteRange input{
-            {std::byte{0x5F}, std::byte{0x43}, std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{0xFF}}};
+            .bytes = {std::byte{0x5F}, std::byte{0x43}, std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{0xFF}}};
         std::vector<std::byte> decoded;
         auto                   dec = make_decoder(input);
 
@@ -768,7 +768,7 @@ TEST_CASE("decoder consumes unsized indefinite string chunks in one traversal") 
     }
 
     SUBCASE("text string") {
-        CountingUnsizedByteRange input{{std::byte{0x7F}, std::byte{0x62}, std::byte{'o'}, std::byte{'k'}, std::byte{0xFF}}};
+        CountingUnsizedByteRange input{.bytes = {std::byte{0x7F}, std::byte{0x62}, std::byte{'o'}, std::byte{'k'}, std::byte{0xFF}}};
         std::string              decoded;
         auto                     dec = make_decoder(input);
 
@@ -781,7 +781,7 @@ TEST_CASE("decoder consumes unsized indefinite string chunks in one traversal") 
 
 TEST_CASE("decoder retains unsized indefinite string chunk prefixes after incomplete input") {
     SUBCASE("byte string") {
-        CountingUnsizedByteRange input{{std::byte{0x5F}, std::byte{0x43}, std::byte{0x01}, std::byte{0x02}}};
+        CountingUnsizedByteRange input{.bytes = {std::byte{0x5F}, std::byte{0x43}, std::byte{0x01}, std::byte{0x02}}};
         std::vector<std::byte>   decoded{std::byte{0x99}};
         auto                     dec = make_decoder(input);
 
@@ -795,7 +795,7 @@ TEST_CASE("decoder retains unsized indefinite string chunk prefixes after incomp
     }
 
     SUBCASE("text string") {
-        CountingUnsizedByteRange input{{std::byte{0x7F}, std::byte{0x62}, std::byte{'o'}}};
+        CountingUnsizedByteRange input{.bytes = {std::byte{0x7F}, std::byte{0x62}, std::byte{'o'}}};
         std::string              decoded{"prefix:"};
         auto                     dec = make_decoder(input);
 
@@ -848,7 +848,7 @@ TEST_CASE("decoder reserves definite containers only after a size confirmation")
     }
 
     SUBCASE("unsized input commits a prefix without reservation") {
-        CountingUnsizedByteRange input{{std::byte{0x84}, std::byte{0x01}, std::byte{0x02}}};
+        CountingUnsizedByteRange input{.bytes = {std::byte{0x84}, std::byte{0x01}, std::byte{0x02}}};
         ReserveTrackingIntVector decoded;
         auto                     dec = make_decoder(input);
 
@@ -862,7 +862,7 @@ TEST_CASE("decoder reserves definite containers only after a size confirmation")
     }
 
     SUBCASE("unsized map input commits complete pairs without reservation") {
-        CountingUnsizedByteRange input{{std::byte{0xA2}, std::byte{0x01}, std::byte{0x02}}};
+        CountingUnsizedByteRange input{.bytes = {std::byte{0xA2}, std::byte{0x01}, std::byte{0x02}}};
         ReserveTrackingIntMap    decoded;
         auto                     dec = make_decoder(input);
 
@@ -878,7 +878,7 @@ TEST_CASE("decoder reserves definite containers only after a size confirmation")
 }
 
 TEST_CASE("decoder does not roll back incomplete unsized indefinite elements") {
-    CountingUnsizedByteRange input{{std::byte{0x9F}, std::byte{0x18}}};
+    CountingUnsizedByteRange input{.bytes = {std::byte{0x9F}, std::byte{0x18}}};
     std::vector<int>         decoded;
     auto                     dec = make_decoder(input);
 
@@ -943,7 +943,7 @@ TEST_CASE("decoder rejects definite string targets that alias input storage") {
     SUBCASE("mutable target starts inside input") {
         std::vector<std::byte> input{std::byte{0x41}, std::byte{0xAA}, std::byte{0x00}};
         const auto             original = input;
-        ExternalByteBuffer     target{input.data() + 1, 1, 2};
+        ExternalByteBuffer     target{.storage = input.data() + 1, .current_size = 1, .capacity = 2};
         auto                   dec    = make_decoder(input);
         auto                   result = dec(target);
 
@@ -955,7 +955,7 @@ TEST_CASE("decoder rejects definite string targets that alias input storage") {
     SUBCASE("adjacent input and target ranges do not overlap") {
         std::vector<std::byte> storage{std::byte{0x41}, std::byte{0xAA}, std::byte{0x00}, std::byte{0x00}};
         const auto             input = std::span<const std::byte>{storage}.first<2>();
-        ExternalByteBuffer     target{storage.data() + 2, 1, 2};
+        ExternalByteBuffer     target{.storage = storage.data() + 2, .current_size = 1, .capacity = 2};
         auto                   dec = make_decoder(input);
 
         REQUIRE(dec(target));
@@ -1000,7 +1000,7 @@ TEST_CASE("decoder alias checks can be disabled through compile-time options") {
             std::byte{0x42}, std::byte{0x01}, std::byte{0x02}, std::byte{0x00}, std::byte{0x00},
         };
         const auto         input = std::span<const std::byte>{storage}.first<3>();
-        ExternalByteBuffer target{storage.data(), 3, storage.size()};
+        ExternalByteBuffer target{.storage = storage.data(), .current_size = 3, .capacity = storage.size()};
         auto               dec = make_decoder_with_options<unchecked_aliasing_decoder_options>(input);
 
         REQUIRE(dec(target));
@@ -1014,7 +1014,7 @@ TEST_CASE("decoder alias checks can be disabled through compile-time options") {
             std::byte{0x5F}, std::byte{0x42}, std::byte{0x01}, std::byte{0x02}, std::byte{0xFF}, std::byte{0x00}, std::byte{0x00},
         };
         const auto         input = std::span<const std::byte>{storage}.first<5>();
-        ExternalByteBuffer target{storage.data(), 5, storage.size()};
+        ExternalByteBuffer target{.storage = storage.data(), .current_size = 5, .capacity = storage.size()};
         auto               dec = make_decoder_with_options<unchecked_aliasing_decoder_options>(input);
 
         REQUIRE(dec(target));
@@ -1086,7 +1086,7 @@ TEST_CASE("decoder reserves non-contiguous definite text before mutation") {
 TEST_CASE("decoder does not roll back non-reservable string appends when the destination fails") {
     const std::vector<std::byte> input{std::byte{0x43}, std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}};
     std::array<std::byte, 2>     storage{std::byte{0x01}, std::byte{0x00}};
-    ExternalByteBuffer           decoded{storage.data(), 1, storage.size()};
+    ExternalByteBuffer           decoded{.storage = storage.data(), .current_size = 1, .capacity = storage.size()};
 
     auto dec    = make_decoder(input);
     auto result = dec(decoded);
@@ -1100,7 +1100,7 @@ TEST_CASE("decoder does not roll back non-reservable string appends when the des
 
 TEST_CASE("decoder does not roll back reservable string appends when the destination fails") {
     const std::vector<std::byte> input{std::byte{0x43}, std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}};
-    ThrowingReservableByteBuffer decoded{{std::byte{0x01}}, 1};
+    ThrowingReservableByteBuffer decoded{.bytes = {std::byte{0x01}}, .appends_before_failure = 1};
 
     auto dec    = make_decoder(input);
     auto result = dec(decoded);

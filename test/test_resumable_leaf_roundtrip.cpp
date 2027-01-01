@@ -161,7 +161,7 @@ void check_float_override(const Value &expected, const WireValue &shifted, std::
             auto         decoder = make_resumable_decoder<Codec>(source)(actual);
             if (bytewise) {
                 for (const auto &byte : wire) {
-                    storage.emplace_back(std::span{&byte, 1});
+                    storage.emplace_back(&byte, 1);
                     decoder.resume();
                 }
             } else {
@@ -181,7 +181,7 @@ void check_float_override(const Value &expected, const WireValue &shifted, std::
                 auto encoder = make_resumable_encoder<Codec>(sink)(value);
                 if (bytewise) {
                     for (auto &byte : encoded) {
-                        output.emplace_back(std::span{&byte, 1});
+                        output.emplace_back(&byte, 1);
                         encoder.resume();
                     }
                 } else {
@@ -355,7 +355,7 @@ TEST_SUITE("roundtrip/resumable") {
         std::vector<T> actual;
         auto           decoder = make_resumable_decoder(source)(actual);
         for (const auto &byte : wire) {
-            storage.emplace_back(std::span{&byte, 1});
+            storage.emplace_back(&byte, 1);
             decoder.resume();
         }
         REQUIRE(decoder.result());
@@ -369,7 +369,7 @@ TEST_SUITE("roundtrip/resumable") {
         auto                   wrapped = as_indefinite{expected};
         auto                   encoder = make_resumable_encoder(sink)(wrapped);
         for (auto &byte : encoded) {
-            output.emplace_back(std::span{&byte, 1});
+            output.emplace_back(&byte, 1);
             encoder.resume();
         }
         REQUIRE(encoder.result());
@@ -394,7 +394,7 @@ TEST_SUITE("roundtrip/resumable") {
             auto             decoder = make_resumable_decoder<bool_codec>(source)(actual);
             if (bytewise) {
                 for (const auto &byte : wire) {
-                    storage.emplace_back(std::span{&byte, 1});
+                    storage.emplace_back(&byte, 1);
                     decoder.resume();
                 }
             } else {
@@ -413,7 +413,7 @@ TEST_SUITE("roundtrip/resumable") {
             auto                   encoder = make_resumable_encoder<bool_codec>(sink)(wrapped);
             if (bytewise) {
                 for (auto &byte : encoded) {
-                    output.emplace_back(std::span{&byte, 1});
+                    output.emplace_back(&byte, 1);
                     encoder.resume();
                 }
             } else {
@@ -461,7 +461,7 @@ TEST_SUITE("roundtrip/resumable") {
         auto                   source = make_input_source(storage);
         std::vector<double>    actual;
         auto                   decoder = make_resumable_decoder(source)(actual);
-        storage.emplace_back(input_chunk{input.cbegin(), input.cend()});
+        storage.emplace_back(input.cbegin(), input.cend());
         decoder.resume();
         REQUIRE(decoder.result());
         CHECK(actual == expected);
@@ -472,7 +472,7 @@ TEST_SUITE("roundtrip/resumable") {
         auto                    sink    = make_output_buffer(output_storage);
         auto                    wrapped = as_indefinite{expected};
         auto                    encoder = make_resumable_encoder(sink)(wrapped);
-        output_storage.emplace_back(output_chunk{output.begin(), output.end()});
+        output_storage.emplace_back(output.begin(), output.end());
         encoder.resume();
         REQUIRE(encoder.result());
         std::vector<double> independently_decoded;

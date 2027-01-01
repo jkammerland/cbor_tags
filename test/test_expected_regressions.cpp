@@ -33,7 +33,7 @@ struct comparable {
     comparison_counts    *counts;
     friend equality_proxy operator==(const comparable &left, const comparable &right) {
         ++left.counts->comparisons;
-        return {left.number == right.number, left.counts};
+        return {.equal = left.number == right.number, .counts = left.counts};
     }
 };
 
@@ -314,8 +314,8 @@ TEST_SUITE("expected/contract") {
         };
         for (bool left_value : {false, true}) {
             for (bool same_number : {false, true}) {
-                comparable           left_payload{7, &counts}, right_payload{same_number ? 7 : 8, &counts};
-                result               left = left_value ? result(left_payload) : result(ex::unexpect, left_payload);
+                comparable left_payload{.number = 7, .counts = &counts}, right_payload{.number = same_number ? 7 : 8, .counts = &counts};
+                result     left = left_value ? result(left_payload) : result(ex::unexpect, left_payload);
                 const ex::unexpected unexpected(right_payload);
                 check_comparison([&] { return left == right_payload; }, left_value && same_number, left_value ? 1 : 0);
                 check_comparison([&] { return right_payload == left; }, left_value && same_number, left_value ? 1 : 0);
@@ -344,8 +344,8 @@ TEST_SUITE("expected/contract") {
         };
         for (bool left_value : {false, true}) {
             for (bool same_number : {false, true}) {
-                comparable           left_payload{7, &counts}, right_payload{same_number ? 7 : 8, &counts};
-                result               left = left_value ? result() : result(ex::unexpect, left_payload);
+                comparable left_payload{.number = 7, .counts = &counts}, right_payload{.number = same_number ? 7 : 8, .counts = &counts};
+                result     left = left_value ? result() : result(ex::unexpect, left_payload);
                 const ex::unexpected unexpected(right_payload);
                 check_comparison([&] { return left == unexpected; }, !left_value && same_number, left_value ? 0 : 1);
                 check_comparison([&] { return unexpected == left; }, !left_value && same_number, left_value ? 0 : 1);

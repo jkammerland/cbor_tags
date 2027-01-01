@@ -69,8 +69,8 @@ struct CountingUnsizedHeaderRange {
 
     std::vector<std::uint8_t> bytes;
     mutable std::size_t       increments{};
-    iterator                  begin() const { return {bytes.data(), &increments}; }
-    iterator                  end() const { return {bytes.data() + bytes.size(), &increments}; }
+    iterator                  begin() const { return {.current = bytes.data(), .increments = &increments}; }
+    iterator                  end() const { return {.current = bytes.data() + bytes.size(), .increments = &increments}; }
 };
 
 static_assert(std::ranges::bidirectional_range<CountingUnsizedHeaderRange>);
@@ -230,7 +230,7 @@ TEST_SUITE("cbor_wire/any_headers") {
         };
         check(bytes);
         check(std::deque<std::uint8_t>(bytes.begin(), bytes.end()));
-        check(CountingUnsizedHeaderRange{bytes});
+        check(CountingUnsizedHeaderRange{.bytes = bytes});
     }
 
     TEST_CASE_TEMPLATE("definite direct and variant headers consume only their arguments on supported ranges", Header, as_array_any,
@@ -263,7 +263,7 @@ TEST_SUITE("cbor_wire/any_headers") {
         };
         check(bytes);
         check(std::deque<std::uint8_t>(bytes.begin(), bytes.end()));
-        check(CountingUnsizedHeaderRange{bytes});
+        check(CountingUnsizedHeaderRange{.bytes = bytes});
     }
 
     TEST_CASE_TEMPLATE("reused direct and variant headers reset size and indefinite state", Header, as_array_any, as_map_any, as_text_any,
@@ -308,7 +308,7 @@ TEST_SUITE("cbor_wire/any_headers") {
                 REQUIRE_FALSE(variant_result);
                 CHECK_EQ(variant_result.error(), status_code::incomplete);
 
-                CountingUnsizedHeaderRange unsized{input};
+                CountingUnsizedHeaderRange unsized{.bytes = input};
                 auto                       unsized_dec    = make_decoder(unsized);
                 auto                       unsized_result = unsized_dec(header);
                 REQUIRE_FALSE(unsized_result);
@@ -470,7 +470,7 @@ TEST_SUITE("cbor_wire/any_headers") {
 
     TEST_CASE("unsized string header and explicit payload consumption each traverse once") {
         SUBCASE("byte string") {
-            CountingUnsizedHeaderRange input{{0x43, 0x01, 0x02, 0x03}};
+            CountingUnsizedHeaderRange input{.bytes = {0x43, 0x01, 0x02, 0x03}};
             auto                       dec = make_decoder(input);
             as_bstr_any                header{};
             REQUIRE(dec(header));
@@ -482,7 +482,7 @@ TEST_SUITE("cbor_wire/any_headers") {
             CHECK_EQ(std::ranges::distance(payload), 3);
         }
         SUBCASE("text string") {
-            CountingUnsizedHeaderRange input{{0x62, 'o', 'k'}};
+            CountingUnsizedHeaderRange input{.bytes = {0x62, 'o', 'k'}};
             auto                       dec = make_decoder(input);
             as_text_any                header{};
             REQUIRE(dec(header));
@@ -497,7 +497,7 @@ TEST_SUITE("cbor_wire/any_headers") {
 
     TEST_CASE("incomplete unsized payload consumption retains its destructive cursor") {
         SUBCASE("explicit byte payload") {
-            CountingUnsizedHeaderRange input{{0x45, 0x01, 0x02}};
+            CountingUnsizedHeaderRange input{.bytes = {0x45, 0x01, 0x02}};
             auto                       dec = make_decoder(input);
             as_bstr_any                header{};
             REQUIRE(dec(header));
@@ -508,7 +508,7 @@ TEST_SUITE("cbor_wire/any_headers") {
             CHECK(dec.tell() == input.end());
         }
         SUBCASE("owning text retains its consumed prefix") {
-            CountingUnsizedHeaderRange input{{0x65, 'o', 'k'}};
+            CountingUnsizedHeaderRange input{.bytes = {0x65, 'o', 'k'}};
             std::string                decoded{"prefix:"};
             auto                       dec    = make_decoder(input);
             const auto                 result = dec(decoded);

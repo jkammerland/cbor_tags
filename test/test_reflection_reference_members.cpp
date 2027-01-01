@@ -99,7 +99,7 @@ TEST_CASE("reflection detects arity of aggregates with reference members") {
 TEST_CASE("temporary records preserve the reflection backend's reference member semantics") {
     int               value  = 2;
     const std::string text   = "three";
-    auto              fields = to_tuple(mixed_refs{1, value, text});
+    auto              fields = to_tuple(mixed_refs{.a = 1, .b = value, .c = text});
 
     CHECK_EQ(std::get<0>(fields), 1);
 #if CBOR_TAGS_HAS_BOOST_PFR_NAMES && !CBOR_TAGS_HAS_STD_REFLECTION

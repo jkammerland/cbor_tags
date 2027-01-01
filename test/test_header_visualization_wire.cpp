@@ -204,15 +204,15 @@ TEST_SUITE("cbor_wire/headers_visualization") {
             std::string_view error;
         };
         for (const auto &test : {
-                 example{"01ff", "[1, ", "CBOR break outside indefinite item"},
-                 example{"8201ff", "[[1, ", "CBOR break outside indefinite item"},
-                 example{"820118", "[[1", "Malformed CBOR diagnostic array item 1"},
-                 example{"a101", "[{1: ", "Malformed CBOR diagnostic map value"},
-                 example{"bf01ff", "[{_ 1: ", "CBOR break outside indefinite item"},
-                 example{"c0", "[0(", "Malformed CBOR diagnostic tag payload"},
-                 example{"7f6161", "[(_ \"a\"", "Unterminated indefinite CBOR diagnostic string"},
-                 example{"7f4100ff", "[", "Invalid indefinite CBOR diagnostic string chunk"},
-                 example{"6261", "[", "Unexpected end of input"},
+                 example{.hex = "01ff", .prefix = "[1, ", .error = "CBOR break outside indefinite item"},
+                 example{.hex = "8201ff", .prefix = "[[1, ", .error = "CBOR break outside indefinite item"},
+                 example{.hex = "820118", .prefix = "[[1", .error = "Malformed CBOR diagnostic array item 1"},
+                 example{.hex = "a101", .prefix = "[{1: ", .error = "Malformed CBOR diagnostic map value"},
+                 example{.hex = "bf01ff", .prefix = "[{_ 1: ", .error = "CBOR break outside indefinite item"},
+                 example{.hex = "c0", .prefix = "[0(", .error = "Malformed CBOR diagnostic tag payload"},
+                 example{.hex = "7f6161", .prefix = "[(_ \"a\"", .error = "Unterminated indefinite CBOR diagnostic string"},
+                 example{.hex = "7f4100ff", .prefix = "[", .error = "Invalid indefinite CBOR diagnostic string chunk"},
+                 example{.hex = "6261", .prefix = "[", .error = "Unexpected end of input"},
              }) {
             CAPTURE(test.hex);
             std::string output;
@@ -229,9 +229,9 @@ TEST_SUITE("cbor_wire/headers_visualization") {
             std::string_view error;
         };
         for (const auto &test : {
-                 example{"01ff", "01\n", "Malformed CBOR input: break outside indefinite item"},
-                 example{"816261", "81\n   62\n", "Malformed CBOR input: Unexpected end of input"},
-                 example{"7f4100ff", "7f\n", "Malformed CBOR input: invalid indefinite string chunk"},
+                 example{.hex = "01ff", .prefix = "01\n", .error = "Malformed CBOR input: break outside indefinite item"},
+                 example{.hex = "816261", .prefix = "81\n   62\n", .error = "Malformed CBOR input: Unexpected end of input"},
+                 example{.hex = "7f4100ff", .prefix = "7f\n", .error = "Malformed CBOR input: invalid indefinite string chunk"},
              }) {
             CAPTURE(test.hex);
             std::string output;

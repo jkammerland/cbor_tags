@@ -87,8 +87,8 @@ struct counted_sized_chunk {
     counted_sized_chunk(counted_sized_chunk &&)                 = default;
     counted_sized_chunk &operator=(counted_sized_chunk &&)      = default;
 
-    counted_iterator begin() { return {bytes.begin(), increments}; }
-    counted_iterator end() { return {bytes.end(), increments}; }
+    counted_iterator begin() { return {.position = bytes.begin(), .increments = increments}; }
+    counted_iterator end() { return {.position = bytes.end(), .increments = increments}; }
     std::size_t      size() const { return bytes.size(); }
 };
 
@@ -333,7 +333,8 @@ TEST_SUITE("resumable/source") {
         std::list<std::byte> appended{std::byte{5}};
         std::size_t          increments{};
         const auto           middle = std::next(bytes.begin(), 2);
-        unsized_storage      storage{{counted_iterator{bytes.begin(), &increments}, counted_iterator{middle, &increments}}};
+        unsized_storage      storage{{counted_iterator{.position = bytes.begin(), .increments = &increments},
+                                      counted_iterator{.position = middle, .increments = &increments}}};
         auto                 source = ct::make_input_source(storage);
         auto                 cursor = source.begin();
         REQUIRE(source.advance(cursor, 2) == 2);
@@ -347,8 +348,10 @@ TEST_SUITE("resumable/source") {
             CHECK(increments == 2);
         }
 
-        storage.back() = unsized_chunk{counted_iterator{bytes.begin(), &increments}, counted_iterator{bytes.end(), &increments}};
-        storage.emplace_back(counted_iterator{appended.begin(), &increments}, counted_iterator{appended.end(), &increments});
+        storage.back() = unsized_chunk{counted_iterator{.position = bytes.begin(), .increments = &increments},
+                                       counted_iterator{.position = bytes.end(), .increments = &increments}};
+        storage.emplace_back(counted_iterator{.position = appended.begin(), .increments = &increments},
+                             counted_iterator{.position = appended.end(), .increments = &increments});
         source.refresh();
         CHECK(increments == 2);
         REQUIRE(*cursor == std::byte{3});
@@ -685,7 +688,8 @@ TEST_SUITE("resumable/source") {
         auto                 source = ct::make_input_source(storage);
         T                    actual;
         auto                 operation = ct::make_resumable_decoder(source)(actual);
-        storage.emplace_back(unsized_chunk{counted_iterator{header.begin(), &increments}, counted_iterator{header.end(), &increments}});
+        storage.emplace_back(counted_iterator{.position = header.begin(), .increments = &increments},
+                             counted_iterator{.position = header.end(), .increments = &increments});
         operation.resume();
 
         REQUIRE_FALSE(operation.done());
@@ -695,7 +699,8 @@ TEST_SUITE("resumable/source") {
         const auto capacity = actual.capacity();
 
         // Admit the complete payload so only a prewalk, not retries, can add traversal.
-        storage.emplace_back(unsized_chunk{counted_iterator{payload.begin(), &increments}, counted_iterator{payload.end(), &increments}});
+        storage.emplace_back(counted_iterator{.position = payload.begin(), .increments = &increments},
+                             counted_iterator{.position = payload.end(), .increments = &increments});
 
         operation.resume();
         REQUIRE(operation.done());
@@ -722,7 +727,8 @@ TEST_SUITE("resumable/source") {
         auto                      source = ct::make_input_source(storage);
         std::vector<std::int64_t> actual;
         auto                      operation = ct::make_resumable_decoder(source)(actual);
-        storage.emplace_back(unsized_chunk{counted_iterator{header.begin(), &increments}, counted_iterator{header.end(), &increments}});
+        storage.emplace_back(counted_iterator{.position = header.begin(), .increments = &increments},
+                             counted_iterator{.position = header.end(), .increments = &increments});
         operation.resume();
 
         REQUIRE_FALSE(operation.done());
@@ -731,7 +737,8 @@ TEST_SUITE("resumable/source") {
         CHECK(increments == header_wire.size());
         const auto capacity = actual.capacity();
 
-        storage.emplace_back(unsized_chunk{counted_iterator{payload.begin(), &increments}, counted_iterator{payload.end(), &increments}});
+        storage.emplace_back(counted_iterator{.position = payload.begin(), .increments = &increments},
+                             counted_iterator{.position = payload.end(), .increments = &increments});
 
         operation.resume();
         REQUIRE(operation.done());
@@ -753,8 +760,10 @@ TEST_SUITE("resumable/source") {
         auto                 source = ct::make_input_source(storage);
 
         // Admit the complete item before decoding, so retries cannot add legitimate traversal.
-        storage.emplace_back(unsized_chunk{counted_iterator{bytes.begin(), &increments}, counted_iterator{middle, &increments}});
-        storage.emplace_back(unsized_chunk{counted_iterator{middle, &increments}, counted_iterator{bytes.end(), &increments}});
+        storage.emplace_back(counted_iterator{.position = bytes.begin(), .increments = &increments},
+                             counted_iterator{.position = middle, .increments = &increments});
+        storage.emplace_back(counted_iterator{.position = middle, .increments = &increments},
+                             counted_iterator{.position = bytes.end(), .increments = &increments});
         source.refresh();
         CHECK(increments == 0U);
         std::vector<std::int64_t> actual;
@@ -807,11 +816,11 @@ TEST_SUITE("resumable/source") {
         auto          cursor = source.begin();
         CHECK(cursor == source.end());
 
-        storage.emplace_back(std::span<const std::byte>{});
+        storage.emplace_back();
         source.refresh();
         CHECK(storage.size() == 1);
 
-        storage.emplace_back(std::span<const std::byte>{});
+        storage.emplace_back();
         storage.emplace_back(first);
         source.refresh();
         CHECK(source.size() == 2);
@@ -874,9 +883,11 @@ TEST_SUITE("resumable/source") {
         std::size_t          increments{};
         unsized_storage      storage;
         auto                 source = ct::make_input_source(storage);
-        storage.emplace_back(unsized_chunk{counted_iterator{first.begin(), &increments}, counted_iterator{first.end(), &increments}});
+        storage.emplace_back(counted_iterator{.position = first.begin(), .increments = &increments},
+                             counted_iterator{.position = first.end(), .increments = &increments});
         source.refresh();
-        storage.emplace_back(unsized_chunk{counted_iterator{second.begin(), &increments}, counted_iterator{second.end(), &increments}});
+        storage.emplace_back(counted_iterator{.position = second.begin(), .increments = &increments},
+                             counted_iterator{.position = second.end(), .increments = &increments});
         source.refresh();
         CHECK(increments == 0);
 
@@ -964,7 +975,7 @@ TEST_SUITE("resumable/source") {
         output.commit();
 
         std::list<decltype(std::ranges::subrange(output.begin(), output.position()))> input_descriptors;
-        input_descriptors.push_back(std::ranges::subrange(output.begin(), output.position()));
+        input_descriptors.emplace_back(output.begin(), output.position());
         auto                       input   = ct::make_input_source(input_descriptors);
         auto                       decoder = ct::make_decoder(input);
         std::vector<std::uint32_t> decoded;
@@ -978,8 +989,10 @@ TEST_SUITE("resumable/source") {
         std::size_t          increments{};
         unsized_storage      storage;
         auto                 source = ct::make_output_buffer(storage);
-        storage.emplace_back(unsized_chunk{counted_iterator{first.begin(), &increments}, counted_iterator{first.end(), &increments}});
-        storage.emplace_back(unsized_chunk{counted_iterator{second.begin(), &increments}, counted_iterator{second.end(), &increments}});
+        storage.emplace_back(counted_iterator{.position = first.begin(), .increments = &increments},
+                             counted_iterator{.position = first.end(), .increments = &increments});
+        storage.emplace_back(counted_iterator{.position = second.begin(), .increments = &increments},
+                             counted_iterator{.position = second.end(), .increments = &increments});
         source.refresh();
         CHECK_FALSE(source.borrow_window().has_value());
         CHECK(increments == 0);

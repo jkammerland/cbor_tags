@@ -119,13 +119,9 @@ TEST_CASE("Transforming view 1") {
     CHECK(uppercase_result == "HELLO WORLD");
 }
 
-template <typename Iter1, typename Iter2> class zip_iterator {
-  private:
+template <typename Iter1, typename Iter2> struct zip_iterator {
     Iter1 it1;
     Iter2 it2;
-
-  public:
-    zip_iterator(Iter1 it1, Iter2 it2) : it1(std::move(it1)), it2(std::move(it2)) {}
 
     auto operator*() const { return std::make_pair(*it1, *it2); }
 
@@ -149,8 +145,8 @@ template <typename Range1, typename Range2> class zip_container {
   public:
     zip_container(Range1 &r1, Range2 &r2) : range1(r1), range2(r2) {}
 
-    auto begin() { return zip_iterator<iter1_t, iter2_t>(std::begin(range1), std::begin(range2)); }
-    auto end() { return zip_iterator<iter1_t, iter2_t>(std::end(range1), std::end(range2)); }
+    auto begin() { return zip_iterator<iter1_t, iter2_t>{.it1 = std::begin(range1), .it2 = std::begin(range2)}; }
+    auto end() { return zip_iterator<iter1_t, iter2_t>{.it1 = std::end(range1), .it2 = std::end(range2)}; }
 };
 TEST_CASE("Transforming view 2 - to std::byte view") {
     std::deque<char> char_deque{'H', 'e', 'l', 'l', 'o', ' ', 'W', 'o', 'r', 'l', 'd'};
@@ -158,10 +154,12 @@ TEST_CASE("Transforming view 2 - to std::byte view") {
     // Convert to std::byte view
     auto byte_view = char_deque | std::views::transform([](char c) { return static_cast<std::byte>(c); });
 
-    // Check all bytes are correct
+    std::size_t visited{};
     for (auto [original, transformed] : zip_container(char_deque, byte_view)) {
         CHECK(static_cast<char>(transformed) == original);
+        ++visited;
     }
+    CHECK_EQ(visited, char_deque.size());
 }
 
 TEST_CASE("Transforming view 3 - wrapper_view") {
@@ -362,7 +360,7 @@ TEST_CASE("explicit map range wrappers encode transformed pair views") {
     CHECK_EQ(to_hex(buffer), "a201020304");
 
     buffer.clear();
-    auto member_pairs = std::array{member_pair_entry{1, 2}, member_pair_entry{3, 4}};
+    auto member_pairs = std::array{member_pair_entry{.first = 1, .second = 2}, member_pair_entry{.first = 3, .second = 4}};
     REQUIRE(enc(as_map_range(member_pairs)));
     CHECK_EQ(to_hex(buffer), "a201020304");
 

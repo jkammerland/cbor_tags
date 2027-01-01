@@ -56,7 +56,7 @@ constexpr bool trivial_object_assignment() {
     using result    = ex::expected<record, std::array<int, 2>>;
     const auto make = [&](bool success, int n) {
         if (success)
-            return result(std::in_place, record{{n, n + 1, n + 2}, &marker});
+            return result(std::in_place, record{.numbers = {n, n + 1, n + 2}, .address = &marker});
         return result(ex::unexpect, std::array{n, n + 1});
     };
     const auto matches = [&](const result &r, bool success, int n) {

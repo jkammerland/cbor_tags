@@ -69,7 +69,7 @@ TEST_SUITE("roundtrip/message") {
     }
 
     TEST_CASE("message helpers return independent owning records from contiguous and non-contiguous input") {
-        const record source{42, {"ready", "", "ok"}};
+        const record source{.sequence = 42, .labels = {"ready", "", "ok"}};
         const auto   encoded = encode_to_bytes(source);
         static_assert(std::same_as<decltype(encoded), const expected<bytes, status_code>>);
         REQUIRE(encoded);
@@ -78,7 +78,7 @@ TEST_SUITE("roundtrip/message") {
         static_assert(std::same_as<decltype(first), expected<record, decode_error>>);
         REQUIRE(first);
         CHECK_EQ(*first, source);
-        first->labels.push_back("local");
+        first->labels.emplace_back("local");
 
         const std::list<std::byte> nodes{encoded->begin(), encoded->end()};
         const auto                 second = decode_exact<record>(nodes);
@@ -140,7 +140,7 @@ TEST_SUITE("roundtrip/message") {
     }
 
     TEST_CASE("a group encoded with only a return type decodes with the default options") {
-        const record source{42, {"ready"}};
+        const record source{.sequence = 42, .labels = {"ready"}};
         const auto   encoded = encode_to_bytes(source, Options<default_expected>{});
         REQUIRE(encoded);
 

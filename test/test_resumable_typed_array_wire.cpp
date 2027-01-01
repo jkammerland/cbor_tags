@@ -480,7 +480,7 @@ TEST_SUITE("cbor_wire/resumable_typed_array") {
         array_type   actual;
         {
             auto operation = make_resumable_decoder<codec::typed_array>(source)(actual);
-            chunks.emplace_back(std::span<const std::byte>{bytes});
+            chunks.emplace_back(bytes);
             operation.resume();
             REQUIRE(operation.result());
             CHECK(*operation.result() == encoded.size());
@@ -504,7 +504,7 @@ TEST_SUITE("cbor_wire/resumable_typed_array") {
             output_chunks          chunks;
             auto                   sink      = make_output_buffer(chunks);
             auto                   operation = make_resumable_encoder<codec::typed_array>(sink)(expected);
-            chunks.emplace_back(std::span{bytes});
+            chunks.emplace_back(bytes);
             operation.resume();
             if (size == encoded.size()) {
                 REQUIRE(operation.done());

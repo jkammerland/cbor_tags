@@ -13,7 +13,7 @@ TEST_SUITE("cbor_wire/cwt") {
             int left;
             int right;
         };
-        const pair             source{10, 11};
+        const pair             source{.left = 10, .right = 11};
         const auto             fields = cwt::fields(cwt::field<1>(source));
         std::vector<std::byte> buffer;
         REQUIRE(make_encoder<codec::cwt>(buffer)(fields));
@@ -54,7 +54,7 @@ TEST_SUITE("cbor_wire/cwt") {
     }
 
     TEST_CASE("custom fields reject duplicate known and unknown labels") {
-        for (const auto input :
+        for (const auto &input :
              {std::vector<std::byte>{std::byte{0xa2}, std::byte{0x01}, std::byte{0x00}, std::byte{0x18}, std::byte{0x01}, std::byte{0x00}},
               std::vector<std::byte>{std::byte{0xa2}, std::byte{0x02}, std::byte{0x00}, std::byte{0x02}, std::byte{0x00}},
               std::vector<std::byte>{std::byte{0xa2}, std::byte{0x61}, std::byte{'x'}, std::byte{0x00}, std::byte{0x61}, std::byte{'x'},

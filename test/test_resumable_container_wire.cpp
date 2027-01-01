@@ -68,11 +68,11 @@ template <typename T> void check_integer_array_splits(std::string_view hex, cons
         auto           source = make_input_source(storage);
         std::vector<T> actual;
         auto           operation = make_resumable_decoder(source)(actual);
-        storage.emplace_back(std::span<const std::byte>{});
+        storage.emplace_back();
         storage.emplace_back(input.first(cut));
         operation.resume();
         REQUIRE_FALSE(operation.done());
-        storage.emplace_back(std::span<const std::byte>{});
+        storage.emplace_back();
         storage.emplace_back(input.subspan(cut));
         operation.resume();
 
@@ -141,7 +141,7 @@ TEST_SUITE("cbor_wire/resumable") {
             const auto capacity     = actual.capacity();
             const auto payload_size = truncated ? 3U : payload.size();
             for (const auto &byte : std::span{payload}.first(payload_size)) {
-                storage.emplace_back(std::span{&byte, 1});
+                storage.emplace_back(&byte, 1);
                 operation.resume();
                 CHECK(resource.allocations == 1U);
                 CHECK(actual.capacity() == capacity);
@@ -350,7 +350,7 @@ TEST_SUITE("cbor_wire/resumable") {
                 }
                 CHECK(to_hex(operation.remaining_input()) == to_hex(input.subspan(committed_bytes, cut - committed_bytes)));
 
-                storage.emplace_back(std::span<const std::byte>{});
+                storage.emplace_back();
 
                 storage.emplace_back(input.subspan(cut));
 
@@ -452,10 +452,10 @@ TEST_SUITE("cbor_wire/resumable") {
             status_code      status;
         };
         const failure cases[]{
-            {"bf010202ff090000000000000000", "ff090000000000000000", status_code::malformed_structure},
-            {"bf01021cff090000000000000000", "1cff090000000000000000", status_code::invalid_additional_info},
-            {"a20102021b000000010000000009", "1b000000010000000009", status_code::no_match_for_uint_on_buffer},
-            {"bf0102", "", status_code::incomplete},
+            {.hex = "bf010202ff090000000000000000", .tail = "ff090000000000000000", .status = status_code::malformed_structure},
+            {.hex = "bf01021cff090000000000000000", .tail = "1cff090000000000000000", .status = status_code::invalid_additional_info},
+            {.hex = "a20102021b000000010000000009", .tail = "1b000000010000000009", .status = status_code::no_match_for_uint_on_buffer},
+            {.hex = "bf0102", .tail = "", .status = status_code::incomplete},
         };
         for (const auto &test : cases) {
             CAPTURE(test.hex);

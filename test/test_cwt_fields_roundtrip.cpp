@@ -230,7 +230,7 @@ TEST_SUITE("roundtrip/cwt") {
             static_tag<42> cbor_tag;
             unsigned       value;
         };
-        const std::array  items{tagged{{}, 11}, tagged{{}, 12}};
+        const std::array  items{tagged{.cbor_tag = {}, .value = 11}, tagged{.cbor_tag = {}, .value = 12}};
         const std::array  entries{std::pair{1, 7}, std::pair{2, 8}};
         std::vector<bool> flags{true, false};
 

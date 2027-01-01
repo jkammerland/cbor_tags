@@ -75,7 +75,7 @@ bounded_typed_report_value semantic_value(const bounded_typed_report &report) {
         result = std::get<1>(report.result);
     }
 
-    return {report.state, std::move(samples), std::move(result), report.groups};
+    return {.state = report.state, .samples = std::move(samples), .result = std::move(result), .groups = report.groups};
 }
 
 struct dynamic_bounded_typed_report {
@@ -98,11 +98,11 @@ struct dynamic_bounded_typed_report_value {
 
 dynamic_bounded_typed_report make_dynamic_bounded_typed_report_output() {
     return {
-        bounded_typed_report_state::idle,
-        dynamic_bounded_size<typed_array<std::int32_t>>{typed_array<std::int32_t>{}, 1, 3},
-        std::nullopt,
-        typed_array<double>{},
-        {},
+        .state   = bounded_typed_report_state::idle,
+        .samples = dynamic_bounded_size<typed_array<std::int32_t>>{typed_array<std::int32_t>{}, 1, 3},
+        .note    = std::nullopt,
+        .result  = typed_array<double>{},
+        .groups  = {},
     };
 }
 
@@ -114,7 +114,11 @@ dynamic_bounded_typed_report_value semantic_value(const dynamic_bounded_typed_re
         result = std::get<1>(report.result);
     }
 
-    return {report.state, report.samples.value().values(), report.note, std::move(result), report.groups};
+    return {.state   = report.state,
+            .samples = report.samples.value().values(),
+            .note    = report.note,
+            .result  = std::move(result),
+            .groups  = report.groups};
 }
 
 template <typename Self> struct toy_codec : codec::base<Self> {
@@ -1596,10 +1600,10 @@ TEST_CASE("rfc8746 bounded typed arrays enforce element counts") {
 TEST_CASE("rfc8746 bounded typed arrays roundtrip aggregate composition") {
     SUBCASE("typed alternatives with nested containers") {
         bounded_typed_report input{
-            bounded_typed_report_state::active,
-            bounded_size<typed_array<std::int32_t>, 1, 3>{typed_array<std::int32_t>{{1, -2, 3}}},
-            bounded_size<typed_array<double>, 1, 2>{typed_array<double>{{1.5, -2.25}}},
-            {{"primary", {{1, 2}, {3}}}, {"secondary", {{4, 5, 6}}}},
+            .state   = bounded_typed_report_state::active,
+            .samples = bounded_size<typed_array<std::int32_t>, 1, 3>{typed_array<std::int32_t>{{1, -2, 3}}},
+            .result  = bounded_size<typed_array<double>, 1, 2>{typed_array<double>{{1.5, -2.25}}},
+            .groups  = {{"primary", {{1, 2}, {3}}}, {"secondary", {{4, 5, 6}}}},
         };
 
         const auto output = test_support::roundtrip<codec::typed_array>(input);
@@ -1608,10 +1612,10 @@ TEST_CASE("rfc8746 bounded typed arrays roundtrip aggregate composition") {
 
     SUBCASE("null optional and text variant alternative") {
         bounded_typed_report input{
-            bounded_typed_report_state::idle,
-            std::nullopt,
-            std::string{"offline"},
-            {{"empty", {}}},
+            .state   = bounded_typed_report_state::idle,
+            .samples = std::nullopt,
+            .result  = std::string{"offline"},
+            .groups  = {{"empty", {}}},
         };
 
         const auto output = test_support::roundtrip<codec::typed_array>(input);
@@ -1734,11 +1738,11 @@ TEST_CASE("rfc8746 dynamically bounded typed arrays roundtrip preconfigured aggr
 
     SUBCASE("typed variant and engaged optional") {
         dynamic_bounded_typed_report input{
-            bounded_typed_report_state::active,
-            dynamic_bounded_size<typed_array<std::int32_t>>{typed_array<std::int32_t>{{1, -2, 3}}, 1, 3},
-            std::string{"calibrated"},
-            typed_array<double>{{1.5, -2.25}},
-            {{"primary", {{1, 2}, {3}}}, {"secondary", {{4, 5, 6}}}},
+            .state   = bounded_typed_report_state::active,
+            .samples = dynamic_bounded_size<typed_array<std::int32_t>>{typed_array<std::int32_t>{{1, -2, 3}}, 1, 3},
+            .note    = std::string{"calibrated"},
+            .result  = typed_array<double>{{1.5, -2.25}},
+            .groups  = {{"primary", {{1, 2}, {3}}}, {"secondary", {{4, 5, 6}}}},
         };
 
         check_roundtrip(input);
@@ -1746,11 +1750,11 @@ TEST_CASE("rfc8746 dynamically bounded typed arrays roundtrip preconfigured aggr
 
     SUBCASE("text variant and disengaged optional") {
         dynamic_bounded_typed_report input{
-            bounded_typed_report_state::idle,
-            dynamic_bounded_size<typed_array<std::int32_t>>{typed_array<std::int32_t>{0}, 1, 3},
-            std::nullopt,
-            std::string{"offline"},
-            {{"empty", {}}},
+            .state   = bounded_typed_report_state::idle,
+            .samples = dynamic_bounded_size<typed_array<std::int32_t>>{typed_array<std::int32_t>{0}, 1, 3},
+            .note    = std::nullopt,
+            .result  = std::string{"offline"},
+            .groups  = {{"empty", {}}},
         };
 
         check_roundtrip(input);

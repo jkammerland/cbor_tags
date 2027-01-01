@@ -99,13 +99,13 @@ nullable_typed_report_value semantic_value(const nullable_typed_report &report) 
     }
 
     return {
-        report.state,
-        report.note,
-        report.samples.values(),
-        std::move(result),
-        report.owner ? std::optional<codec_owner>{*report.owner} : std::nullopt,
-        report.observer ? std::optional<codec_owner>{*report.observer} : std::nullopt,
-        report.groups,
+        .state    = report.state,
+        .note     = report.note,
+        .samples  = report.samples.values(),
+        .result   = std::move(result),
+        .owner    = report.owner ? std::optional<codec_owner>{*report.owner} : std::nullopt,
+        .observer = report.observer ? std::optional<codec_owner>{*report.observer} : std::nullopt,
+        .groups   = report.groups,
     };
 }
 
@@ -183,19 +183,30 @@ TEST_CASE("custom codec roundtrips realistic aggregate composition") {
     };
 
     const std::vector<compact_codec_event> events{
-        {"temperature", std::int64_t{-12}, std::string{"C"}, {{1, 2, 3}, {4}}},
-        {"mode", std::string{"maintenance"}, std::nullopt, {{5, 6}}},
-        {"interlock", true, std::nullopt, {}},
+        {.name = "temperature", .value = std::int64_t{-12}, .unit = std::string{"C"}, .windows = {{1, 2, 3}, {4}}},
+        {.name = "mode", .value = std::string{"maintenance"}, .unit = std::nullopt, .windows = {{5, 6}}},
+        {.name = "interlock", .value = true, .unit = std::nullopt, .windows = {}},
     };
     const std::map<std::string, std::vector<int>> history{{"recent", {1, 2, 3}}, {"older", {4}}};
 
     SUBCASE("text result and engaged optional") {
-        check_roundtrip({codec_report_state::active, std::string{"calibrated"}, events, std::string{"ready"}, history});
+        check_roundtrip({.state   = codec_report_state::active,
+                         .note    = std::string{"calibrated"},
+                         .events  = events,
+                         .result  = std::string{"ready"},
+                         .history = history});
     }
     SUBCASE("array result and disengaged optional") {
-        check_roundtrip({codec_report_state::idle, std::nullopt, events, std::vector<int>{7, 8, 9}, history});
+        check_roundtrip({.state   = codec_report_state::idle,
+                         .note    = std::nullopt,
+                         .events  = events,
+                         .result  = std::vector<int>{7, 8, 9},
+                         .history = history});
     }
-    SUBCASE("simple result") { check_roundtrip({codec_report_state::degraded, std::string{"fault"}, events, false, history}); }
+    SUBCASE("simple result") {
+        check_roundtrip(
+            {.state = codec_report_state::degraded, .note = std::string{"fault"}, .events = events, .result = false, .history = history});
+    }
 }
 
 TEST_CASE("typed array and unique pointer codecs roundtrip aggregate composition") {
@@ -206,13 +217,13 @@ TEST_CASE("typed array and unique pointer codecs roundtrip aggregate composition
 
     SUBCASE("typed result with engaged pointers and optional") {
         nullable_typed_report input{
-            codec_report_state::active,
-            std::string{"calibrated"},
-            typed_array<std::int32_t>{{1, -2, 3}},
-            typed_array<double>{{1.5, -2.25}},
-            std::make_unique<codec_owner>(codec_owner{1, "primary", {"write", "read"}}),
-            std::make_unique<codec_owner>(codec_owner{2, "observer", {"read"}}),
-            {{"primary", {{1, 2}, {3}}}, {"secondary", {{4, 5, 6}}}},
+            .state    = codec_report_state::active,
+            .note     = std::string{"calibrated"},
+            .samples  = typed_array<std::int32_t>{{1, -2, 3}},
+            .result   = typed_array<double>{{1.5, -2.25}},
+            .owner    = std::make_unique<codec_owner>(codec_owner{.id = 1, .name = "primary", .roles = {"write", "read"}}),
+            .observer = std::make_unique<codec_owner>(codec_owner{.id = 2, .name = "observer", .roles = {"read"}}),
+            .groups   = {{"primary", {{1, 2}, {3}}}, {"secondary", {{4, 5, 6}}}},
         };
 
         check_roundtrip(input);
@@ -220,7 +231,13 @@ TEST_CASE("typed array and unique pointer codecs roundtrip aggregate composition
 
     SUBCASE("text result with null pointers and optional") {
         nullable_typed_report input{
-            codec_report_state::idle, std::nullopt, typed_array<std::int32_t>{0}, std::string{"offline"}, nullptr, nullptr, {{"empty", {}}},
+            .state    = codec_report_state::idle,
+            .note     = std::nullopt,
+            .samples  = typed_array<std::int32_t>{0},
+            .result   = std::string{"offline"},
+            .owner    = nullptr,
+            .observer = nullptr,
+            .groups   = {{"empty", {}}},
         };
 
         check_roundtrip(input);
@@ -267,22 +284,28 @@ TEST_CASE("typed array unique and shared pointer codecs preserve aggregate ident
         }
     };
 
-    auto primary   = std::make_shared<graph_codec_node>(graph_codec_node{1, "primary", typed_array<std::int16_t>{{1, 2, 3}}, "live"});
-    auto secondary = std::make_shared<graph_codec_node>(graph_codec_node{2, "secondary", typed_array<std::int16_t>{{4, 5}}, std::nullopt});
+    auto primary = std::make_shared<graph_codec_node>(
+        graph_codec_node{.id = 1, .name = "primary", .samples = typed_array<std::int16_t>{{1, 2, 3}}, .note = "live"});
+    auto secondary = std::make_shared<graph_codec_node>(
+        graph_codec_node{.id = 2, .name = "secondary", .samples = typed_array<std::int16_t>{{4, 5}}, .note = std::nullopt});
 
     SUBCASE("shared pointers and non-null unique pointer") {
-        graph_codec_report input{codec_report_state::active,
-                                 primary,
-                                 {primary, secondary, nullptr, primary, secondary},
-                                 "automatic",
-                                 std::make_unique<codec_owner>(codec_owner{3, "fallback", {"read"}}),
-                                 {{"recent", {1, 2, 3}}}};
+        graph_codec_report input{.state    = codec_report_state::active,
+                                 .primary  = primary,
+                                 .mirrors  = {primary, secondary, nullptr, primary, secondary},
+                                 .selected = "automatic",
+                                 .fallback = std::make_unique<codec_owner>(codec_owner{.id = 3, .name = "fallback", .roles = {"read"}}),
+                                 .history  = {{"recent", {1, 2, 3}}}};
         check_roundtrip(input);
     }
 
     SUBCASE("text variant and null unique pointer") {
-        graph_codec_report input{codec_report_state::degraded, primary, {primary, secondary, nullptr, primary, secondary},
-                                 std::string{"manual"},        nullptr, {{"recent", {4, 5}}}};
+        graph_codec_report input{.state    = codec_report_state::degraded,
+                                 .primary  = primary,
+                                 .mirrors  = {primary, secondary, nullptr, primary, secondary},
+                                 .selected = std::string{"manual"},
+                                 .fallback = nullptr,
+                                 .history  = {{"recent", {4, 5}}}};
         check_roundtrip(input);
     }
 }

@@ -366,8 +366,10 @@ TEST_SUITE("roundtrip/sinks") {
     }
 
     TEST_CASE("arrays and maps stream through a ring one element at a time") {
+        constexpr int            name_count = 200;
         std::vector<std::string> names;
-        for (int index = 0; index < 200; ++index)
+        names.reserve(name_count);
+        for (int index = 0; index < name_count; ++index)
             names.push_back("name-" + std::to_string(index));
         const std::map<std::uint32_t, std::vector<int>> groups{{1, {1, 2, 3}}, {2, {}}, {70000, {5, -6}}};
         std::vector<std::byte>                          wire;

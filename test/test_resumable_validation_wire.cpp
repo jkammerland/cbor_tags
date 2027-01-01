@@ -201,13 +201,20 @@ TEST_SUITE("cbor_wire/resumable") {
         // Each second array element follows a complete nine-byte integer.
         // Long tails keep the offending token inside a contiguous input window.
         constexpr std::array cases{
-            failure{"1c", status_code::invalid_additional_info, 10},   failure{"fc", status_code::invalid_additional_info, 10},
-            failure{"f800", status_code::malformed_structure, 10},     failure{"f81f", status_code::malformed_structure, 10},
-            failure{"ff", status_code::malformed_structure, 11},       failure{"81ff", status_code::malformed_structure, 12},
-            failure{"a1ff", status_code::malformed_structure, 12},     failure{"a101ff", status_code::malformed_structure, 13},
-            failure{"bf01ff", status_code::malformed_structure, 13},   failure{"c0ff", status_code::malformed_structure, 12},
-            failure{"5f6161ff", status_code::malformed_structure, 12}, failure{"7f7fff", status_code::malformed_structure, 12},
-            failure{"7ff800ff", status_code::malformed_structure, 11}, failure{"7f61c361a9ff", status_code::invalid_utf8_sequence, 13},
+            failure{.suffix = "1c", .status = status_code::invalid_additional_info, .committed = 10},
+            failure{.suffix = "fc", .status = status_code::invalid_additional_info, .committed = 10},
+            failure{.suffix = "f800", .status = status_code::malformed_structure, .committed = 10},
+            failure{.suffix = "f81f", .status = status_code::malformed_structure, .committed = 10},
+            failure{.suffix = "ff", .status = status_code::malformed_structure, .committed = 11},
+            failure{.suffix = "81ff", .status = status_code::malformed_structure, .committed = 12},
+            failure{.suffix = "a1ff", .status = status_code::malformed_structure, .committed = 12},
+            failure{.suffix = "a101ff", .status = status_code::malformed_structure, .committed = 13},
+            failure{.suffix = "bf01ff", .status = status_code::malformed_structure, .committed = 13},
+            failure{.suffix = "c0ff", .status = status_code::malformed_structure, .committed = 12},
+            failure{.suffix = "5f6161ff", .status = status_code::malformed_structure, .committed = 12},
+            failure{.suffix = "7f7fff", .status = status_code::malformed_structure, .committed = 12},
+            failure{.suffix = "7ff800ff", .status = status_code::malformed_structure, .committed = 11},
+            failure{.suffix = "7f61c361a9ff", .status = status_code::invalid_utf8_sequence, .committed = 13},
         };
 
         for (const auto &test : cases) {
@@ -233,14 +240,14 @@ TEST_SUITE("cbor_wire/resumable") {
             std::size_t      committed;
         };
         constexpr std::array failures{
-            failure{"850001021c", status_code::invalid_additional_info, 4},
-            failure{"85000102f800", status_code::malformed_structure, 4},
-            failure{"85000102ff", status_code::malformed_structure, 5},
-            failure{"bf000101820203020304ff", status_code::malformed_structure, 11},
-            failure{"a4000101820203020304ff", status_code::malformed_structure, 11},
-            failure{"bf0001018202030203041c", status_code::invalid_additional_info, 10},
-            failure{"a40001018202030203041c", status_code::invalid_additional_info, 10},
-            failure{"bf000101820203020304c0ff", status_code::malformed_structure, 12},
+            failure{.wire = "850001021c", .status = status_code::invalid_additional_info, .committed = 4},
+            failure{.wire = "85000102f800", .status = status_code::malformed_structure, .committed = 4},
+            failure{.wire = "85000102ff", .status = status_code::malformed_structure, .committed = 5},
+            failure{.wire = "bf000101820203020304ff", .status = status_code::malformed_structure, .committed = 11},
+            failure{.wire = "a4000101820203020304ff", .status = status_code::malformed_structure, .committed = 11},
+            failure{.wire = "bf0001018202030203041c", .status = status_code::invalid_additional_info, .committed = 10},
+            failure{.wire = "a40001018202030203041c", .status = status_code::invalid_additional_info, .committed = 10},
+            failure{.wire = "bf000101820203020304c0ff", .status = status_code::malformed_structure, .committed = 12},
         };
 
         // Earlier scalar siblings remain committed even when the same batch
@@ -350,10 +357,30 @@ TEST_SUITE("cbor_wire/resumable") {
             std::string_view resumed_tail;
         };
         constexpr std::array cases{
-            fixture{"840001810002ff1c00010203040506070809", 1, 4, 6, "0002ff1c00010203040506070809", "02ff1c00010203040506070809"},
-            fixture{"82636162638100ff1c00010203040506070809", 2, 6, 7, "00ff1c00010203040506070809", "ff1c00010203040506070809"},
-            fixture{"a20001810002ff1c00010203040506070809", 1, 4, 6, "0002ff1c00010203040506070809", "02ff1c00010203040506070809"},
-            fixture{"a300010203048100ff1c00010203040506070809", 1, 7, 8, "00ff1c00010203040506070809", "ff1c00010203040506070809"},
+            fixture{.wire            = "840001810002ff1c00010203040506070809",
+                    .initial         = 1,
+                    .failed_offset   = 4,
+                    .complete_offset = 6,
+                    .error_tail      = "0002ff1c00010203040506070809",
+                    .resumed_tail    = "02ff1c00010203040506070809"},
+            fixture{.wire            = "82636162638100ff1c00010203040506070809",
+                    .initial         = 2,
+                    .failed_offset   = 6,
+                    .complete_offset = 7,
+                    .error_tail      = "00ff1c00010203040506070809",
+                    .resumed_tail    = "ff1c00010203040506070809"},
+            fixture{.wire            = "a20001810002ff1c00010203040506070809",
+                    .initial         = 1,
+                    .failed_offset   = 4,
+                    .complete_offset = 6,
+                    .error_tail      = "0002ff1c00010203040506070809",
+                    .resumed_tail    = "02ff1c00010203040506070809"},
+            fixture{.wire            = "a300010203048100ff1c00010203040506070809",
+                    .initial         = 1,
+                    .failed_offset   = 7,
+                    .complete_offset = 8,
+                    .error_tail      = "00ff1c00010203040506070809",
+                    .resumed_tail    = "ff1c00010203040506070809"},
         };
 
         for (const auto &test : cases) {
@@ -416,9 +443,9 @@ TEST_SUITE("cbor_wire/resumable") {
             std::size_t      committed;
         };
         constexpr std::array cases{
-            fixture{"850062c3a96042000140", status_code::success, 10},
-            fixture{"830062c3a962e282", status_code::invalid_utf8_sequence, 8},
-            fixture{"830062c3a964c0806162", status_code::invalid_utf8_sequence, 10},
+            fixture{.wire = "850062c3a96042000140", .status = status_code::success, .committed = 10},
+            fixture{.wire = "830062c3a962e282", .status = status_code::invalid_utf8_sequence, .committed = 8},
+            fixture{.wire = "830062c3a964c0806162", .status = status_code::invalid_utf8_sequence, .committed = 10},
         };
 
         for (const auto &test : cases) {
@@ -602,7 +629,7 @@ TEST_SUITE("cbor_wire/resumable") {
             std::span<const std::byte> bytes;
             std::size_t                count;
         };
-        const validation_case cases[]{{scalars, 1}, {scalars, 12}, {nested, 1}};
+        const validation_case cases[]{{.bytes = scalars, .count = 1}, {.bytes = scalars, .count = 12}, {.bytes = nested, .count = 1}};
 
         for (const auto &[bytes, count] : cases) {
             for (std::size_t cut = 0; cut <= bytes.size(); ++cut) {

@@ -547,16 +547,16 @@ TEST_SUITE("cbor_wire/resumable") {
         check_marker_splits<dynamic_tuple>("d86407", {{100}, 7}, {.initial = {{100}, 0}});
 
         check_marker_splits<std::optional<reading>>("d86407", reading{7});
-        check_marker_splits<std::optional<tagged_field>>("d86407", tagged_field{{}, 7});
-        check_marker_splits<std::variant<tagged_field, int>>("d86407", tagged_field{{}, 7}, {.initial = 42});
-        check_marker_splits<std::variant<hooked_reading, int>>("d86407", hooked_reading{{}, 7}, {.initial = 42});
+        check_marker_splits<std::optional<tagged_field>>("d86407", tagged_field{.cbor_tag = {}, .value = 7});
+        check_marker_splits<std::variant<tagged_field, int>>("d86407", tagged_field{.cbor_tag = {}, .value = 7}, {.initial = 42});
+        check_marker_splits<std::variant<hooked_reading, int>>("d86407", hooked_reading{.cbor_tag = {}, .value = 7}, {.initial = 42});
     }
 
     TEST_CASE("a variant passes the tag through an optional to a record with its own hook") {
         using record = marker_test::hooked_reading;
         using choice = std::variant<std::optional<record>, int>;
 
-        check_marker_splits<choice>("d86407", std::optional{record{{}, 7}}, {.initial = 42});
+        check_marker_splits<choice>("d86407", std::optional{record{.cbor_tag = {}, .value = 7}}, {.initial = 42});
         check_marker_splits<choice>("f6", std::optional<record>{}, {.initial = 42});
     }
 
@@ -566,8 +566,8 @@ TEST_SUITE("cbor_wire/resumable") {
         check_marker_splits<reading, lvalue_tag>("d86407", reading{7});
         check_marker_splits<reading, temporary_tag>("d86507", reading{7});
 
-        check_marker_splits<tagged_field, lvalue_tag>("d86507", tagged_field{{}, 7});
-        check_marker_splits<tagged_field, temporary_tag>("d86407", tagged_field{{}, 7});
+        check_marker_splits<tagged_field, lvalue_tag>("d86507", tagged_field{.cbor_tag = {}, .value = 7});
+        check_marker_splits<tagged_field, temporary_tag>("d86407", tagged_field{.cbor_tag = {}, .value = 7});
         check_marker_splits<ct::static_tag<100>, lvalue_tag>("d865", {});
         check_marker_splits<ct::static_tag<100>, temporary_tag>("d864", {});
     }
@@ -575,7 +575,7 @@ TEST_SUITE("cbor_wire/resumable") {
     TEST_CASE("tag retries ignore inactive reference categories") {
         using namespace marker_test;
         check_marker_splits<reading, undeclared_lvalue_tag>("d86407", reading{7});
-        check_marker_splits<tagged_field, undeclared_temporary_tag>("d86407", tagged_field{{}, 7});
+        check_marker_splits<tagged_field, undeclared_temporary_tag>("d86407", tagged_field{.cbor_tag = {}, .value = 7});
     }
 
     TEST_CASE("a static tag alternative bypasses the header overload and honors a direct codec") {

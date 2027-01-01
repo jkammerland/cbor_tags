@@ -57,22 +57,24 @@ struct telemetry_frame {
 
 telemetry_frame make_frame(telemetry_payload payload) {
     return {
-        42,
-        telemetry_state::degraded,
-        std::string{"line-controller"},
-        {
-            {"temperature", std::int64_t{-12}, std::string{"C"}, {{1, 2, 3}, {4}}},
-            {"mode", std::string{"maintenance"}, std::nullopt, {{5, 6}}},
-            {"interlock", true, std::nullopt, {}},
-        },
-        std::move(payload),
-        {
-            {"attempt", 3},
-            {"operator", std::string{"night-shift"}},
-            {"verified", true},
-        },
-        {11, 22, 33},
-        diagnostic_snapshot{7, "sensor drift", {{"raw", {8, 9}}, {"filtered", {10}}}},
+        .sequence    = 42,
+        .state       = telemetry_state::degraded,
+        .device_name = std::string{"line-controller"},
+        .samples =
+            {
+                {.source = "temperature", .value = std::int64_t{-12}, .unit = std::string{"C"}, .windows = {{1, 2, 3}, {4}}},
+                {.source = "mode", .value = std::string{"maintenance"}, .unit = std::nullopt, .windows = {{5, 6}}},
+                {.source = "interlock", .value = true, .unit = std::nullopt, .windows = {}},
+            },
+        .payload = std::move(payload),
+        .attributes =
+            {
+                {"attempt", 3},
+                {"operator", std::string{"night-shift"}},
+                {"verified", true},
+            },
+        .calibration = {11, 22, 33},
+        .diagnostic  = diagnostic_snapshot{.code = 7, .message = "sensor drift", .channels = {{"raw", {8, 9}}, {"filtered", {10}}}},
     };
 }
 
@@ -98,7 +100,8 @@ TEST_CASE("core roundtrips every payload alternative in a realistic aggregate") 
     }
 
     SUBCASE("tagged aggregate payload") {
-        const auto input  = make_frame(diagnostic_snapshot{19, "over current", {{"phase-a", {1, 3, 5}}, {"phase-b", {2, 4, 6}}}});
+        const auto input = make_frame(
+            diagnostic_snapshot{.code = 19, .message = "over current", .channels = {{"phase-a", {1, 3, 5}}, {"phase-b", {2, 4, 6}}}});
         const auto output = test_support::roundtrip(input);
         CHECK(output == input);
     }
@@ -106,7 +109,14 @@ TEST_CASE("core roundtrips every payload alternative in a realistic aggregate") 
 
 TEST_CASE("core roundtrips empty containers and disengaged optionals in aggregate composition") {
     telemetry_frame input{
-        0, telemetry_state::starting, std::nullopt, {}, std::vector<std::byte>{}, {}, {0, 0, 0}, std::nullopt,
+        .sequence    = 0,
+        .state       = telemetry_state::starting,
+        .device_name = std::nullopt,
+        .samples     = {},
+        .payload     = std::vector<std::byte>{},
+        .attributes  = {},
+        .calibration = {0, 0, 0},
+        .diagnostic  = std::nullopt,
     };
 
     const auto output = test_support::roundtrip(input);
@@ -121,9 +131,9 @@ TEST_CASE("core roundtrip replaces preseeded scalar optional and variant state")
     output.sequence    = 999;
     output.state       = telemetry_state::active;
     output.device_name = std::string{"stale"};
-    output.payload     = diagnostic_snapshot{999, "stale", {{"old", {99}}}};
+    output.payload     = diagnostic_snapshot{.code = 999, .message = "stale", .channels = {{"old", {99}}}};
     output.calibration = {99, 99, 99};
-    output.diagnostic  = diagnostic_snapshot{998, "stale", {}};
+    output.diagnostic  = diagnostic_snapshot{.code = 998, .message = "stale", .channels = {}};
 
     test_support::roundtrip_into(input, output);
     CHECK(output == input);

@@ -658,13 +658,13 @@ struct AllCborMajorsExample {
 
     template <typename T>
         requires IsContiguous<T>
-    AllCborMajorsExample(T) : is_contiguous(true) {
+    AllCborMajorsExample(const T &) : is_contiguous(true) {
         CBOR_TAGS_TEST_LOG("A() contiguous\n");
     }
 
     template <typename T>
         requires(!IsContiguous<T>)
-    AllCborMajorsExample(T) : is_contiguous(false) {
+    AllCborMajorsExample(const T &) : is_contiguous(false) {
         CBOR_TAGS_TEST_LOG("A() not contiguous\n");
     }
 };

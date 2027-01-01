@@ -67,17 +67,21 @@ struct status_only_encoder_codec {
 };
 
 struct status_only_member_transcode {
-    template <typename Decoder> auto transcode(Decoder &) { return status_result_without_bool{false, status_code::unexpected_group_size}; }
+    template <typename Decoder> auto transcode(Decoder &) {
+        return status_result_without_bool{.success = false, .status = status_code::unexpected_group_size};
+    }
 };
 
 struct status_only_member_decode {
-    template <typename Decoder> auto decode(Decoder &) { return status_result_without_bool{false, status_code::invalid_utf8_sequence}; }
+    template <typename Decoder> auto decode(Decoder &) {
+        return status_result_without_bool{.success = false, .status = status_code::invalid_utf8_sequence};
+    }
 };
 
 struct status_only_free_decode {};
 
 template <typename Decoder> auto decode(Decoder &, status_only_free_decode &&) {
-    return status_result_without_bool{false, status_code::no_match_for_tstr_on_buffer};
+    return status_result_without_bool{.success = false, .status = status_code::no_match_for_tstr_on_buffer};
 }
 
 struct status_only_free_transcode {};

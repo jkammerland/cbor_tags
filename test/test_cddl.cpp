@@ -67,10 +67,13 @@ std::size_t count_occurrences(std::string_view haystack, std::string_view needle
 }
 
 std::string repeated_vector_cddl(std::string_view leaf, std::size_t depth) {
-    std::string result{leaf};
+    std::string result;
+    result.reserve(leaf.size() + 4 * depth);
     for (std::size_t i = 0; i < depth; ++i) {
-        result = "[* " + result + "]";
+        result += "[* ";
     }
+    result += leaf;
+    result.append(depth, ']');
     return result;
 }
 

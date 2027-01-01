@@ -76,30 +76,30 @@ TEST_CASE("std array members preserve reflection member counts") {
     CHECK_EQ(detail::aggregate_binding_count<matrix_member>, 2);
     CHECK_EQ(detail::aggregate_binding_count<array_and_reference>, 2);
 
-    leading_array value{{1, 2, 3}, 4};
+    leading_array value{.values = {1, 2, 3}, .id = 4};
     auto          members   = to_tuple(value);
     std::get<0>(members)[1] = 9;
     CHECK_EQ(value.values[1], 9);
 }
 
 TEST_CASE("std array reflection workarounds preserve array wire shapes") {
-    check_roundtrip(leading_array{{1, 2, 3}, 4}, "828301020304");
-    check_roundtrip(trailing_array{4, {1, 2, 3}}, "820483010203");
+    check_roundtrip(leading_array{.values = {1, 2, 3}, .id = 4}, "828301020304");
+    check_roundtrip(trailing_array{.id = 4, .values = {1, 2, 3}}, "820483010203");
     check_roundtrip(only_array{{1, 2, 3}}, "83010203");
-    check_roundtrip(matrix_member{{{{1, 2}, {3, 4}}}, 5}, "828282010282030405");
+    check_roundtrip(matrix_member{.values = {{{1, 2}, {3, 4}}}, .id = 5}, "828282010282030405");
 }
 
 TEST_CASE("std array members coexist with mutable references") {
     auto                bytes = to_bytes("828301020304");
     int                 id{};
-    array_and_reference decoded{{}, id};
+    array_and_reference decoded{.values = {}, .id = id};
     REQUIRE(make_decoder(bytes)(decoded));
     CHECK_EQ(decoded.values, (std::array{1, 2, 3}));
     CHECK_EQ(id, 4);
 }
 
 TEST_CASE("custom codecs bypass reflection for raw array members") {
-    const raw_array_record expected{{1, 2, 3}, 4};
+    const raw_array_record expected{.values = {1, 2, 3}, .id = 4};
     std::vector<std::byte> bytes;
     REQUIRE(make_encoder(bytes)(expected));
     CHECK_EQ(to_hex(bytes), "828301020304");

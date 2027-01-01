@@ -102,8 +102,8 @@ struct counting_sized_bidirectional_bytes {
 
     explicit counting_sized_bidirectional_bytes(size_type size) : bytes(size, std::byte{0x01}) {}
 
-    iterator  begin() const { return iterator{this, 0}; }
-    iterator  end() const { return iterator{this, bytes.size()}; }
+    iterator  begin() const { return iterator{.owner = this, .index = 0}; }
+    iterator  end() const { return iterator{.owner = this, .index = bytes.size()}; }
     size_type size() const noexcept { return bytes.size(); }
 };
 
@@ -520,11 +520,10 @@ TEST_CASE("non-contiguous std::byte ranges use direct insert when available") {
 }
 
 TEST_CASE("byte string range append ignores unrelated span members") {
-    byte_view_with_unrelated_span bytes{{0x01, 0x02, 0x03}};
-    std::vector<std::byte>        buffer;
-    auto                          enc = make_encoder(buffer);
+    std::vector<std::byte> buffer;
+    auto                   enc = make_encoder(buffer);
 
-    REQUIRE(enc(as_bstr_range(std::move(bytes))));
+    REQUIRE(enc(as_bstr_range(byte_view_with_unrelated_span{{0x01, 0x02, 0x03}})));
 
     CHECK_EQ(to_hex(buffer), "43010203");
 }

@@ -613,30 +613,37 @@ TEST_SUITE("cbor_wire/cwt") {
                 CHECK(value.payload == std::optional<std::vector<std::byte>>{std::vector<std::byte>{std::byte{'v'}}});
             }
         };
-        for (const auto &test :
-             std::array{fixture{"82", status_code::unexpected_group_size}, fixture{"84", status_code::unexpected_group_size},
-                        fixture{"9fff", status_code::unexpected_group_size}, fixture{"9f40ff", status_code::unexpected_group_size},
-                        fixture{"9f40a0ff", status_code::unexpected_group_size}, fixture{"9f40a040", status_code::incomplete},
-                        fixture{"9f40a04000ff", status_code::unexpected_group_size}, fixture{"9f40a041", status_code::incomplete},
-                        fixture{"8301a04162", status_code::no_match_for_bstr_on_buffer},
-                        fixture{"9f01a04162ff", status_code::no_match_for_bstr_on_buffer},
-                        fixture{"a0", status_code::no_match_for_array_on_buffer}}) {
+        for (const auto &test : std::array{fixture{.wire = "82", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "84", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9fff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40ff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a0ff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a040", .status = status_code::incomplete},
+                                           fixture{.wire = "9f40a04000ff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a041", .status = status_code::incomplete},
+                                           fixture{.wire = "8301a04162", .status = status_code::no_match_for_bstr_on_buffer},
+                                           fixture{.wire = "9f01a04162ff", .status = status_code::no_match_for_bstr_on_buffer},
+                                           fixture{.wire = "a0", .status = status_code::no_match_for_array_on_buffer}}) {
             check.template operator()<cose_signature>(test);
         }
-        for (const auto &test :
-             std::array{fixture{"83", status_code::unexpected_group_size}, fixture{"85", status_code::unexpected_group_size},
-                        fixture{"9fff", status_code::unexpected_group_size}, fixture{"9f40a040ff", status_code::unexpected_group_size},
-                        fixture{"9f40a04040", status_code::incomplete}, fixture{"9f40a0404000ff", status_code::unexpected_group_size},
-                        fixture{"9f40a04041", status_code::incomplete}, fixture{"a0", status_code::no_match_for_array_on_buffer}}) {
+        for (const auto &test : std::array{fixture{.wire = "83", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "85", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9fff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a040ff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a04040", .status = status_code::incomplete},
+                                           fixture{.wire = "9f40a0404000ff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a04041", .status = status_code::incomplete},
+                                           fixture{.wire = "a0", .status = status_code::no_match_for_array_on_buffer}}) {
             check.template operator()<cose_sign1>(test);
         }
-        for (const auto &test :
-             std::array{fixture{"83", status_code::unexpected_group_size}, fixture{"85", status_code::unexpected_group_size},
-                        fixture{"9f40a040ff", status_code::unexpected_group_size}, fixture{"9f40a040818340a040", status_code::incomplete},
-                        fixture{"9f40a040818340a04000ff", status_code::unexpected_group_size},
-                        fixture{"9f40a040819f40a0ffff", status_code::unexpected_group_size},
-                        fixture{"9f40a040819f40a04000ffff", status_code::unexpected_group_size},
-                        fixture{"9f40a04080ff", status_code::unexpected_group_size}}) {
+        for (const auto &test : std::array{fixture{.wire = "83", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "85", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a040ff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a040818340a040", .status = status_code::incomplete},
+                                           fixture{.wire = "9f40a040818340a04000ff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a040819f40a0ffff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a040819f40a04000ffff", .status = status_code::unexpected_group_size},
+                                           fixture{.wire = "9f40a04080ff", .status = status_code::unexpected_group_size}}) {
             check.template operator()<cose_sign>(test);
         }
     }

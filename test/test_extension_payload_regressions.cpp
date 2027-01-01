@@ -56,16 +56,16 @@ struct CountingUnsizedByteRange {
     std::list<std::byte> bytes;
     mutable std::size_t  increments{};
 
-    [[nodiscard]] iterator begin() const noexcept { return {bytes.cbegin(), &increments}; }
-    [[nodiscard]] iterator end() const noexcept { return {bytes.cend(), &increments}; }
+    [[nodiscard]] iterator begin() const noexcept { return {.current = bytes.cbegin(), .increments = &increments}; }
+    [[nodiscard]] iterator end() const noexcept { return {.current = bytes.cend(), .increments = &increments}; }
 };
 
 } // namespace
 
 TEST_CASE("extension payloads consume unsized non-contiguous input once") {
     SUBCASE("owned typed arrays") {
-        CountingUnsizedByteRange  input{{std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02},
-                                         std::byte{0x03}, std::byte{0x04}, std::byte{0x05}}};
+        CountingUnsizedByteRange  input{.bytes = {std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02},
+                                                  std::byte{0x03}, std::byte{0x04}, std::byte{0x05}}};
         typed_array<std::uint8_t> decoded;
         auto                      dec = make_decoder<codec::typed_array>(input);
 
@@ -76,8 +76,8 @@ TEST_CASE("extension payloads consume unsized non-contiguous input once") {
     }
 
     SUBCASE("typed array views") {
-        CountingUnsizedByteRange input{{std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02},
-                                        std::byte{0x03}, std::byte{0x04}, std::byte{0x05}}};
+        CountingUnsizedByteRange input{.bytes = {std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02},
+                                                 std::byte{0x03}, std::byte{0x04}, std::byte{0x05}}};
         auto                     dec = make_decoder<codec::typed_array>(input);
         using view_type              = typed_array_view_for<std::uint8_t, decltype(dec)>;
         view_type decoded;
@@ -89,8 +89,8 @@ TEST_CASE("extension payloads consume unsized non-contiguous input once") {
     }
 
     SUBCASE("bounded owned typed arrays") {
-        CountingUnsizedByteRange input{{std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02},
-                                        std::byte{0x03}, std::byte{0x04}, std::byte{0x05}}};
+        CountingUnsizedByteRange input{.bytes = {std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02},
+                                                 std::byte{0x03}, std::byte{0x04}, std::byte{0x05}}};
         bounded_size<typed_array<std::uint8_t>, 1, 5> decoded;
         auto                                          dec = make_decoder<codec::typed_array>(input);
 
@@ -101,8 +101,8 @@ TEST_CASE("extension payloads consume unsized non-contiguous input once") {
     }
 
     SUBCASE("bounded typed array views") {
-        CountingUnsizedByteRange input{{std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02},
-                                        std::byte{0x03}, std::byte{0x04}, std::byte{0x05}}};
+        CountingUnsizedByteRange input{.bytes = {std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02},
+                                                 std::byte{0x03}, std::byte{0x04}, std::byte{0x05}}};
         auto                     dec = make_decoder<codec::typed_array>(input);
         using view_type              = typed_array_view_for<std::uint8_t, decltype(dec)>;
         bounded_size<view_type, 1, 5> decoded;
@@ -115,7 +115,7 @@ TEST_CASE("extension payloads consume unsized non-contiguous input once") {
 
     SUBCASE("owning custom_codec_1 values") {
         CountingUnsizedByteRange input{
-            {std::byte{0xC1}, std::byte{0x44}, std::byte{0x03}, std::byte{0x11}, std::byte{0x22}, std::byte{0x33}}};
+            .bytes = {std::byte{0xC1}, std::byte{0x44}, std::byte{0x03}, std::byte{0x11}, std::byte{0x22}, std::byte{0x33}}};
         std::vector<std::uint8_t> decoded;
         auto                      dec = make_decoder<codec::custom_1>(input);
 
@@ -128,7 +128,7 @@ TEST_CASE("extension payloads consume unsized non-contiguous input once") {
 
 TEST_CASE("extension payloads retain terminal incomplete behavior for unsized input") {
     SUBCASE("owned typed arrays") {
-        CountingUnsizedByteRange  input{{std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02}}};
+        CountingUnsizedByteRange  input{.bytes = {std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02}}};
         typed_array<std::uint8_t> decoded{0xAA};
         auto                      dec = make_decoder<codec::typed_array>(input);
 
@@ -142,7 +142,7 @@ TEST_CASE("extension payloads retain terminal incomplete behavior for unsized in
     }
 
     SUBCASE("typed array views report incomplete from direct extension dispatch") {
-        CountingUnsizedByteRange input{{std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02}}};
+        CountingUnsizedByteRange input{.bytes = {std::byte{0xD8}, std::byte{0x40}, std::byte{0x45}, std::byte{0x01}, std::byte{0x02}}};
         auto                     dec = make_decoder<codec::typed_array>(input);
         using view_type              = typed_array_view_for<std::uint8_t, decltype(dec)>;
         view_type decoded;
@@ -156,7 +156,7 @@ TEST_CASE("extension payloads retain terminal incomplete behavior for unsized in
     }
 
     SUBCASE("owning custom_codec_1 values") {
-        CountingUnsizedByteRange  input{{std::byte{0xC1}, std::byte{0x44}, std::byte{0x03}, std::byte{0x11}}};
+        CountingUnsizedByteRange  input{.bytes = {std::byte{0xC1}, std::byte{0x44}, std::byte{0x03}, std::byte{0x11}}};
         std::vector<std::uint8_t> decoded{0xAA};
         auto                      dec = make_decoder<codec::custom_1>(input);
 

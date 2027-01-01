@@ -107,7 +107,9 @@ TEST_SUITE("roundtrip/cwt") {
             std::array<std::byte, 2> nonce;
             std::int64_t             deadline;
         };
-        const application_token token{{"provider", "alice"}, {std::byte{1}, std::byte{2}}, 123};
+        const application_token token{.identity = {.provider = "provider", .user = "alice"},
+                                      .nonce    = {std::byte{1}, std::byte{2}},
+                                      .deadline = 123};
         const claims_view       view{.issuer     = token.identity.provider,
                                      .subject    = token.identity.user,
                                      .audience   = std::nullopt,

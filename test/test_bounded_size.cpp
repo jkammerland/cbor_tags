@@ -142,8 +142,9 @@ sensor_report_value semantic_value(const bounded_sensor_report &report) {
     std::vector<sample_batch_value> batches;
     batches.reserve(report.batches.value().size());
     for (const auto &batch : report.batches.value()) {
-        batches.push_back(
-            {batch.source.value(), batch.readings.value(), batch.note ? std::optional<std::string>{batch.note->value()} : std::nullopt});
+        batches.push_back({.source   = batch.source.value(),
+                           .readings = batch.readings.value(),
+                           .note     = batch.note ? std::optional<std::string>{batch.note->value()} : std::nullopt});
     }
 
     plain_report_result result;
@@ -153,7 +154,7 @@ sensor_report_value semantic_value(const bounded_sensor_report &report) {
     default: result = std::get<2>(report.result); break;
     }
 
-    return {report.state, std::move(batches), std::move(result), report.history.value()};
+    return {.state = report.state, .batches = std::move(batches), .result = std::move(result), .history = report.history.value()};
 }
 
 struct dynamic_bounded_document {
@@ -203,16 +204,20 @@ struct dynamic_sensor_report_value {
 
 dynamic_sensor_report make_dynamic_sensor_report_output() {
     return {
-        dynamic_sensor_state::idle,
-        dynamic_bounded_size<std::string>{std::string{}, 1, 16},
-        dynamic_bounded_size<std::vector<dynamic_sample_batch>>{std::vector<dynamic_sample_batch>{}, 1, 3},
-        dynamic_bounded_size<std::map<std::string, std::vector<int>>>{std::map<std::string, std::vector<int>>{}, 0, 2},
-        std::nullopt,
+        .state   = dynamic_sensor_state::idle,
+        .name    = dynamic_bounded_size<std::string>{std::string{}, 1, 16},
+        .batches = dynamic_bounded_size<std::vector<dynamic_sample_batch>>{std::vector<dynamic_sample_batch>{}, 1, 3},
+        .history = dynamic_bounded_size<std::map<std::string, std::vector<int>>>{std::map<std::string, std::vector<int>>{}, 0, 2},
+        .note    = std::nullopt,
     };
 }
 
 dynamic_sensor_report_value semantic_value(const dynamic_sensor_report &report) {
-    return {report.state, report.name.value(), report.batches.value(), report.history.value(), report.note};
+    return {.state   = report.state,
+            .name    = report.name.value(),
+            .batches = report.batches.value(),
+            .history = report.history.value(),
+            .note    = report.note};
 }
 
 struct bounded_extension_value {
@@ -311,17 +316,17 @@ TEST_CASE("dynamic_bounded_size owns or references and rewrapping replaces bound
 
 TEST_CASE("dynamic_bounded_size roundtrips a preconfigured aggregate") {
     dynamic_bounded_document input{
-        dynamic_bounded_size<std::string>{std::string{"sensor"}, 1, 16},
-        dynamic_bounded_size<std::vector<std::byte>>{std::vector<std::byte>{std::byte{0x01}, std::byte{0x02}}, 0, 4},
-        dynamic_bounded_size<std::vector<int>>{std::vector<int>{1, 2, 3}, 1, 3},
-        dynamic_bounded_size<std::map<std::string, std::uint64_t>>{std::map<std::string, std::uint64_t>{{"ok", 1}}, 0, 2},
+        .name     = dynamic_bounded_size<std::string>{std::string{"sensor"}, 1, 16},
+        .payload  = dynamic_bounded_size<std::vector<std::byte>>{std::vector<std::byte>{std::byte{0x01}, std::byte{0x02}}, 0, 4},
+        .values   = dynamic_bounded_size<std::vector<int>>{std::vector<int>{1, 2, 3}, 1, 3},
+        .counters = dynamic_bounded_size<std::map<std::string, std::uint64_t>>{std::map<std::string, std::uint64_t>{{"ok", 1}}, 0, 2},
     };
 
     dynamic_bounded_document output{
-        dynamic_bounded_size<std::string>{std::string{}, 1, 16},
-        dynamic_bounded_size<std::vector<std::byte>>{std::vector<std::byte>{}, 0, 4},
-        dynamic_bounded_size<std::vector<int>>{std::vector<int>{}, 1, 3},
-        dynamic_bounded_size<std::map<std::string, std::uint64_t>>{std::map<std::string, std::uint64_t>{}, 0, 2},
+        .name     = dynamic_bounded_size<std::string>{std::string{}, 1, 16},
+        .payload  = dynamic_bounded_size<std::vector<std::byte>>{std::vector<std::byte>{}, 0, 4},
+        .values   = dynamic_bounded_size<std::vector<int>>{std::vector<int>{}, 1, 3},
+        .counters = dynamic_bounded_size<std::map<std::string, std::uint64_t>>{std::map<std::string, std::uint64_t>{}, 0, 2},
     };
     test_support::roundtrip_into(input, output);
 
@@ -347,17 +352,21 @@ TEST_CASE("dynamic_bounded_size roundtrips nested preconfigured aggregate compos
 
     SUBCASE("map alternative and engaged optionals") {
         dynamic_sensor_report input{
-            dynamic_sensor_state::active,
-            dynamic_bounded_size<std::string>{std::string{"sensor-a"}, 1, 16},
-            dynamic_bounded_size<std::vector<dynamic_sample_batch>>{
-                std::vector<dynamic_sample_batch>{
-                    {"front", std::vector<int>{1, 2, 3, 4, 5, 6}, std::map<std::string, int>{{"accepted", 6}}},
-                    {"rear", std::nullopt, std::string{"offline"}},
-                },
-                1, 3},
-            dynamic_bounded_size<std::map<std::string, std::vector<int>>>{
-                std::map<std::string, std::vector<int>>{{"recent", {1, 2, 3, 4, 5}}, {"older", {6}}}, 0, 2},
-            std::string{"calibrated"},
+            .state = dynamic_sensor_state::active,
+            .name  = dynamic_bounded_size<std::string>{std::string{"sensor-a"}, 1, 16},
+            .batches =
+                dynamic_bounded_size<std::vector<dynamic_sample_batch>>{
+                    std::vector<dynamic_sample_batch>{
+                        {.source   = "front",
+                         .readings = std::vector<int>{1, 2, 3, 4, 5, 6},
+                         .result   = std::map<std::string, int>{{"accepted", 6}}},
+                        {.source = "rear", .readings = std::nullopt, .result = std::string{"offline"}},
+                    },
+                    1, 3},
+            .history =
+                dynamic_bounded_size<std::map<std::string, std::vector<int>>>{
+                    std::map<std::string, std::vector<int>>{{"recent", {1, 2, 3, 4, 5}}, {"older", {6}}}, 0, 2},
+            .note = std::string{"calibrated"},
         };
 
         check_roundtrip(input);
@@ -365,16 +374,18 @@ TEST_CASE("dynamic_bounded_size roundtrips nested preconfigured aggregate compos
 
     SUBCASE("text and bool alternatives at outer bounds") {
         dynamic_sensor_report input{
-            dynamic_sensor_state::fault,
-            dynamic_bounded_size<std::string>{std::string{"x"}, 1, 16},
-            dynamic_bounded_size<std::vector<dynamic_sample_batch>>{std::vector<dynamic_sample_batch>{
-                                                                        {"a", std::vector<int>{}, std::string{"ok"}},
-                                                                        {"b", std::nullopt, false},
-                                                                        {"c", std::vector<int>{7}, true},
-                                                                    },
-                                                                    1, 3},
-            dynamic_bounded_size<std::map<std::string, std::vector<int>>>{std::map<std::string, std::vector<int>>{}, 0, 2},
-            std::nullopt,
+            .state = dynamic_sensor_state::fault,
+            .name  = dynamic_bounded_size<std::string>{std::string{"x"}, 1, 16},
+            .batches =
+                dynamic_bounded_size<std::vector<dynamic_sample_batch>>{
+                    std::vector<dynamic_sample_batch>{
+                        {.source = "a", .readings = std::vector<int>{}, .result = std::string{"ok"}},
+                        {.source = "b", .readings = std::nullopt, .result = false},
+                        {.source = "c", .readings = std::vector<int>{7}, .result = true},
+                    },
+                    1, 3},
+            .history = dynamic_bounded_size<std::map<std::string, std::vector<int>>>{std::map<std::string, std::vector<int>>{}, 0, 2},
+            .note    = std::nullopt,
         };
 
         check_roundtrip(input);
@@ -393,7 +404,11 @@ TEST_CASE("dynamic_bounded_size rejects typed aggregate values outside configure
 
     SUBCASE("name exceeds its configured maximum") {
         plain_dynamic_sensor_report input{
-            dynamic_sensor_state::idle, std::string(17, 'x'), {{"front", std::nullopt, true}}, {}, std::nullopt,
+            .state   = dynamic_sensor_state::idle,
+            .name    = std::string(17, 'x'),
+            .batches = {{.source = "front", .readings = std::nullopt, .result = true}},
+            .history = {},
+            .note    = std::nullopt,
         };
         auto output = make_dynamic_sensor_report_output();
         auto result = decode(input, output);
@@ -404,7 +419,11 @@ TEST_CASE("dynamic_bounded_size rejects typed aggregate values outside configure
     }
 
     SUBCASE("outer record array is below its configured minimum") {
-        plain_dynamic_sensor_report input{dynamic_sensor_state::idle, "sensor", {}, {}, std::nullopt};
+        plain_dynamic_sensor_report input{.state   = dynamic_sensor_state::idle,
+                                          .name    = "sensor",
+                                          .batches = {},
+                                          .history = {},
+                                          .note    = std::nullopt};
         auto                        output = make_dynamic_sensor_report_output();
         auto                        result = decode(input, output);
 
@@ -415,8 +434,11 @@ TEST_CASE("dynamic_bounded_size rejects typed aggregate values outside configure
 
     SUBCASE("outer history map exceeds its configured maximum") {
         plain_dynamic_sensor_report input{
-            dynamic_sensor_state::active,         "sensor",     {{"front", std::vector<int>{1}, std::string{"ok"}}},
-            {{"a", {1}}, {"b", {2}}, {"c", {3}}}, std::nullopt,
+            .state   = dynamic_sensor_state::active,
+            .name    = "sensor",
+            .batches = {{.source = "front", .readings = std::vector<int>{1}, .result = std::string{"ok"}}},
+            .history = {{"a", {1}}, {"b", {2}}, {"c", {3}}},
+            .note    = std::nullopt,
         };
         auto output = make_dynamic_sensor_report_output();
         auto result = decode(input, output);
@@ -657,10 +679,10 @@ TEST_CASE("configured dynamic bounds encode safely through variants") {
 
 TEST_CASE("bounded_size roundtrips a mixed aggregate") {
     bounded_document input{
-        bounded_size<std::string, 1, 16>{std::string{"sensor"}},
-        bounded_size<std::vector<std::byte>, 0, 4>{std::vector<std::byte>{std::byte{0x01}, std::byte{0x02}}},
-        bounded_size<std::vector<int>, 1, 3>{std::vector<int>{1, 2, 3}},
-        bounded_size<std::map<std::string, std::uint64_t>, 0, 2>{std::map<std::string, std::uint64_t>{{"ok", 1}}},
+        .name     = bounded_size<std::string, 1, 16>{std::string{"sensor"}},
+        .payload  = bounded_size<std::vector<std::byte>, 0, 4>{std::vector<std::byte>{std::byte{0x01}, std::byte{0x02}}},
+        .values   = bounded_size<std::vector<int>, 1, 3>{std::vector<int>{1, 2, 3}},
+        .counters = bounded_size<std::map<std::string, std::uint64_t>, 0, 2>{std::map<std::string, std::uint64_t>{{"ok", 1}}},
     };
 
     std::vector<std::byte> buffer;
@@ -685,14 +707,17 @@ TEST_CASE("bounded_size roundtrips nested aggregate composition") {
 
     SUBCASE("map result with engaged and disengaged optionals") {
         bounded_sensor_report input{
-            bounded_sensor_state::active,
-            bounded_size<std::vector<bounded_sample_batch>, 1, 3>{{
-                {bounded_size<std::string, 1, 12>{"front"}, bounded_size<std::vector<int>, 1, 4>{{1, 2, 3}},
-                 bounded_size<std::string, 0, 16>{"stable"}},
-                {bounded_size<std::string, 1, 12>{"rear"}, bounded_size<std::vector<int>, 1, 4>{{4, 5}}, std::nullopt},
+            .state   = bounded_sensor_state::active,
+            .batches = bounded_size<std::vector<bounded_sample_batch>, 1, 3>{{
+                {.source   = bounded_size<std::string, 1, 12>{"front"},
+                 .readings = bounded_size<std::vector<int>, 1, 4>{{1, 2, 3}},
+                 .note     = bounded_size<std::string, 0, 16>{"stable"}},
+                {.source   = bounded_size<std::string, 1, 12>{"rear"},
+                 .readings = bounded_size<std::vector<int>, 1, 4>{{4, 5}},
+                 .note     = std::nullopt},
             }},
-            bounded_size<std::map<std::string, int>, 1, 3>{{{"accepted", 5}, {"rejected", 0}}},
-            bounded_size<std::map<std::string, std::vector<int>>, 0, 2>{{{"recent", {1, 2}}, {"older", {3}}}},
+            .result  = bounded_size<std::map<std::string, int>, 1, 3>{{{"accepted", 5}, {"rejected", 0}}},
+            .history = bounded_size<std::map<std::string, std::vector<int>>, 0, 2>{{{"recent", {1, 2}}, {"older", {3}}}},
         };
 
         check_roundtrip(input);
@@ -700,12 +725,14 @@ TEST_CASE("bounded_size roundtrips nested aggregate composition") {
 
     SUBCASE("text result at minimum container sizes") {
         bounded_sensor_report input{
-            bounded_sensor_state::idle,
-            bounded_size<std::vector<bounded_sample_batch>, 1, 3>{{
-                {bounded_size<std::string, 1, 12>{"a"}, bounded_size<std::vector<int>, 1, 4>{{0}}, bounded_size<std::string, 0, 16>{""}},
+            .state   = bounded_sensor_state::idle,
+            .batches = bounded_size<std::vector<bounded_sample_batch>, 1, 3>{{
+                {.source   = bounded_size<std::string, 1, 12>{"a"},
+                 .readings = bounded_size<std::vector<int>, 1, 4>{{0}},
+                 .note     = bounded_size<std::string, 0, 16>{""}},
             }},
-            bounded_size<std::string, 1, 16>{"ok"},
-            bounded_size<std::map<std::string, std::vector<int>>, 0, 2>{{}},
+            .result  = bounded_size<std::string, 1, 16>{"ok"},
+            .history = bounded_size<std::map<std::string, std::vector<int>>, 0, 2>{{}},
         };
 
         check_roundtrip(input);
@@ -713,15 +740,20 @@ TEST_CASE("bounded_size roundtrips nested aggregate composition") {
 
     SUBCASE("simple result at maximum container sizes") {
         bounded_sensor_report input{
-            bounded_sensor_state::fault,
-            bounded_size<std::vector<bounded_sample_batch>, 1, 3>{{
-                {bounded_size<std::string, 1, 12>{"abcdefghijkl"}, bounded_size<std::vector<int>, 1, 4>{{1, 2, 3, 4}},
-                 bounded_size<std::string, 0, 16>{"1234567890abcdef"}},
-                {bounded_size<std::string, 1, 12>{"middle"}, bounded_size<std::vector<int>, 1, 4>{{5}}, std::nullopt},
-                {bounded_size<std::string, 1, 12>{"last"}, bounded_size<std::vector<int>, 1, 4>{{6, 7}}, std::nullopt},
+            .state   = bounded_sensor_state::fault,
+            .batches = bounded_size<std::vector<bounded_sample_batch>, 1, 3>{{
+                {.source   = bounded_size<std::string, 1, 12>{"abcdefghijkl"},
+                 .readings = bounded_size<std::vector<int>, 1, 4>{{1, 2, 3, 4}},
+                 .note     = bounded_size<std::string, 0, 16>{"1234567890abcdef"}},
+                {.source   = bounded_size<std::string, 1, 12>{"middle"},
+                 .readings = bounded_size<std::vector<int>, 1, 4>{{5}},
+                 .note     = std::nullopt},
+                {.source   = bounded_size<std::string, 1, 12>{"last"},
+                 .readings = bounded_size<std::vector<int>, 1, 4>{{6, 7}},
+                 .note     = std::nullopt},
             }},
-            true,
-            bounded_size<std::map<std::string, std::vector<int>>, 0, 2>{{{"a", {}}, {"b", {8, 9}}}},
+            .result  = true,
+            .history = bounded_size<std::map<std::string, std::vector<int>>, 0, 2>{{{"a", {}}, {"b", {8, 9}}}},
         };
 
         check_roundtrip(input);
@@ -739,7 +771,7 @@ TEST_CASE("bounded_size rejects typed aggregate values outside nested bounds") {
     };
 
     SUBCASE("outer array is below its minimum") {
-        plain_sensor_report   input{bounded_sensor_state::idle, {}, std::string{"ok"}, {}};
+        plain_sensor_report   input{.state = bounded_sensor_state::idle, .batches = {}, .result = std::string{"ok"}, .history = {}};
         bounded_sensor_report output;
         auto                  result = decode(input, output);
 
@@ -750,10 +782,10 @@ TEST_CASE("bounded_size rejects typed aggregate values outside nested bounds") {
 
     SUBCASE("nested array exceeds its maximum") {
         plain_sensor_report input{
-            bounded_sensor_state::active,
-            {{"front", {1, 2, 3, 4, 5}, std::nullopt}},
-            std::map<std::string, int>{{"accepted", 1}},
-            {},
+            .state   = bounded_sensor_state::active,
+            .batches = {{.source = "front", .readings = {1, 2, 3, 4, 5}, .note = std::nullopt}},
+            .result  = std::map<std::string, int>{{"accepted", 1}},
+            .history = {},
         };
         bounded_sensor_report output;
         auto                  result = decode(input, output);
@@ -764,10 +796,10 @@ TEST_CASE("bounded_size rejects typed aggregate values outside nested bounds") {
 
     SUBCASE("selected variant alternative exceeds its maximum") {
         plain_sensor_report input{
-            bounded_sensor_state::active,
-            {{"front", {1}, std::nullopt}},
-            std::string(17, 'x'),
-            {},
+            .state   = bounded_sensor_state::active,
+            .batches = {{.source = "front", .readings = {1}, .note = std::nullopt}},
+            .result  = std::string(17, 'x'),
+            .history = {},
         };
         bounded_sensor_report output;
         auto                  result = decode(input, output);

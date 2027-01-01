@@ -155,11 +155,11 @@ TEST_SUITE("cbor_wire/status_errors") {
 
     TEST_CASE("fixed headers distinguish wrong major size and invalid arguments") {
         constexpr wire_error_case cases[]{
-            {"a0", status_code::no_match_for_array_on_buffer},
-            {"81", status_code::unexpected_group_size},
-            {"9f", status_code::unexpected_group_size},
-            {"9c", status_code::invalid_additional_info},
-            {"99", status_code::incomplete},
+            {.hex = "a0", .status = status_code::no_match_for_array_on_buffer},
+            {.hex = "81", .status = status_code::unexpected_group_size},
+            {.hex = "9f", .status = status_code::unexpected_group_size},
+            {.hex = "9c", .status = status_code::invalid_additional_info},
+            {.hex = "99", .status = status_code::incomplete},
         };
 
         for (const auto &[hex, expected_status] : cases) {
@@ -181,8 +181,8 @@ TEST_SUITE("cbor_wire/status_errors") {
     TEST_CASE("variants stop after malformed tagged payloads and retry genuine tag mismatches") {
         using value_type = std::variant<tagged_bytes<42>, tagged_bytes<43>>;
         constexpr wire_error_case cases[]{
-            {"d82a5c", status_code::invalid_additional_info},
-            {"d82a5f6100ff", status_code::malformed_structure},
+            {.hex = "d82a5c", .status = status_code::invalid_additional_info},
+            {.hex = "d82a5f6100ff", .status = status_code::malformed_structure},
         };
 
         for (const auto &[hex, expected_status] : cases) {
@@ -211,8 +211,8 @@ TEST_SUITE("cbor_wire/status_errors") {
 
     TEST_CASE("raw scanners distinguish unrepresentable counts and truncated containers") {
         constexpr wire_error_case cases[]{
-            {"bbffffffffffffffff", status_code::size_limit_exceeded},
-            {"bb0000000000000001", status_code::incomplete},
+            {.hex = "bbffffffffffffffff", .status = status_code::size_limit_exceeded},
+            {.hex = "bb0000000000000001", .status = status_code::incomplete},
         };
 
         for (const auto &[hex, expected_status] : cases) {
@@ -241,10 +241,10 @@ TEST_SUITE("cbor_wire/status_errors") {
             status_code   status;
         };
         constexpr failure_case cases[]{
-            {codec_failure::standard, status_code::error},
-            {codec_failure::allocation, status_code::out_of_memory},
-            {codec_failure::length, status_code::out_of_memory},
-            {codec_failure::returned_status, status_code::unsupported_operation},
+            {.failure = codec_failure::standard, .status = status_code::error},
+            {.failure = codec_failure::allocation, .status = status_code::out_of_memory},
+            {.failure = codec_failure::length, .status = status_code::out_of_memory},
+            {.failure = codec_failure::returned_status, .status = status_code::unsupported_operation},
         };
 
         const auto input = to_bytes("00");

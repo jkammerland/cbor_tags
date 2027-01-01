@@ -328,7 +328,7 @@ TEST_CASE("Assign string_view to string?") {
         auto view       = views::all(d);
 
         std::string s(view.begin(), view.end());
-        CHECK(std::equal(s.begin(), s.end(), view.begin(), view.end()));
+        CHECK(std::ranges::equal(s, view));
     }
 }
 
@@ -341,12 +341,12 @@ template <typename T, auto F> struct TypeFunction {
 // Base handler class
 template <typename... Handlers> class TypeHandler {
   public:
-    template <typename T> static void handle(std::shared_ptr<T> ptr) {
+    template <typename T> static void handle(const std::shared_ptr<T> &ptr) {
         (try_handle<typename Handlers::Type>(ptr, Handlers::Function) || ...);
     }
 
   private:
-    template <typename Target, typename T> static bool try_handle(std::shared_ptr<T> ptr, auto func) {
+    template <typename Target, typename T> static bool try_handle(const std::shared_ptr<T> &ptr, auto func) {
         if (auto derived = std::dynamic_pointer_cast<Target>(ptr)) {
             func(derived);
             return true;
@@ -372,11 +372,11 @@ class Derived2 : public Base {
 };
 
 // Define handlers
-using MyHandler =
-    TypeHandler<TypeFunction<Derived1, [](auto ptr) { ptr->method1(); }>, TypeFunction<Derived2, [](auto ptr) { ptr->method2(); }>>;
+using MyHandler = TypeHandler<TypeFunction<Derived1, [](const auto &ptr) { ptr->method1(); }>,
+                              TypeFunction<Derived2, [](const auto &ptr) { ptr->method2(); }>>;
 
 // Use the handler
-template <typename T> void method(std::shared_ptr<T> ptr) { MyHandler::handle(ptr); }
+template <typename T> void method(const std::shared_ptr<T> &ptr) { MyHandler::handle(ptr); }
 
 TEST_CASE("TypeHandler test") {
     auto                  d1 = std::make_shared<Derived1>();
