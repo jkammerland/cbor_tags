@@ -78,7 +78,7 @@ static_assert(implicit_fallback_results<false>() == expected_fallback_results);
 static_assert(implicit_fallback_results<true>() == expected_fallback_results);
 
 struct accepts_anything {
-    template <typename U> constexpr explicit accepts_anything(U &&) {}
+    template <typename U> constexpr explicit accepts_anything(const U &) {}
 };
 using tagged_result = ex::expected<accepts_anything, explicit_int>;
 template <typename Tag>
@@ -255,13 +255,15 @@ template <bool Copyable> void const_value_assignment() {
         CHECK(errors.live == 1);
         errors.fail_copy = false;
         errors.fail_move = true;
-        CHECK_THROWS_AS(value = std::move(error), failure);
+        REQUIRE_THROWS_AS(value = std::move(error), failure);
         REQUIRE(value.has_value());
         CHECK(value->number == 7);
         CHECK(values.live == 1);
         CHECK(errors.live == 1);
         errors.fail_move = false;
-        value            = error;
+        // The failed move must leave this error available for copying.
+        // NOLINTNEXTLINE(bugprone-use-after-move)
+        value = error;
         REQUIRE_FALSE(value.has_value());
         CHECK(value.error().number == 9);
         CHECK(values.live == 0);
@@ -281,6 +283,8 @@ template <bool Copyable> void public_const_move() {
         static_assert(std::is_nothrow_move_constructible_v<result>);
         result original(std::in_place, state, 7);
         result moved(std::move(original));
+        // The source retains its alternative and records the const move.
+        // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         REQUIRE(original.has_value());
         REQUIRE(moved.has_value());
         CHECK(moved->number == 7);

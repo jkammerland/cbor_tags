@@ -80,10 +80,11 @@ TEST_CASE("to_tuple owns value members of rvalue aggregates") {
         std::string value;
     };
 
-    const CopyableAggregate source{"copy"};
-    auto                    copy = to_tuple(std::move(source));
+    // A const rvalue requests an owning tuple but its string can only be copied.
+    const CopyableAggregate source{.value = "copy"};
+    auto                    copy = to_tuple(static_cast<const CopyableAggregate &&>(source));
     static_assert(std::same_as<decltype(copy), std::tuple<std::string>>);
-    static_assert(!noexcept(to_tuple(std::move(source))));
+    static_assert(!noexcept(to_tuple(std::declval<const CopyableAggregate &&>())));
     CHECK_EQ(std::get<0>(copy), source.value);
 }
 

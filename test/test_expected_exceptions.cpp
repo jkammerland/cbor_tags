@@ -83,8 +83,10 @@ TEST_SUITE("expected/contract") {
             using throwing_value = ex::expected<tracked<false>, tracked<true>>;
             throwing_value value(std::in_place, values, 3), error(ex::unexpect, errors, 7);
             values.fail_move = true;
-            CHECK_THROWS_AS(error = std::move(value), failure);
+            REQUIRE_THROWS_AS(error = std::move(value), failure);
             REQUIRE_FALSE(error.has_value());
+            // The fixture throws before changing the source value.
+            // NOLINTNEXTLINE(bugprone-use-after-move)
             REQUIRE(value.has_value());
             CHECK(error.error().number == 7);
             CHECK(value->number == 3);
@@ -97,8 +99,10 @@ TEST_SUITE("expected/contract") {
             using throwing_error = ex::expected<tracked<true>, tracked<false>>;
             throwing_error value(std::in_place, values, 4), error(ex::unexpect, errors, 8);
             errors.fail_move = true;
-            CHECK_THROWS_AS(value = std::move(error), failure);
+            REQUIRE_THROWS_AS(value = std::move(error), failure);
             REQUIRE(value.has_value());
+            // The fixture throws before changing the source error.
+            // NOLINTNEXTLINE(bugprone-use-after-move)
             REQUIRE_FALSE(error.has_value());
             CHECK(value->number == 4);
             CHECK(error.error().number == 8);
@@ -107,6 +111,8 @@ TEST_SUITE("expected/contract") {
             errors.fail_move = false;
             value            = std::move(error);
             CHECK(value.error().number == 8);
+            // A successful move stores the sentinel in the source.
+            // NOLINTNEXTLINE(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
             CHECK(error.error().number == -1);
         }
         CHECK(values.live == 0);
