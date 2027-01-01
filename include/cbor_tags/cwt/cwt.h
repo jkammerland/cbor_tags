@@ -295,8 +295,10 @@ sign_signature(SigningKey &&key, Message &&message, Signer &&signer, std::span<s
     return Backend::sign(std::forward<SigningKey>(key), detail::signature_parts(*input), signature_output);
 }
 
+// Keep the public order of the payload and optional associated data.
 template <typename Backend, typename SigningKey>
 [[nodiscard]] inline expected<cose_sign1, status_code> sign1(SigningKey &&key, header_map protected_header, header_map unprotected,
+                                                             // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                                                              std::span<const std::byte> payload,
                                                              std::span<const std::byte> external_aad = {}) {
     auto algorithm_status = validate_sign1_algorithm(protected_header, unprotected, Backend::algorithm_id);
@@ -389,6 +391,8 @@ template <typename Backend, typename SigningKey>
 
 template <typename Backend, typename SigningKey>
 [[nodiscard]] inline expected<cose_sign, status_code>
+// Keep the public function type and take ownership of both header maps.
+// NOLINTNEXTLINE(performance-unnecessary-value-param)
 sign(SigningKey &&key, header_map protected_header, header_map unprotected, std::span<const std::byte> payload,
      header_map signature_protected_header = {}, header_map signature_unprotected = {}, std::span<const std::byte> external_aad = {}) {
     auto algorithm_status =

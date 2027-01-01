@@ -239,6 +239,8 @@ void countersign0(Key &&, Target &, Bytes &&, std::span<const std::byte>,
                   std::optional<std::span<const std::byte>> = std::nullopt) = delete;
 
 template <typename Backend, typename Key, detail::CountersignatureTarget Target>
+// The public API takes the signature first, followed by optional associated data.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 [[nodiscard]] expected<void, status_code> verify_countersignature0(Key &&key, Target &target, std::span<const std::byte> signature,
                                                                    std::span<const std::byte>                aad      = {},
                                                                    std::optional<std::span<const std::byte>> detached = std::nullopt) {

@@ -130,13 +130,11 @@ template <typename Decoder, typename T>
 [[nodiscard]] status_code decode_transparent_value(Decoder &dec, T &value, major_type major, std::byte additional_info) {
     static_assert(encodes_one_cbor_item<T>(), "smart pointer pointee must encode exactly one CBOR item");
 
+    using context = cbor::tags::detail::payload_decode_context;
     if constexpr (IsClassWithDecodingOverload<Decoder, T> || extension_decodes_with_major_v<T, Decoder>) {
         return dec.decode(value, major, additional_info);
-    } else if constexpr (codec_wants_first_byte<Decoder, T, cbor::tags::detail::payload_decode_context::header>() &&
-                         (!IsTag<T> || codec_wants_first_byte<Decoder, T, cbor::tags::detail::payload_decode_context::tag>())) {
-        // The codec reads the header itself, and the tag too when there is one
-        return dec.decode_after_header(value, major, additional_info);
-    } else if constexpr (IsTag<T>) {
+    } else if constexpr (IsTag<T> &&
+                         !(codec_wants_first_byte<Decoder, T, context::header>() && codec_wants_first_byte<Decoder, T, context::tag>())) {
         if (major != major_type::Tag) {
             return status_code::no_match_for_tag_on_buffer;
         }
@@ -144,9 +142,10 @@ template <typename Decoder, typename T>
         std::uint64_t tag{};
         const auto    status = cbor::tags::detail::decode_tag_argument(dec, additional_info, tag);
         return status == status_code::success ? dec.decode(value, tag) : status;
-    } else if constexpr (IsAggregate<T> || IsUntaggedTuple<T>) {
+    } else if constexpr (!IsTag<T> && (IsAggregate<T> || IsUntaggedTuple<T>) && !codec_wants_first_byte<Decoder, T, context::header>()) {
         return dec.decode_group_from_header(pointer_group_members(value), major, additional_info);
     } else {
+        // A codec that consumes its own first byte needs the header replayed.
         return dec.decode_after_header(value, major, additional_info);
     }
 }
@@ -264,6 +263,8 @@ template <typename Decoder, typename T>
         auto &&members = pointer_group_members(value);
         return decode_unique_variant_alternative(dec, std::get<0>(members), major, additional_info, tag);
     } else if constexpr (IsTag<type>) {
+        if (!tag)
+            return status_code::no_match_for_tag_on_buffer;
         return dec.decode(value, *tag);
     } else {
         return dec.decode(value, major, additional_info);

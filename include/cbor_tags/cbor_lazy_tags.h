@@ -74,7 +74,7 @@ template <CborInputBuffer Buffer> class tag_match {
     using payload_view     = bstr_view<payload_subrange>;
 
     constexpr tag_match() = default;
-    constexpr tag_match(std::uint64_t tag, iterator payload_begin, iterator payload_end)
+    constexpr tag_match(std::uint64_t tag, const iterator &payload_begin, const iterator &payload_end)
         : tag_(tag), payload_begin_(payload_begin), payload_end_(payload_end) {}
 
     [[nodiscard]] constexpr std::uint64_t tag() const noexcept { return tag_; }

@@ -830,6 +830,7 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
         constexpr auto                  maximum_size = resumable_leaf_encode_size<std::iter_value_t<Iterator>>();
 
         // A local boundary cannot be changed by writes through the output span.
+        // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
         const auto window_last = last;
         assert(window.size() >= maximum_size);
         const auto  last_start = window.size() - maximum_size;

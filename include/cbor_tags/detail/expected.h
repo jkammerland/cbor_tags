@@ -450,6 +450,8 @@ template <typename T, typename E> class expected {
         return *this;
     }
     constexpr expected &
+    // A throwing move makes this overload noexcept(false). The active alternative is restored on failure.
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     operator=(expected &&other) noexcept(std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T> &&
                                          std::is_nothrow_move_constructible_v<E> && std::is_nothrow_move_assignable_v<E>)
         requires(std::is_move_constructible_v<T> && std::is_move_assignable_v<T> && std::is_move_constructible_v<E> &&
@@ -507,6 +509,8 @@ template <typename T, typename E> class expected {
         return value->object;
     }
 
+    // Throwing alternatives propagate exceptions through the conditional noexcept contract.
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     constexpr void swap(expected &other) noexcept(std::is_nothrow_move_constructible_v<T> && std::is_nothrow_swappable_v<T> &&
                                                   std::is_nothrow_move_constructible_v<E> && std::is_nothrow_swappable_v<E>)
         requires(std::is_swappable_v<T> && std::is_swappable_v<E> && std::is_move_constructible_v<T> && std::is_move_constructible_v<E> &&
@@ -542,6 +546,8 @@ template <typename T, typename E> class expected {
             other.has_ = true;
         }
     }
+    // The free swap inherits the member's exception specification.
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     friend constexpr void swap(expected &left, expected &right) noexcept(noexcept(left.swap(right)))
         requires requires { left.swap(right); }
     {
@@ -886,6 +892,8 @@ class expected<T, E> {
             has_ = true;
         }
     }
+    // Throwing alternatives propagate exceptions through the conditional noexcept contract.
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     constexpr void swap(expected &other) noexcept(std::is_nothrow_move_constructible_v<E> && std::is_nothrow_swappable_v<E>)
         requires(std::is_swappable_v<E> && std::is_move_constructible_v<E>)
     {
@@ -899,6 +907,8 @@ class expected<T, E> {
         } else if (!has_ && other.has_)
             other.swap(*this);
     }
+    // The free swap inherits the member's exception specification.
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     friend constexpr void swap(expected &left, expected &right) noexcept(noexcept(left.swap(right)))
         requires requires { left.swap(right); }
     {

@@ -250,9 +250,7 @@ template <typename Writer, typename T> constexpr void encode_bulk_little_endian_
 
 template <typename T> constexpr std::uint64_t tag_to_uint64(const T &tag) {
     using type = std::remove_cvref_t<T>;
-    if constexpr (is_static_tag_t<type>::value || is_dynamic_tag_t<type>) {
-        return static_cast<std::uint64_t>(tag);
-    } else if constexpr (std::is_integral_v<type> && std::is_unsigned_v<type>) {
+    if constexpr (is_static_tag_t<type>::value || is_dynamic_tag_t<type> || (std::is_integral_v<type> && std::is_unsigned_v<type>)) {
         return static_cast<std::uint64_t>(tag);
     } else {
         static_assert(dependent_false<T>::value, "codec::custom_1 requires an unsigned CBOR tag");
@@ -272,27 +270,19 @@ template <typename T> constexpr std::uint64_t tag_for(const T &value) {
 
 template <typename T> constexpr std::remove_cvref_t<T> make_decode_value_for_existing(T &value) {
     using type = std::remove_cvref_t<T>;
-    if constexpr (is_static_tag_t<type>::value || is_dynamic_tag_t<type>) {
-        return value;
-    } else if constexpr (IsOptional<type>) {
+    if constexpr (IsOptional<type>) {
         if (value.has_value()) {
             return type{std::in_place, make_decode_value_for_existing(*value)};
         }
         return type{};
-    } else if constexpr (is_fixed_array_span_v<type>) {
-        // A writable span carries the caller's storage and runtime extent.
-        return value;
     } else if constexpr (HasAllocator<T>) {
         return std::make_from_tuple<type>(std::uses_allocator_construction_args<type>(value.get_allocator()));
-    } else if constexpr (is_std_array_v<type>) {
+    } else if constexpr (is_std_array_v<type> || IsUntaggedTuple<type> || IsTaggedTuple<type>) {
         return [&]<std::size_t... Indices>(std::index_sequence<Indices...>) {
             return type{make_decode_value_for_existing(std::get<Indices>(value))...};
         }(std::make_index_sequence<std::tuple_size_v<type>>{});
-    } else if constexpr (IsUntaggedTuple<type> || IsTaggedTuple<type>) {
-        return [&]<std::size_t... Indices>(std::index_sequence<Indices...>) {
-            return type{make_decode_value_for_existing(std::get<Indices>(value))...};
-        }(std::make_index_sequence<std::tuple_size_v<type>>{});
-    } else if constexpr (IsVariant<type> && std::copy_constructible<type>) {
+    } else if constexpr (is_static_tag_t<type>::value || is_dynamic_tag_t<type> || is_fixed_array_span_v<type> ||
+                         (IsVariant<type> && std::copy_constructible<type>)) {
         return value;
     } else if constexpr (std::is_aggregate_v<type> && !is_std_array_v<type> && !IsMap<type> && !IsRangeOfCborValues<type> &&
                          !IsVariant<type> && !is_text_string_v<type> && !IsBinaryString<type>) {
@@ -346,8 +336,14 @@ template <typename Value, typename Container> constexpr Value make_decode_value_
     }
 }
 
-template <typename T> constexpr status_code reserve_decoded_container(T &value, std::uint64_t length, std::uint64_t reservation_length) {
-    using type = std::remove_cvref_t<T>;
+struct decoded_container_size {
+    std::uint64_t length;
+    std::uint64_t reservation_length;
+};
+
+template <typename T> constexpr status_code reserve_decoded_container(T &value, decoded_container_size size) {
+    const auto [length, reservation_length] = size;
+    using type                              = std::remove_cvref_t<T>;
     if constexpr (HasSizeType<type>) {
         if (length > static_cast<std::uint64_t>(std::numeric_limits<typename type::size_type>::max())) {
             return status_code::error;
@@ -468,14 +464,12 @@ template <typename Writer, typename T> constexpr void encode_scalar(Writer &writ
         write_little_endian(writer, static_cast<unsigned_type>(value));
     } else if constexpr (std::is_enum_v<type>) {
         encode_scalar(writer, static_cast<std::underlying_type_t<type>>(value));
-    } else if constexpr (std::is_same_v<type, float16_t>) {
+    } else if constexpr (std::is_same_v<type, float16_t> || std::is_same_v<type, negative>) {
         write_little_endian(writer, value.value);
     } else if constexpr (std::is_same_v<type, float>) {
         write_little_endian(writer, std::bit_cast<std::uint32_t>(value));
     } else if constexpr (std::is_same_v<type, double>) {
         write_little_endian(writer, std::bit_cast<std::uint64_t>(value));
-    } else if constexpr (std::is_same_v<type, negative>) {
-        write_little_endian(writer, value.value);
     } else if constexpr (std::is_same_v<type, integer>) {
         writer.write_byte(value.is_negative ? std::byte{0x01} : std::byte{0x00});
         write_little_endian(writer, value.value);
@@ -522,7 +516,7 @@ template <typename T> constexpr status_code decode_scalar(span_reader &reader, T
         }
         value = static_cast<type>(raw);
         return status_code::success;
-    } else if constexpr (std::is_same_v<type, float16_t>) {
+    } else if constexpr (std::is_same_v<type, float16_t> || std::is_same_v<type, negative>) {
         return read_little_endian(reader, value.value);
     } else if constexpr (std::is_same_v<type, float>) {
         std::uint32_t raw{};
@@ -540,8 +534,6 @@ template <typename T> constexpr status_code decode_scalar(span_reader &reader, T
         }
         value = std::bit_cast<double>(raw);
         return status_code::success;
-    } else if constexpr (std::is_same_v<type, negative>) {
-        return read_little_endian(reader, value.value);
     } else if constexpr (std::is_same_v<type, integer>) {
         std::byte sign{};
         auto      status = reader.read_byte(sign);
@@ -620,7 +612,7 @@ template <typename T> constexpr status_code decode_byte_string(span_reader &read
         }
     } else {
         auto decoded = make_decode_value_for_existing(value);
-        status       = reserve_decoded_container(decoded, length, length);
+        status       = reserve_decoded_container(decoded, {.length = length, .reservation_length = length});
         if (status != status_code::success) {
             return status;
         }
@@ -821,7 +813,8 @@ template <typename T> constexpr status_code decode_map(span_reader &reader, T &v
     if constexpr (Clearable<T>) {
         value.clear();
     }
-    status = reserve_decoded_container(value, length, bounded_reservation_length(length, reader.remaining()));
+    status =
+        reserve_decoded_container(value, {.length = length, .reservation_length = bounded_reservation_length(length, reader.remaining())});
     if (status != status_code::success) {
         return status;
     }
@@ -976,7 +969,8 @@ template <typename T> constexpr status_code decode_range(span_reader &reader, T 
         } else if constexpr (ResizableRange<T> && is_bulk_little_endian_scalar_v<std::ranges::range_value_t<T>>) {
             return decode_resizable_bulk_range(reader, value, length);
         }
-        status = reserve_decoded_container(value, length, bounded_reservation_length(length, reader.remaining()));
+        status = reserve_decoded_container(
+            value, {.length = length, .reservation_length = bounded_reservation_length(length, reader.remaining())});
         if (status != status_code::success) {
             return status;
         }
@@ -1040,9 +1034,7 @@ template <typename Writer, typename T> constexpr void encode_value(Writer &write
         encode_map(writer, value);
     } else if constexpr (IsRangeOfCborValues<type>) {
         encode_range(writer, value);
-    } else if constexpr (IsUntaggedTuple<type> || IsTaggedTuple<type>) {
-        encode_aggregate(writer, value);
-    } else if constexpr (std::is_aggregate_v<type>) {
+    } else if constexpr (IsUntaggedTuple<type> || IsTaggedTuple<type> || std::is_aggregate_v<type>) {
         encode_aggregate(writer, value);
     } else {
         static_assert(dependent_false<T>::value, "unsupported codec::custom_1 type");
@@ -1070,9 +1062,7 @@ template <typename T> constexpr status_code decode_value(span_reader &reader, T 
         return decode_map(reader, value);
     } else if constexpr (IsRangeOfCborValues<type>) {
         return decode_range(reader, value);
-    } else if constexpr (IsUntaggedTuple<type> || IsTaggedTuple<type>) {
-        return decode_aggregate(reader, value);
-    } else if constexpr (std::is_aggregate_v<type>) {
+    } else if constexpr (IsUntaggedTuple<type> || IsTaggedTuple<type> || std::is_aggregate_v<type>) {
         return decode_aggregate(reader, value);
     } else {
         static_assert(dependent_false<T>::value, "unsupported codec::custom_1 type");

@@ -52,10 +52,9 @@ struct typed_array_payload_view<Decoder> {
 
 template <typename Decoder> using typed_array_payload_view_t = typename typed_array_payload_view<std::remove_cvref_t<Decoder>>::type;
 
-template <typed_array_byte_order ByteOrder>
-inline constexpr bool native_matches_byte_order =
-    (std::endian::native == std::endian::little && ByteOrder == typed_array_byte_order::little) ||
-    (std::endian::native == std::endian::big && ByteOrder == typed_array_byte_order::big);
+template <typed_array_byte_order> inline constexpr bool native_matches_byte_order           = false;
+template <> inline constexpr bool native_matches_byte_order<typed_array_byte_order::little> = std::endian::native == std::endian::little;
+template <> inline constexpr bool native_matches_byte_order<typed_array_byte_order::big>    = std::endian::native == std::endian::big;
 
 template <typename BitType> [[nodiscard]] BitType byteswap_bits(BitType value) noexcept {
     static_assert(std::is_unsigned_v<BitType> || std::same_as<BitType, std::array<std::byte, 16>>);

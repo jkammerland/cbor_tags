@@ -170,6 +170,8 @@ template <typename T> struct appender<T, false> : append_cursor<T> {
         requires IsMap<T> && IsPairLike<Pair>
     constexpr void operator()(T &container, Pair &&value) {
         if constexpr (AssignableInsertOrAssignMap<T, Pair>) {
+            // The projections borrow distinct members. Neither consumes the pair itself.
+            // NOLINTNEXTLINE(bugprone-use-after-move)
             container.insert_or_assign(pair_first(std::forward<Pair>(value)), pair_second(std::forward<Pair>(value)));
         } else {
             container.insert(std::forward<Pair>(value));
@@ -269,7 +271,10 @@ template <typename T> struct appender<T, true> {
 
     constexpr void operator()(T &container, value_type value) {
         ensure_capacity(container, 1);
-        container[head_++] = value;
+        if constexpr (std::is_nothrow_move_assignable_v<value_type> || !std::is_copy_assignable_v<value_type>)
+            container[head_++] = std::move(value);
+        else
+            container[head_++] = value;
     }
     constexpr void operator()(T &container, std::span<const std::byte> values)
         requires IsCborBufferByte<value_type>

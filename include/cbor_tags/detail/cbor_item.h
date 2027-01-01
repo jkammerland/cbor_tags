@@ -28,7 +28,7 @@ struct cbor_item_frame {
 };
 
 struct cbor_item_reader {
-    template <typename Iterator> static bool read_byte(Iterator &cursor, Iterator end, std::uint8_t &value, status_code &status) {
+    template <typename Iterator> static bool read_byte(Iterator &cursor, const Iterator &end, std::uint8_t &value, status_code &status) {
         if (cursor == end) {
             status = status_code::incomplete;
             return false;
@@ -38,12 +38,14 @@ struct cbor_item_reader {
         return true;
     }
 
-    template <typename Iterator> static bool advance_bytes(Iterator &cursor, Iterator end, std::uint64_t length, status_code &status) {
+    template <typename Iterator>
+    static bool advance_bytes(Iterator &cursor, const Iterator &end, std::uint64_t length, status_code &status) {
         return advance_payload(cursor, end, length, status);
     }
 
     // Keep the remaining length when a fragmented payload runs out of input.
-    template <typename Iterator> static bool advance_payload(Iterator &cursor, Iterator end, std::uint64_t &length, status_code &status) {
+    template <typename Iterator>
+    static bool advance_payload(Iterator &cursor, const Iterator &end, std::uint64_t &length, status_code &status) {
         if constexpr (std::random_access_iterator<Iterator>) {
             const auto remaining = end - cursor;
             if (remaining < 0) {
@@ -72,12 +74,14 @@ struct cbor_item_reader {
     }
 
     template <typename Iterator>
-    static bool read_argument(Iterator &cursor, Iterator end, std::uint8_t additional_info, std::uint64_t &value, status_code &status) {
+    static bool read_argument(Iterator &cursor, const Iterator &end, std::uint8_t additional_info, std::uint64_t &value,
+                              status_code &status) {
         return read_cbor_argument(additional_info, value, status,
-                                  [&cursor, end, &status](std::uint8_t &byte) { return read_byte(cursor, end, byte, status); });
+                                  [&cursor, &end, &status](std::uint8_t &byte) { return read_byte(cursor, end, byte, status); });
     }
 
-    template <typename Iterator> static bool read_header(Iterator &cursor, Iterator end, cbor_item_header &header, status_code &status) {
+    template <typename Iterator>
+    static bool read_header(Iterator &cursor, const Iterator &end, cbor_item_header &header, status_code &status) {
         std::uint8_t initial{};
         if (!read_byte(cursor, end, initial, status)) {
             return false;
@@ -89,7 +93,7 @@ struct cbor_item_reader {
     }
 
     template <typename Iterator>
-    static bool skip_indefinite_string(Iterator &cursor, Iterator end, major_type expected_major, status_code &status) {
+    static bool skip_indefinite_string(Iterator &cursor, const Iterator &end, major_type expected_major, status_code &status) {
         while (true) {
             if (cursor == end) {
                 status = status_code::incomplete;
@@ -126,7 +130,7 @@ template <typename Iterator> struct cbor_tag_event {
 template <std::size_t MaxDepth, typename Iterator> class cbor_item_walker {
   public:
     cbor_item_walker() = default;
-    constexpr cbor_item_walker(Iterator begin, Iterator end) : cursor_(begin), end_(end) {}
+    constexpr cbor_item_walker(const Iterator &begin, const Iterator &end) : cursor_(begin), end_(end) {}
 
     [[nodiscard]] constexpr Iterator    end() const { return end_; }
     [[nodiscard]] constexpr status_code status() const noexcept { return status_; }
@@ -136,7 +140,7 @@ template <std::size_t MaxDepth, typename Iterator> class cbor_item_walker {
 
     // Called after next_tag when the payload scan has validated the item
     // and reported no more tags inside it.
-    constexpr void finish_tag(Iterator payload_end) {
+    constexpr void finish_tag(const Iterator &payload_end) {
         cursor_ = payload_end;
         stack_pop_back();
     }
@@ -369,7 +373,8 @@ template <std::size_t MaxDepth, typename Iterator> class cbor_item_walker {
 
 template <std::size_t MaxDepth = 256> class cbor_item_skipper {
   public:
-    template <typename Iterator> static bool skip_item(Iterator &cursor, Iterator end, status_code &status, std::size_t initial_depth = 0) {
+    template <typename Iterator>
+    static bool skip_item(Iterator &cursor, const Iterator &end, status_code &status, std::size_t initial_depth = 0) {
         cbor_item_skipper scan;
         return scan.resume(cursor, end, status, initial_depth);
     }
@@ -377,7 +382,8 @@ template <std::size_t MaxDepth = 256> class cbor_item_skipper {
     // Only incomplete scans may resume. The caller retains the working cursor
     // and supplies a fresh end after more input becomes available.
     template <typename Iterator, typename TagObserver = std::nullptr_t>
-    bool resume(Iterator &cursor, Iterator end, status_code &status, std::size_t initial_depth = 0, TagObserver observe_tag = nullptr) {
+    bool resume(Iterator &cursor, const Iterator &end, status_code &status, std::size_t initial_depth = 0,
+                TagObserver observe_tag = nullptr) {
         if (initial_depth > MaxDepth) {
             status = status_code::size_limit_exceeded;
             return false;

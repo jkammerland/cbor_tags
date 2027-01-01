@@ -64,14 +64,18 @@ enum class status_code : uint8_t {
 
 namespace codec {
 
+// Codec mixins support intermediate bases as well as direct inheritance by Self.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct encoder_base {
     constexpr void encode() = delete;
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct decoder_base {
     constexpr status_code decode() = delete;
 };
 
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct base : encoder_base<Self>, decoder_base<Self> {
     using decoder_base<Self>::decode;
     using encoder_base<Self>::encode;

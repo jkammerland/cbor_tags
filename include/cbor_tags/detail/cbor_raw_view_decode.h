@@ -18,7 +18,7 @@ template <typename Iterator, typename SizeType> struct raw_encoded_item_bounds {
 };
 
 template <typename InputBuffer, typename SizeType, typename TagObserver = std::nullptr_t>
-constexpr status_code read_raw_encoded_item_bounds(const InputBuffer &data, std::ranges::iterator_t<const InputBuffer> start,
+constexpr status_code read_raw_encoded_item_bounds(const InputBuffer &data, const std::ranges::iterator_t<const InputBuffer> &start,
                                                    std::optional<major_type> expected_major, status_code major_mismatch,
                                                    raw_encoded_item_bounds<std::ranges::iterator_t<const InputBuffer>, SizeType> &bounds,
                                                    TagObserver observe_tag = nullptr) {

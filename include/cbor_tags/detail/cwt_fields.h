@@ -124,8 +124,8 @@ status_code decode_fields(Decoder &dec, field_map<Bindings...> &map, major_type 
                 matched        = true;
                 present[index] = true;
                 if constexpr (field_optional<Value>) {
-                    typename Value::value_type decoded{};
-                    result = read_value(*label, decoded);
+                    Value decoded{std::in_place};
+                    result = read_value(*label, *decoded);
                     if (result == status_code::success) {
                         *binding.value = std::move(decoded);
                     }

@@ -17,7 +17,7 @@ template <typename OutputBuffer> void append_diagnostic_separator(OutputBuffer &
 }
 
 template <typename OutputBuffer, typename Iterator>
-void append_escaped_diagnostic_text(OutputBuffer &output_buffer, Iterator begin, Iterator end) {
+void append_escaped_diagnostic_text(OutputBuffer &output_buffer, Iterator begin, const Iterator &end) {
     text::format_to(std::back_inserter(output_buffer), "\"");
     for (; begin != end; ++begin) {
         const auto value = static_cast<unsigned char>(*begin);

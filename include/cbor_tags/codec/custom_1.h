@@ -117,6 +117,8 @@ void encode_borrowed_segments(Tag &&, T &&) = delete;
 
 namespace cbor::tags::codec {
 
+// Codec mixins support intermediate bases as well as direct inheritance by Self.
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Self> struct custom_1 : base<Self> {
     using base<Self>::decode;
     using base<Self>::encode;
@@ -184,8 +186,8 @@ template <typename Self> struct custom_1 : base<Self> {
             enc, [&value](auto &appender, auto &output) { tags::detail::custom_codec_1::encode_payload_to(appender, output, value); },
             [&value] { return tags::detail::custom_codec_1::encode_payload_segments(value); });
 
-        tags::detail::encode_extension_tagged_bstr_header(enc, tag,
-                                                          static_cast<std::uint64_t>(tags::detail::extension_payload_size(payload)));
+        tags::detail::encode_extension_tag_header(enc, tag);
+        tags::detail::encode_extension_bstr_header(enc, static_cast<std::uint64_t>(tags::detail::extension_payload_size(payload)));
         tags::detail::append_extension_payload(enc, payload);
     }
 
