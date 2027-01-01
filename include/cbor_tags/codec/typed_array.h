@@ -256,6 +256,12 @@ class typed_array_view {
     [[nodiscard]] constexpr auto values() const { return typed_array_values_view<value_type, ByteRange, ByteOrder>{payload_, size()}; }
 
     [[nodiscard]] std::vector<value_type> copy_values() const {
+        if constexpr (detail::BulkCopyableTypedArrayView<value_type, ByteRange>) {
+            // A reference view can reflect a change in the backing range's size.
+            const auto checked_size = validate_payload_size(payload_, payload_size_);
+            return detail::materialize_values<value_type, ByteOrder>(payload_, checked_size);
+        }
+
         std::vector<value_type> output;
         output.reserve(size());
         for (auto value : values()) {
@@ -939,9 +945,7 @@ template <typename Self> struct typed_array : base<Self> {
         }
 
         auto &dec = static_cast<Self &>(*this);
-        return tags::detail::decode_typed_array_range<rfc8746::detail::native_matches_byte_order<byte_order>>(
-            dec, array.values(), byte_count,
-            [](std::span<const std::byte> bytes) { return rfc8746::detail::from_endian<byte_order, value_type>(bytes); });
+        return tags::detail::decode_typed_array_range<byte_order>(dec, array.values(), byte_count);
     }
 
     template <typename T, rfc8746::typed_array_byte_order ByteOrder>

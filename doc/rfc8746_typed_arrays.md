@@ -386,35 +386,22 @@ borrowing. Choose the explicit borrowed or copy helper to make ownership clear.
 
 ## Endian Performance
 
-Prefer the little-endian typed-array tags on little-endian hosts when you control
-both sides of the protocol. The little-endian path can copy or borrow the native
-payload bytes directly. Big-endian tags are fully supported for interoperability,
-but each multi-byte element must be byte-swapped on little-endian machines.
+Choose the byte order required by the protocol. When both endpoints share a
+native byte order and you control the format, matching that order lets the
+codec copy or borrow contiguous payload bytes directly.
 
-Local Release benchmark, 65,536 elements, Linux x86-64:
+For the opposite byte order, the codec swaps bytes within each element.
+Contiguous 16-, 32- and 64-bit arrays share a conversion loop for encoding,
+one-shot decoding into owned or writable contiguous storage, and
+`view.copy_values()`. Conversion preserves the bit representation, including
+signed zero and NaN payloads. Iterating `view.values()` converts one element
+at a time.
 
-| Operation | Little-endian tags | Big-endian tags |
-|-----------|-------------------:|----------------:|
-| `float` encode | 81.57 GB/s | 16.31 GB/s |
-| `double` encode | 70.66 GB/s | 26.36 GB/s |
-| `float` decode to `typed_array<T>` | 54.83 GB/s | 17.14 GB/s |
-| `double` decode to `typed_array<T>` | 50.36 GB/s | 27.36 GB/s |
-| `float` decode `typed_array_view<T>` then `copy_values()` | 21.47 GB/s | 13.30 GB/s |
-| `double` decode `typed_array_view<T>` then `copy_values()` | 42.09 GB/s | 26.12 GB/s |
-
-CBOR's scalar integer encoding is optimized for canonical interchange, not raw
-numeric lanes: negative integers use major type 1 rather than two's-complement
-payload bytes, and multi-byte numeric scalar conventions are network-order
-oriented. RFC 8746 typed arrays avoid that per-element scalar overhead. On
-little-endian hosts, the little-endian typed-array tags are the high-throughput
-choice.
-
-SIMD acceleration for the big-endian conversion path is intentionally left as
-future work. The current scalar byteswap path is portable and correct, and users
-who control both sides of a protocol should prefer the little-endian tags on
-little-endian hosts. If a workload genuinely needs high-throughput big-endian
-typed arrays, that SIMD path should be benchmark-driven and architecture-specific.
-See [issue #39](https://github.com/jkammerland/cbor_tags/issues/39).
+On x86-64 Linux, GCC and Clang builds select an AVX2-targeted loop at runtime
+for payloads of at least 128 bytes when the CPU supports it. Other targets and
+smaller payloads use the portable loop. No application-wide AVX2 flag is
+required. See the [typed-array benchmark](../benchmarks/README.md#rfc-8746-byte-order)
+to measure the cost on your system.
 
 ## Variants
 
