@@ -31,8 +31,15 @@ template <typename T> class [[nodiscard]] resumable {
         std::exception_ptr      error;
         std::coroutine_handle<> continuation{std::noop_coroutine()};
 
-        resumable get_return_object() noexcept { return resumable{handle_type::from_promise(*this)}; }
+        resumable get_return_object() noexcept { return make_result(*this); }
 
+      protected:
+        // from_promise needs the actual promise object, including for resource frames.
+        template <typename Promise> static resumable make_result(Promise &promise) noexcept {
+            return resumable{std::coroutine_handle<Promise>::from_promise(promise), promise};
+        }
+
+      public:
         std::suspend_always initial_suspend() const noexcept { return {}; }
 
         struct final_awaiter {
@@ -54,14 +61,16 @@ template <typename T> class [[nodiscard]] resumable {
 
     resumable(T value) : ready_(std::move(value)) {}
 
-    resumable(resumable &&other) noexcept : ready_(std::move(other.ready_)), handle_(std::exchange(other.handle_, {})) {}
+    resumable(resumable &&other) noexcept
+        : ready_(std::move(other.ready_)), handle_(std::exchange(other.handle_, {})), promise_(std::exchange(other.promise_, nullptr)) {}
 
     resumable &operator=(resumable &&other) noexcept {
         if (this != &other) {
             if (handle_)
                 handle_.destroy();
-            ready_  = std::move(other.ready_);
-            handle_ = std::exchange(other.handle_, {});
+            ready_   = std::move(other.ready_);
+            handle_  = std::exchange(other.handle_, {});
+            promise_ = std::exchange(other.promise_, nullptr);
         }
 
         return *this;
@@ -88,7 +97,7 @@ template <typename T> class [[nodiscard]] resumable {
         if (ready_)
             return std::move(*ready_);
 
-        auto &promise = handle_.promise();
+        auto &promise = *promise_;
         if (promise.error)
             std::rethrow_exception(promise.error);
 
@@ -111,7 +120,7 @@ template <typename T> class [[nodiscard]] resumable {
 
         void await_suspend(std::coroutine_handle<> parent) const noexcept {
             // A suspended child transfers control back to its parent on completion.
-            value.handle_.promise().continuation = parent;
+            value.promise_->continuation = parent;
         }
 
         T await_resume() { return value.result(); }
@@ -123,10 +132,13 @@ template <typename T> class [[nodiscard]] resumable {
     // Only the driver resumes the frame. Hooks co_await it
     friend struct detail::resumable_access;
 
-    explicit resumable(handle_type handle) noexcept : handle_(handle) {}
+    // Resume and destroy through the erased handle. Access shared state through
+    // the base pointer without reconstructing a handle of the wrong type.
+    resumable(std::coroutine_handle<> handle, promise_type &promise) noexcept : handle_(handle), promise_(std::addressof(promise)) {}
 
-    std::optional<T> ready_;
-    handle_type      handle_{};
+    std::optional<T>        ready_;
+    std::coroutine_handle<> handle_{};
+    promise_type           *promise_{};
 };
 
 /** Indicates whether the operation needs more input, more output space, or has finished. */
@@ -207,7 +219,7 @@ struct resource_control : resume_control {
 
 #if CBOR_TAGS_HAS_MEMORY_RESOURCE
 template <typename Mixin, typename Context>
-concept MixinOf = requires(const Mixin &mixin) { static_cast<const Context &>(mixin); };
+concept MixinOf = requires(const Mixin *mixin) { static_cast<const Context *>(mixin); };
 
 // The context a coroutine argument leads to. Codec mixins are bases of theirs.
 template <typename T> struct argument_context {
@@ -224,8 +236,10 @@ template <typename Argument>
 concept LeadsToResource = is_resource_context<typename argument_context<std::remove_cvref_t<Argument>>::type>;
 
 // The promise of every coroutine that takes such a context, or runs as one of
-// its members. It adds no state, so a resumable<status_code> can hold both kinds.
+// its members. It shares the result and continuation with the ordinary promise.
 struct resource_promise : resumable<status_code>::promise_type {
+    resumable<status_code> get_return_object() noexcept { return make_result(*this); }
+
     template <typename... Arguments> static void *operator new(std::size_t size, const Arguments &...arguments) {
         return resource_frame::allocate(*find(arguments...), size);
     }
@@ -251,9 +265,6 @@ struct resource_promise : resumable<status_code>::promise_type {
             return find(rest...);
     }
 };
-
-static_assert(sizeof(resource_promise) == sizeof(resumable<status_code>::promise_type) &&
-              alignof(resource_promise) == alignof(resumable<status_code>::promise_type));
 #endif
 
 inline status_code resumable_exception_status() noexcept {

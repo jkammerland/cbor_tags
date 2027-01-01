@@ -72,6 +72,30 @@ class checked_arena final : public std::pmr::memory_resource {
     bool balanced() const { return valid_ && requests != 0 && outstanding == 0; }
 };
 
+// This argument resembles a codec mixin but does not inherit from one.
+template <typename Decoder> struct context_wrapper {
+    Decoder &decoder;
+    int     &conversions;
+
+    operator const Decoder &() const {
+        ++conversions;
+        return decoder;
+    }
+};
+
+struct wrapped_read {
+    int value{};
+    int conversions{};
+
+    template <typename Decoder> static resumable<status_code> read(context_wrapper<Decoder>, Decoder &decoder, int &out) {
+        co_return co_await decoder(out);
+    }
+
+    template <typename Decoder> resumable<status_code> resumable_decode(Decoder &decoder) {
+        co_return co_await read(context_wrapper<Decoder>{decoder, conversions}, decoder, value);
+    }
+};
+
 struct fields {
     int                                   first{};
     int                                   second{};
@@ -263,6 +287,7 @@ static_assert(StartsWithResource<encoder_factory &> && !StartsWithResource<encod
 using plain_context    = detail::resumable_decode_context<input_source<storage>, default_options, codec::typed_array>;
 using resource_context = detail::resource_context<plain_context>::type;
 template <typename... Arguments> using promise_for = std::coroutine_traits<resumable<status_code>, Arguments...>::promise_type;
+static_assert(std::same_as<promise_for<context_wrapper<resource_context>>, resumable<status_code>::promise_type>);
 static_assert(std::same_as<promise_for<plain_context &, int &>, resumable<status_code>::promise_type>);
 static_assert(std::same_as<promise_for<codec::typed_array<plain_context> &, int &>, resumable<status_code>::promise_type>);
 static_assert(std::same_as<promise_for<int, std::string &>, resumable<status_code>::promise_type>);
@@ -287,6 +312,31 @@ static_assert(std::same_as<resource_context::options, default_options>);
 } // namespace
 
 TEST_SUITE("roundtrip/resumable_memory") {
+    TEST_CASE("frame allocation ignores arguments convertible to the decoder context") {
+        storage bytes;
+        REQUIRE(make_encoder(bytes)(37));
+        checked_arena arena;
+
+        for (bool use_resource : {false, true}) {
+            CAPTURE(use_resource);
+            auto         decoder = make_resumable_decoder(bytes);
+            wrapped_read out;
+            auto         check = [&](auto operation) {
+                REQUIRE(operation.done());
+                REQUIRE(operation.result());
+                CHECK(out.value == 37);
+                CHECK(out.conversions == 0);
+            };
+
+            if (use_resource)
+                check(decoder.start_with_resource(arena, out));
+            else
+                check(decoder(out));
+        }
+
+        CHECK(arena.balanced());
+    }
+
     TEST_CASE("tasks kept by adapter callbacks outlive the operation's resource") {
         for (const bool encode : {false, true}) {
             CAPTURE(encode);
