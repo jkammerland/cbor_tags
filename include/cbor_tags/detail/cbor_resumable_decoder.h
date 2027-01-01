@@ -243,12 +243,10 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
 
     template <typename T> resumable<status_code> retry(resume_tag_wrapper<T> &value) {
         // Use the same argument category as resume_tag_wrapper::decode.
-        if constexpr (CanDecodeRvalue<decoder_type, T>)
-            require_retry<T, payload_decode_context::temporary>();
-        else
-            require_retry<T>();
+        constexpr auto context = CanDecodeRvalue<decoder_type, T> ? payload_decode_context::temporary : payload_decode_context::direct;
+        require_retry<T, context>();
 
-        if constexpr (has_builtin_header<T>())
+        if constexpr (has_builtin_header<T, context>())
             return attempt_header(value, [](major_type major, std::byte) { return major == major_type::Tag; });
         else
             return attempt(value);
@@ -262,8 +260,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     // An installed codec decides for itself what an item starts with, and may
     // turn a header down without waiting for its argument. A contiguous view
     // never fits this input, so it fails right away as well.
-    template <typename T> static consteval bool has_builtin_header() {
-        if constexpr (codec_overrides_leaf<T>() || codec_payload_has_customization<decoder_type, T, payload_decode_context::direct>() ||
+    template <typename T, payload_decode_context Context = payload_decode_context::direct> static consteval bool has_builtin_header() {
+        if constexpr (codec_overrides_leaf<T, Context>() || codec_payload_has_customization<decoder_type, T, Context>() ||
                       codec_payload_has_customization<decoder_type, T, payload_decode_context::header>())
             return false;
         else if constexpr (IsEnum<T>)
@@ -1581,8 +1579,8 @@ class resumable_decode_context : public resumable_codec_mixin<Codecs<resumable_d
     }
 
     // Keep each codec's requires expressions outside the pack expansion for MSVC.
-    template <typename T> static consteval bool codec_overrides_leaf() {
-        return (CanDecodeFrom<Codecs<decoder_type>, T, payload_decode_context::direct> || ...);
+    template <typename T, payload_decode_context Context = payload_decode_context::direct> static consteval bool codec_overrides_leaf() {
+        return (CanDecodeFrom<Codecs<decoder_type>, T, Context> || ...);
     }
 
     template <typename T> static consteval bool builtin_leaf() {

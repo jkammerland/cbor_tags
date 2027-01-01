@@ -168,8 +168,11 @@ class resumable_encode_context : public resumable_codec_mixin<Codecs<resumable_e
                 return false;
             else
                 return fits_short_write<const std::underlying_type_t<U>>();
-        } else if constexpr (resumable_builtin_leaf<U> || IsSimple<U> || std::same_as<U, negative> || std::same_as<U, integer> ||
-                             std::same_as<U, as_array> || std::same_as<U, as_map> || is_static_tag_t<U>::value || is_dynamic_tag_t<U>)
+        } else if constexpr (std::same_as<U, integer>) {
+            // encode(integer) dispatches its magnitude as an lvalue or a temporary negative.
+            return !has_encode_customization<T>() && !has_codec<positive &>() && !has_codec<negative &&>();
+        } else if constexpr (resumable_builtin_leaf<U> || IsSimple<U> || std::same_as<U, negative> || std::same_as<U, as_array> ||
+                             std::same_as<U, as_map> || is_static_tag_t<U>::value || is_dynamic_tag_t<U>)
             return !has_encode_customization<T>();
         else
             return false;
