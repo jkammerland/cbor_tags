@@ -154,10 +154,12 @@ TEST_CASE("Transforming view 2 - to std::byte view") {
     // Convert to std::byte view
     auto byte_view = char_deque | std::views::transform([](char c) { return static_cast<std::byte>(c); });
 
-    // Check all bytes are correct
+    std::size_t visited{};
     for (auto [original, transformed] : zip_container(char_deque, byte_view)) {
         CHECK(static_cast<char>(transformed) == original);
+        ++visited;
     }
+    CHECK_EQ(visited, char_deque.size());
 }
 
 TEST_CASE("Transforming view 3 - wrapper_view") {
